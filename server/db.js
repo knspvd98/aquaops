@@ -1,0 +1,517 @@
+const Database = require('better-sqlite3');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function databasePath() {
+  return path.resolve(
+    process.env.AQUAOPS_DB_PATH || path.join(__dirname, 'data', 'aquaops.db')
+  );
+}
+
+const DEFAULT_ORGANIZATION = Object.freeze({
+  id: 'org-default',
+  name: 'Demo Water Utility',
+  slug: 'demo-water'
+});
+
+function hasColumn(db, table, column) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().some((item) => item.name === column);
+}
+
+function addOrganizationColumn(db, table) {
+  if (!hasColumn(db, table, 'organization_id')) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN organization_id TEXT NOT NULL DEFAULT '${DEFAULT_ORGANIZATION.id}'`);
+  }
+}
+
+function applyVersionedMigrations(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS organizations (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+      plan TEXT NOT NULL DEFAULT 'trial' CHECK (plan IN ('trial', 'standard', 'enterprise')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS organization_settings (
+      organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+      config_json TEXT NOT NULL,
+      updated_by TEXT NOT NULL REFERENCES users(id),
+      updated_at TEXT NOT NULL
+    );
+  `);
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT OR IGNORE INTO organizations (id, name, slug, status, plan, created_at, updated_at)
+    VALUES (?, ?, ?, 'active', 'trial', ?, ?)
+  `).run(DEFAULT_ORGANIZATION.id, DEFAULT_ORGANIZATION.name, DEFAULT_ORGANIZATION.slug, now, now);
+
+  let version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version || 0;
+  if (version < 1) {
+    const migrateTenancy = db.transaction(() => {
+      ['users', 'crews', 'work_orders', 'support_threads', 'audit_events', 'outages']
+        .forEach((table) => addOrganizationColumn(db, table));
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_users_organization ON users(organization_id, role, account_status);
+        CREATE INDEX IF NOT EXISTS idx_crews_organization ON crews(organization_id, status);
+        CREATE INDEX IF NOT EXISTS idx_work_orders_organization ON work_orders(organization_id, status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_support_threads_organization ON support_threads(organization_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_organization ON audit_events(organization_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_outages_organization ON outages(organization_id, status, start_at DESC);
+      `);
+      const legacy = db.prepare('SELECT * FROM workspace_settings WHERE id = 1').get();
+      if (legacy) {
+        db.prepare(`
+          INSERT OR IGNORE INTO organization_settings (organization_id, config_json, updated_by, updated_at)
+          VALUES (?, ?, ?, ?)
+        `).run(DEFAULT_ORGANIZATION.id, legacy.config_json, legacy.updated_by, legacy.updated_at);
+      }
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, ?, ?)')
+        .run('organization tenancy', now);
+    });
+    migrateTenancy();
+    version = 1;
+  }
+  if (version < 2) {
+    const migrateAssets = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS network_assets (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          asset_code TEXT NOT NULL,
+          type TEXT NOT NULL,
+          name TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'operational',
+          condition TEXT NOT NULL DEFAULT 'unknown',
+          address TEXT NOT NULL DEFAULT '',
+          latitude REAL,
+          longitude REAL,
+          installed_at TEXT NOT NULL DEFAULT '',
+          last_inspected_at TEXT NOT NULL DEFAULT '',
+          next_service_at TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, asset_code)
+        );
+
+        CREATE TABLE IF NOT EXISTS asset_events (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          asset_id TEXT NOT NULL REFERENCES network_assets(id) ON DELETE CASCADE,
+          event_type TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          details TEXT NOT NULL DEFAULT '',
+          performed_at TEXT NOT NULL,
+          author_id TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_assets_organization ON network_assets(organization_id, type, status);
+        CREATE INDEX IF NOT EXISTS idx_assets_service ON network_assets(organization_id, next_service_at);
+        CREATE INDEX IF NOT EXISTS idx_asset_events_asset ON asset_events(organization_id, asset_id, performed_at DESC);
+      `);
+      if (!hasColumn(db, 'work_orders', 'asset_id')) {
+        db.exec('ALTER TABLE work_orders ADD COLUMN asset_id TEXT');
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_work_orders_asset ON work_orders(organization_id, asset_id, status)');
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, ?, ?)')
+        .run('network asset registry', now);
+    });
+    migrateAssets();
+    version = 2;
+  }
+  if (version < 3) {
+    const migrateDispatchOwnership = db.transaction(() => {
+      if (!hasColumn(db, 'work_orders', 'assigned_dispatcher_id')) {
+        db.exec('ALTER TABLE work_orders ADD COLUMN assigned_dispatcher_id TEXT');
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_work_orders_dispatcher
+          ON work_orders(organization_id, assigned_dispatcher_id, status);
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, ?, ?)')
+        .run('dispatcher ownership and routing', now);
+    });
+    migrateDispatchOwnership();
+    version = 3;
+  }
+  if (version < 4) {
+    const migratePushNotifications = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          provider TEXT NOT NULL DEFAULT 'expo',
+          push_token TEXT NOT NULL UNIQUE,
+          platform TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user
+          ON push_subscriptions(organization_id, user_id);
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (4, ?, ?)')
+        .run('mobile push subscriptions', now);
+    });
+    migratePushNotifications();
+    version = 4;
+  }
+  if (version < 5) {
+    const migrateIdempotentIntake = db.transaction(() => {
+      if (!hasColumn(db, 'work_orders', 'client_request_id')) {
+        db.exec('ALTER TABLE work_orders ADD COLUMN client_request_id TEXT');
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_client_request
+          ON work_orders(organization_id, created_by, client_request_id)
+          WHERE client_request_id IS NOT NULL;
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (5, ?, ?)')
+        .run('idempotent mobile intake', now);
+    });
+    migrateIdempotentIntake();
+    version = 5;
+  }
+  if (version < 6) {
+    const migrateServiceAccounts = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS service_accounts (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          account_number TEXT NOT NULL COLLATE NOCASE,
+          customer_name TEXT NOT NULL COLLATE NOCASE,
+          customer_type TEXT NOT NULL DEFAULT 'household'
+            CHECK (customer_type IN ('household', 'business', 'government')),
+          status TEXT NOT NULL DEFAULT 'active'
+            CHECK (status IN ('active', 'past_due', 'disconnected', 'closed')),
+          service_address TEXT NOT NULL COLLATE NOCASE,
+          district TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+          phone TEXT NOT NULL DEFAULT '',
+          email TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+          contact_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          balance_cents INTEGER NOT NULL DEFAULT 0,
+          meter_serial TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+          meter_reading REAL,
+          last_read_at TEXT NOT NULL DEFAULT '',
+          latitude REAL,
+          longitude REAL,
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, account_number)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_service_accounts_number
+          ON service_accounts(organization_id, account_number);
+        CREATE INDEX IF NOT EXISTS idx_service_accounts_customer
+          ON service_accounts(organization_id, customer_name);
+        CREATE INDEX IF NOT EXISTS idx_service_accounts_address
+          ON service_accounts(organization_id, service_address);
+        CREATE INDEX IF NOT EXISTS idx_service_accounts_status
+          ON service_accounts(organization_id, status, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_service_accounts_contact
+          ON service_accounts(organization_id, contact_user_id);
+      `);
+      if (!hasColumn(db, 'work_orders', 'service_account_id')) {
+        db.exec('ALTER TABLE work_orders ADD COLUMN service_account_id TEXT');
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_work_orders_service_account
+          ON work_orders(organization_id, service_account_id, created_at DESC);
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (6, ?, ?)')
+        .run('customer service accounts', now);
+    });
+    migrateServiceAccounts();
+    version = 6;
+  }
+  if (version < 7) {
+    const migrateServiceAccountSearch = db.transaction(() => {
+      db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS service_account_search USING fts5(
+          account_id UNINDEXED,
+          organization_id UNINDEXED,
+          account_number,
+          customer_name,
+          service_address,
+          phone,
+          email,
+          meter_serial,
+          tokenize = 'unicode61'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS service_accounts_search_insert
+        AFTER INSERT ON service_accounts BEGIN
+          INSERT INTO service_account_search (
+            account_id, organization_id, account_number, customer_name,
+            service_address, phone, email, meter_serial
+          ) VALUES (
+            new.id, new.organization_id, new.account_number, new.customer_name,
+            new.service_address, new.phone, new.email, new.meter_serial
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS service_accounts_search_update
+        AFTER UPDATE ON service_accounts BEGIN
+          DELETE FROM service_account_search WHERE account_id = old.id;
+          INSERT INTO service_account_search (
+            account_id, organization_id, account_number, customer_name,
+            service_address, phone, email, meter_serial
+          ) VALUES (
+            new.id, new.organization_id, new.account_number, new.customer_name,
+            new.service_address, new.phone, new.email, new.meter_serial
+          );
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS service_accounts_search_delete
+        AFTER DELETE ON service_accounts BEGIN
+          DELETE FROM service_account_search WHERE account_id = old.id;
+        END;
+
+        INSERT INTO service_account_search (
+          account_id, organization_id, account_number, customer_name,
+          service_address, phone, email, meter_serial
+        )
+        SELECT id, organization_id, account_number, customer_name,
+          service_address, phone, email, meter_serial
+        FROM service_accounts;
+      `);
+      db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (7, ?, ?)')
+        .run('indexed service account search', now);
+    });
+    migrateServiceAccountSearch();
+  }
+}
+
+function migrate(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      phone TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL CHECK (role IN ('resident', 'crew', 'dispatcher', 'supervisor', 'admin')),
+      crew_id TEXT,
+      account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'blocked')),
+      must_change_password INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS crews (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      lead TEXT NOT NULL DEFAULT '',
+      vehicle TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('available', 'assigned', 'en_route', 'on_site', 'offline')),
+      members INTEGER NOT NULL DEFAULT 0 CHECK (members >= 0),
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS work_orders (
+      id TEXT PRIMARY KEY,
+      reference TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      address TEXT NOT NULL,
+      reporter_name TEXT NOT NULL DEFAULT '',
+      reporter_phone TEXT NOT NULL DEFAULT '',
+      priority TEXT NOT NULL CHECK (priority IN ('low', 'normal', 'high', 'critical')),
+      status TEXT NOT NULL CHECK (status IN ('new', 'triaged', 'assigned', 'en_route', 'on_site', 'resolved', 'closed')),
+      assigned_crew_id TEXT REFERENCES crews(id) ON DELETE SET NULL,
+      source TEXT NOT NULL,
+      latitude REAL,
+      longitude REAL,
+      created_by TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS work_order_notes (
+      id TEXT PRIMARY KEY,
+      work_order_id TEXT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id),
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS work_order_messages (
+      id TEXT PRIMARY KEY,
+      work_order_id TEXT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared', 'internal')),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS support_threads (
+      id TEXT PRIMARY KEY,
+      resident_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      assigned_staff_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS support_messages (
+      id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL REFERENCES support_threads(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS support_message_reads (
+      message_id TEXT NOT NULL REFERENCES support_messages(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS message_reads (
+      message_id TEXT NOT NULL REFERENCES work_order_messages(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      read_at TEXT NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS work_order_attachments (
+      id TEXT PRIMARY KEY,
+      work_order_id TEXT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      original_name TEXT NOT NULL,
+      stored_name TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_locations (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      latitude REAL NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+      longitude REAL NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+      accuracy REAL,
+      recorded_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_events (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_preferences (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      outage_alerts INTEGER NOT NULL DEFAULT 1,
+      report_updates INTEGER NOT NULL DEFAULT 1,
+      message_alerts INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      entity_type TEXT NOT NULL DEFAULT '',
+      entity_id TEXT NOT NULL DEFAULT '',
+      read_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      config_json TEXT NOT NULL,
+      updated_by TEXT NOT NULL REFERENCES users(id),
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS outages (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      address TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('scheduled', 'active', 'resolved')),
+      impacted_customers INTEGER NOT NULL DEFAULT 0 CHECK (impacted_customers >= 0),
+      start_at TEXT NOT NULL,
+      estimated_restore_at TEXT NOT NULL DEFAULT '',
+      latitude REAL,
+      longitude REAL,
+      created_by TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_work_orders_status ON work_orders(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_work_orders_creator ON work_orders(created_by, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_work_orders_crew ON work_orders(assigned_crew_id, status);
+    CREATE INDEX IF NOT EXISTS idx_outages_status ON outages(status, start_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_work_order ON work_order_messages(work_order_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_messages_author ON work_order_messages(author_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_attachments_work_order ON work_order_attachments(work_order_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_support_threads_updated ON support_threads(status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_locations_recorded ON user_locations(recorded_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_events(entity_type, entity_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at DESC);
+  `);
+  const userColumns = new Set(db.prepare('PRAGMA table_info(users)').all().map((column) => column.name));
+  if (!userColumns.has('account_status')) {
+    db.exec("ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'active'");
+  }
+  applyVersionedMigrations(db);
+}
+
+function openDatabase(customPath) {
+  const filename = customPath ? path.resolve(customPath) : databasePath();
+  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  const db = new Database(filename);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  migrate(db);
+  const crewCount = db.prepare('SELECT COUNT(*) AS count FROM crews WHERE organization_id = ?').get(DEFAULT_ORGANIZATION.id).count;
+  if (!crewCount) {
+    const now = new Date().toISOString();
+    const insert = db.prepare(`
+      INSERT INTO crews (id, name, lead, vehicle, status, members, updated_at, organization_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const seed = db.transaction(() => {
+      insert.run('crew-north', 'North response', 'Unassigned', 'Unit 12', 'available', 3, now, DEFAULT_ORGANIZATION.id);
+      insert.run('crew-central', 'Central repair', 'Unassigned', 'Unit 07', 'available', 4, now, DEFAULT_ORGANIZATION.id);
+      insert.run('crew-south', 'South response', 'Unassigned', 'Unit 18', 'offline', 2, now, DEFAULT_ORGANIZATION.id);
+    });
+    seed();
+  }
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+  return db;
+}
+
+module.exports = { DEFAULT_ORGANIZATION, openDatabase };

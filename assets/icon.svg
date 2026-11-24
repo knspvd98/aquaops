@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">AquaOps application icon</title>
+  <desc id="description">A water drop above flowing network lines on a deep blue background.</desc>
+  <defs>
+    <linearGradient id="background" x1="120" y1="80" x2="890" y2="940" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0D223F"/>
+      <stop offset="1" stop-color="#07111F"/>
+    </linearGradient>
+    <linearGradient id="water" x1="330" y1="250" x2="720" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#42E8D0"/>
+      <stop offset="1" stop-color="#2C83FF"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="30" stdDeviation="32" flood-color="#020711" flood-opacity=".45"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" rx="224" fill="url(#background)"/>
+  <circle cx="512" cy="512" r="390" fill="none" stroke="#18395D" stroke-width="22"/>
+  <g filter="url(#shadow)">
+    <path d="M512 178C425 306 326 409 326 538c0 113 83 203 186 203s186-90 186-203c0-129-99-232-186-360Z" fill="url(#water)"/>
+    <path d="M398 547c46 34 82 46 120 46 44 0 83-16 125-48-5 75-60 130-131 130-67 0-121-51-114-128Z" fill="#E6FFFB" fill-opacity=".28"/>
+  </g>
+  <g fill="none" stroke="#D6FFFA" stroke-linecap="round" stroke-width="24">
+    <path d="M250 785h195c29 0 52 23 52 52v9"/>
+    <path d="M774 785H579c-29 0-52 23-52 52v9"/>
+  </g>
+  <g fill="#42E8D0" stroke="#07111F" stroke-width="16">
+    <circle cx="231" cy="785" r="34"/>
+    <circle cx="793" cy="785" r="34"/>
+    <circle cx="512" cy="862" r="34"/>
+  </g>
+</svg>

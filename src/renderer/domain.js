@@ -1,0 +1,116 @@
+export const WORK_ORDER_STATUSES = Object.freeze([
+  'new',
+  'triaged',
+  'assigned',
+  'en_route',
+  'on_site',
+  'resolved',
+  'closed'
+]);
+
+export const PRIORITIES = Object.freeze(['low', 'normal', 'high', 'critical']);
+export const WORK_ORDER_CATEGORIES = Object.freeze([
+  'Leak',
+  'Low pressure',
+  'No water',
+  'Water quality',
+  'Meter issue',
+  'Street flooding',
+  'Other'
+]);
+
+export const STATUS_LABELS = Object.freeze({
+  new: 'New',
+  triaged: 'Triaged',
+  assigned: 'Assigned',
+  en_route: 'En route',
+  on_site: 'On site',
+  resolved: 'Resolved',
+  closed: 'Closed'
+});
+
+export const PRIORITY_LABELS = Object.freeze({
+  low: 'Low',
+  normal: 'Normal',
+  high: 'High',
+  critical: 'Critical'
+});
+
+export function createReference(date = new Date(), suffix = '') {
+  const stamp = date.toISOString().slice(0, 10).replaceAll('-', '');
+  const random = suffix || Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `WO-${stamp}-${random}`;
+}
+
+export function normalizeLocation(location) {
+  if (!location) return null;
+  const lat = Number(location.lat);
+  const lng = Number(location.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng };
+}
+
+/** Return a small, explicit payload instead of accepting arbitrary form keys. */
+export function normalizeWorkOrder(input, now = new Date()) {
+  const description = String(input.description || '').trim();
+  const address = String(input.address || '').trim();
+  if (description.length < 5) throw new Error('Description must contain at least 5 characters.');
+  if (address.length < 3) throw new Error('Address is required.');
+
+  const status = WORK_ORDER_STATUSES.includes(input.status) ? input.status : 'new';
+  const priority = PRIORITIES.includes(input.priority) ? input.priority : 'normal';
+  const timestamp = now.toISOString();
+
+  return {
+    reference: String(input.reference || createReference(now)).slice(0, 40),
+    category: WORK_ORDER_CATEGORIES.includes(input.category) ? input.category : 'Other',
+    description: description.slice(0, 2000),
+    address: address.slice(0, 240),
+    reporterName: String(input.reporterName || '').trim().slice(0, 120),
+    reporterPhone: String(input.reporterPhone || '').trim().slice(0, 40),
+    priority,
+    status,
+    assignedCrewId: String(input.assignedCrewId || '').trim().slice(0, 80),
+    assignedDispatcherId: String(input.assignedDispatcherId || '').trim().slice(0, 80),
+    assetId: String(input.assetId || '').trim().slice(0, 80),
+    serviceAccountId: String(input.serviceAccountId || '').trim().slice(0, 80),
+    source: ['mobile', 'phone', 'web', 'sensor'].includes(input.source) ? input.source : 'web',
+    location: normalizeLocation(input.location),
+    createdBy: String(input.createdBy || 'dispatcher').slice(0, 128),
+    createdAt: input.createdAt || timestamp,
+    updatedAt: timestamp
+  };
+}
+
+export function normalizeOutage(input, now = new Date()) {
+  const title = String(input.title || '').trim();
+  const address = String(input.address || '').trim();
+  if (title.length < 3 || address.length < 3) {
+    throw new Error('Outage title and affected area are required.');
+  }
+
+  return {
+    title: title.slice(0, 160),
+    address: address.slice(0, 240),
+    reason: String(input.reason || '').trim().slice(0, 1000),
+    status: ['scheduled', 'active', 'resolved'].includes(input.status) ? input.status : 'active',
+    impactedCustomers: Math.max(0, Number(input.impactedCustomers) || 0),
+    startAt: input.startAt || now.toISOString(),
+    estimatedRestoreAt: input.estimatedRestoreAt || '',
+    location: normalizeLocation(input.location),
+    createdAt: input.createdAt || now.toISOString(),
+    updatedAt: now.toISOString()
+  };
+}
+
+export function formatRelativeTime(value, now = Date.now()) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Unknown time';
+  const minutes = Math.round((date.getTime() - now) / 60_000);
+  const formatter = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  if (Math.abs(minutes) < 60) return formatter.format(minutes, 'minute');
+  const hours = Math.round(minutes / 60);
+  if (Math.abs(hours) < 24) return formatter.format(hours, 'hour');
+  return formatter.format(Math.round(hours / 24), 'day');
+}

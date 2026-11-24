@@ -1,0 +1,8 @@
+node_modules
+mobile/node_modules
+dist
+release
+server/data
+.git
+.env
+*.log

@@ -1,0 +1,71 @@
+{
+  "name": "aquaops-desktop",
+  "productName": "AquaOps",
+  "version": "2.0.0",
+  "description": "Open water utility operations workspace for dispatchers, residents, and field crews.",
+  "main": "src/main/main.js",
+  "author": "Dias Konyspayev",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -k -n api,web,desktop \"npm --prefix server start\" \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:8787/health http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "start": "npm run build && concurrently -k -n api,desktop \"npm --prefix server start\" \"wait-on http://127.0.0.1:8787/health && electron .\"",
+    "server": "npm --prefix server start",
+    "user:create": "npm --prefix server run user:create --",
+    "organization:manage": "npm --prefix server run organization:manage --",
+    "database:backup": "npm --prefix server run database:backup --",
+    "build": "vite build",
+    "check": "npm run lint && npm run test && npm run build",
+    "lint": "eslint src server mobile tests vite.config.mjs",
+    "test": "node --test tests/*.test.*",
+    "pack": "npm run build && electron-builder --dir",
+    "dist": "npm run build && electron-builder"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.2",
+    "concurrently": "^10.0.7",
+    "cross-env": "^10.1.0",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "eslint": "^9.39.2",
+    "eslint-plugin-react": "^7.37.5",
+    "globals": "^16.4.0",
+    "vite": "^8.3.8",
+    "wait-on": "^9.0.3"
+  },
+  "build": {
+    "appId": "org.aquaops.desktop",
+    "productName": "AquaOps",
+    "icon": "assets/icon.png",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "src/main/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "npmRebuild": false,
+    "mac": {
+      "icon": "assets/icon.icns",
+      "category": "public.app-category.business"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "target": [
+        "AppImage"
+      ],
+      "category": "Office"
+    }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

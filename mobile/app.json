@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "AquaOps",
+    "slug": "aquaops-mobile",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "org.aquaops.mobile",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "AquaOps uses your location only when you attach it to a service report or field job."
+      }
+    },
+    "android": {
+      "package": "org.aquaops.mobile",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#f3f5f6"
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "AquaOps uses your location only when you attach it to a service report or start a field shift.",
+          "locationAlwaysAndWhenInUsePermission": "AquaOps can share a field worker's position with authorized dispatchers during an explicitly started shift.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      "expo-secure-store",
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "AquaOps lets you attach a selected photo to a service report.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      "expo-status-bar"
+    ]
+  }
+}

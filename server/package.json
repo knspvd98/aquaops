@@ -1,0 +1,23 @@
+{
+  "name": "aquaops-api",
+  "version": "2.0.0",
+  "description": "Role-protected REST API and SQLite storage for AquaOps.",
+  "private": true,
+  "license": "MIT",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "user:create": "node scripts/create-user.js",
+    "organization:manage": "node scripts/manage-organization.js",
+    "database:backup": "node scripts/backup-database.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "multer": "^2.5.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
