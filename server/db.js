@@ -329,6 +329,17 @@ function applyVersionedMigrations(db) {
       db.prepare('INSERT INTO schema_migrations VALUES (10, ?, ?)').run('incidents and restoration register', now);
     })();
   }
+  if (version < 11) {
+    db.transaction(() => {
+      db.exec(`
+        ALTER TABLE work_orders ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+        CREATE TRIGGER work_order_revision AFTER UPDATE ON work_orders
+        WHEN NEW.revision = OLD.revision
+        BEGIN UPDATE work_orders SET revision = OLD.revision + 1 WHERE id = NEW.id; END;
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (11, ?, ?)').run('work order revisions', now);
+    })();
+  }
 }
 
 function migrate(db) {

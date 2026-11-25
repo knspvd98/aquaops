@@ -43,6 +43,10 @@ test('dispatcher signs in, selects a verified address and assigns a persisted wo
     await page.getByText('Test Dispatcher', {exact:true}).first().waitFor();
     await page.locator('#new-work-order').click();
     const form = page.locator('#work-order-form');
+    await form.locator('[name=description]').fill('Call details in progress');
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.locator('#new-work-order').click();
+    assert.equal(await form.locator('[name=description]').inputValue(),'Call details in progress');
     await form.locator('[name=address]').fill('ул. Учебная 4');
     await form.locator('[data-address-picker]').getByRole('button', {name:/Учебная улица, 4/}).click();
     assert.equal(await form.locator('[name=latitude]').inputValue(), '52.971');
@@ -121,7 +125,9 @@ test('dispatcher signs in, selects a verified address and assigns a persisted wo
     const jobs=await apiCall('/work-orders','GET',crewToken);
     assert.ok(jobs.body.some(job=>job.id===logged.work_order_id));
     const route='/work-orders/'+logged.work_order_id;
+    const beforeWork=jobs.body.find(job=>job.id===logged.work_order_id);
     for (const status of ['en_route','on_site']) assert.equal((await apiCall(route,'PATCH',crewToken,{status})).status,200);
+    assert.equal((await apiCall(route,'PATCH',staffToken,{expectedRevision:beforeWork.revision,status:'assigned'})).status,409);
     assert.equal((await apiCall(route+'/messages','POST',crewToken,{body:'Inspected main and replaced valve seal.',visibility:'internal'})).status,201);
     assert.equal((await apiCall(route,'PATCH',crewToken,{status:'resolved'})).status,200);
     let incident=(await apiCall('/incidents/'+id,'GET',incoming)).body;
