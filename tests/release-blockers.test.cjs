@@ -719,9 +719,10 @@ test('P1: Mandatory outage revisions and checklist optimistic concurrency + stri
 test('P1: Desktop drafts survive restart (localStorage + Electron encrypted store), avoid clear/save races, and never resurrect deleted drafts', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-drafts-'));
   try {
-    // 1. Electron main-process encrypted draft store verification
+    // 1. Electron main-process encrypted draft store verification (strong OS keyring on darwin/win32/linux)
     const fakeSafeStorage = {
       isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
       encryptString: (plain) => Buffer.from(plain, 'utf8').map((b) => b ^ 0x5A),
       decryptString: (buf) => Buffer.from(buf.map((b) => b ^ 0x5A)).toString('utf8')
     };
