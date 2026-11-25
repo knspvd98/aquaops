@@ -1,0 +1,888 @@
+const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { ATTACHMENT_TYPES, STAFF_ROLES, safeDownloadName } = require('../lib/context');
+const { findRelatedIncidentCandidates, normalizeAddressKey, resolveDistrictForAddress } = require('./duplicate-detection');
+const serialize = require('../serializers');
+const validate = require('../validation');
+
+const DRAFT_TTL_MS = 24 * 3_600_000;
+
+function registerWorkOrderRoutes(app, ctx) {
+  const {
+    db,
+    attachmentDirectory,
+    attachmentUpload,
+    authenticate,
+    requireStaff,
+    findAccessibleWorkOrder,
+    attachmentPayload,
+    writeAudit,
+    notifyUser,
+    notifyStaff,
+    recommendCrew,
+    assignRecommendedCrew,
+    recommendDispatcher,
+    routeToRecommendedDispatcher
+  } = ctx;
+
+  function fetchWorkOrderRow(id) {
+    return db.prepare(`
+      SELECT work_orders.*,
+        (SELECT COUNT(*) FROM work_order_attachments WHERE work_order_id = work_orders.id) AS attachment_count,
+        (SELECT COUNT(*) FROM work_order_checklist WHERE work_order_id = work_orders.id) AS checklist_total,
+        (SELECT COUNT(*) FROM work_order_checklist WHERE work_order_id = work_orders.id AND completed = 1) AS checklist_completed
+      FROM work_orders WHERE id = ?
+    `).get(id);
+  }
+
+  function conflictResponse(res, workOrderId, message) {
+    const latest = fetchWorkOrderRow(workOrderId);
+    return res.status(409).json({
+      error: message || 'Another operator updated this work order. Review the latest state before saving.',
+      code: 'REVISION_CONFLICT',
+      current: latest ? serialize.workOrder(latest) : null
+    });
+  }
+
+  // Persistent server-backed authenticated drafts (tenant + user scoped, TTL enforced)
+  app.get('/api/intake-drafts/:key', authenticate, (req, res) => {
+    const draftKey = String(req.params.key || '').trim();
+    if (!/^[a-zA-Z0-9._:-]{1,80}$/.test(draftKey)) {
+      return res.status(400).json({ error: 'Invalid draft key.' });
+    }
+    const now = new Date().toISOString();
+    db.prepare('DELETE FROM intake_drafts WHERE organization_id = ? AND user_id = ? AND expires_at <= ?')
+      .run(req.user.organization_id, req.user.id, now);
+    const row = db.prepare(`
+      SELECT payload_json, updated_at, expires_at FROM intake_drafts
+      WHERE organization_id = ? AND user_id = ? AND draft_key = ? AND expires_at > ?
+    `).get(req.user.organization_id, req.user.id, draftKey, now);
+    if (!row) return res.json({ draft: null });
+    let draft = null;
+    try { draft = JSON.parse(row.payload_json); } catch { draft = null; }
+    res.json({
+      draft,
+      updatedAt: row.updated_at,
+      expiresAt: row.expires_at
+    });
+  });
+
+  app.put('/api/intake-drafts/:key', authenticate, (req, res) => {
+    const draftKey = String(req.params.key || '').trim();
+    if (!/^[a-zA-Z0-9._:-]{1,80}$/.test(draftKey)) {
+      return res.status(400).json({ error: 'Invalid draft key.' });
+    }
+    const raw = req.body && typeof req.body === 'object' ? req.body.payload : null;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return res.status(400).json({ error: 'Draft payload object is required.' });
+    }
+    const serialized = JSON.stringify(raw);
+    if (serialized.length > 32_768) {
+      return res.status(400).json({ error: 'Draft payload exceeds maximum allowed size.' });
+    }
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const expiresIso = new Date(now.getTime() + DRAFT_TTL_MS).toISOString();
+    const outcome = db.transaction(() => {
+      db.prepare('DELETE FROM intake_drafts WHERE organization_id = ? AND user_id = ? AND expires_at <= ?')
+        .run(req.user.organization_id, req.user.id, nowIso);
+      const exists = db.prepare(`
+        SELECT 1 FROM intake_drafts WHERE organization_id = ? AND user_id = ? AND draft_key = ?
+      `).get(req.user.organization_id, req.user.id, draftKey);
+      if (!exists) {
+        const activeCount = db.prepare(`
+          SELECT COUNT(*) AS count FROM intake_drafts WHERE organization_id = ? AND user_id = ?
+        `).get(req.user.organization_id, req.user.id).count;
+        if (activeCount >= 10) return { error: 'Maximum of 10 active drafts per user reached.' };
+      }
+      db.prepare(`
+        INSERT INTO intake_drafts (organization_id, user_id, draft_key, payload_json, updated_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(organization_id, user_id, draft_key) DO UPDATE SET
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at,
+          expires_at = excluded.expires_at
+      `).run(req.user.organization_id, req.user.id, draftKey, serialized, nowIso, expiresIso);
+      return { ok: true };
+    }).immediate();
+    if (outcome.error) return res.status(400).json({ error: outcome.error });
+    res.json({ saved: true, updatedAt: nowIso, expiresAt: expiresIso });
+  });
+
+  app.delete('/api/intake-drafts/:key', authenticate, (req, res) => {
+    const draftKey = String(req.params.key || '').trim();
+    if (!/^[a-zA-Z0-9._:-]{1,80}$/.test(draftKey)) {
+      return res.status(400).json({ error: 'Invalid draft key.' });
+    }
+    db.prepare(`
+      DELETE FROM intake_drafts WHERE organization_id = ? AND user_id = ? AND draft_key = ?
+    `).run(req.user.organization_id, req.user.id, draftKey);
+    res.sendStatus(204);
+  });
+
+  // Address history for dispatcher intake awareness
+  app.get('/api/work-orders/address-history', authenticate, requireStaff, (req, res) => {
+    const address = validate.optionalText(req.query.address, 240);
+    if (address.length < 2) return res.json({ items: [], candidates: [] });
+    const targetKey = normalizeAddressKey(address);
+    const allOrders = db.prepare(`
+      SELECT * FROM work_orders WHERE organization_id = ? ORDER BY created_at DESC LIMIT 500
+    `).all(req.user.organization_id);
+    const matching = allOrders
+      .filter((row) => normalizeAddressKey(row.address) === targetKey)
+      .slice(0, 15)
+      .map(serialize.workOrder);
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    const candidates = findRelatedIncidentCandidates(db, req.user.organization_id, {
+      address,
+      district: validate.optionalText(req.query.district, 120),
+      category: validate.optionalText(req.query.category, 60),
+      latitude: Number.isFinite(lat) && req.query.lat !== '' ? lat : null,
+      longitude: Number.isFinite(lng) && req.query.lng !== '' ? lng : null,
+      assetId: validate.optionalText(req.query.assetId, 80)
+    });
+    res.json({ items: matching, candidates });
+  });
+
+  app.get('/api/work-orders', authenticate, (req, res) => {
+    const subqueries = `
+      (SELECT COUNT(*) FROM work_order_attachments WHERE work_order_id = work_orders.id) AS attachment_count,
+      (SELECT COUNT(*) FROM work_order_checklist WHERE work_order_id = work_orders.id) AS checklist_total,
+      (SELECT COUNT(*) FROM work_order_checklist WHERE work_order_id = work_orders.id AND completed = 1) AS checklist_completed
+    `;
+    let rows;
+    if (req.user.role === 'resident') {
+      rows = db.prepare(`
+        SELECT work_orders.*, ${subqueries}
+        FROM work_orders WHERE organization_id = ? AND created_by = ? ORDER BY created_at DESC
+      `).all(req.user.organization_id, req.user.id);
+    } else if (req.user.role === 'crew') {
+      rows = db.prepare(`
+        SELECT work_orders.*, ${subqueries}
+        FROM work_orders
+        WHERE organization_id = ? AND assigned_crew_id = ? AND status NOT IN ('closed')
+        ORDER BY CASE priority WHEN 'critical' THEN 1 WHEN 'high' THEN 2 ELSE 3 END, created_at
+      `).all(req.user.organization_id, req.user.crew_id || '');
+    } else {
+      rows = db.prepare(`
+        SELECT work_orders.*, ${subqueries}
+        FROM work_orders WHERE organization_id = ? ORDER BY created_at DESC LIMIT 1000
+      `).all(req.user.organization_id);
+    }
+    res.json(rows.map(serialize.workOrder));
+  });
+
+  app.post('/api/work-orders', authenticate, (req, res, next) => {
+    let clientRequestId = '';
+    try {
+      clientRequestId = String(req.get('Idempotency-Key') || '').trim();
+      if (clientRequestId && !/^[A-Za-z0-9._:-]{8,120}$/.test(clientRequestId)) {
+        return res.status(400).json({ error: 'Idempotency-Key must contain 8–120 safe characters.' });
+      }
+      if (clientRequestId) {
+        const replay = db.prepare(`
+          SELECT * FROM work_orders
+          WHERE organization_id = ? AND created_by = ? AND client_request_id = ?
+        `).get(req.user.organization_id, req.user.id, clientRequestId);
+        if (replay) {
+          res.set('Idempotent-Replay', 'true');
+          return res.json(serialize.workOrder(fetchWorkOrderRow(replay.id)));
+        }
+      }
+      if (req.user.role === 'crew') {
+        return res.status(403).json({ error: 'Crew accounts cannot create dispatcher work orders.' });
+      }
+      const rawBody = req.body && typeof req.body === 'object' ? req.body : {};
+      // Build strict allowlist BEFORE validation & FK lookups for residents (prevents injection & ID probing)
+      const sanitizedInput = req.user.role === 'resident'
+        ? {
+            category: rawBody.category,
+            description: rawBody.description,
+            address: rawBody.address,
+            district: rawBody.district,
+            location: rawBody.location,
+            serviceAccountId: rawBody.serviceAccountId,
+            status: 'new',
+            priority: 'normal',
+            source: 'mobile',
+            reporterName: req.user.display_name,
+            reporterPhone: req.user.phone
+          }
+        : rawBody;
+      const item = validate.workOrder(sanitizedInput);
+      item.reference = `WO-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(0, 8).toUpperCase()}`;
+      if (req.user.role === 'resident') {
+        item.status = 'new';
+        item.priority = 'normal';
+        item.assignedCrewId = null;
+        item.assignedDispatcherId = null;
+        item.assetId = null;
+        item.resolutionNotes = '';
+        item.materialsUsed = '';
+        item.dueAt = '';
+        item.source = 'mobile';
+        item.reporterName = req.user.display_name;
+        item.reporterPhone = req.user.phone;
+      }
+      if (item.assignedCrewId) {
+        const crewRow = db.prepare(`
+          SELECT id, status FROM crews WHERE id = ? AND organization_id = ?
+        `).get(item.assignedCrewId, req.user.organization_id);
+        if (!crewRow) return res.status(400).json({ error: 'Assigned crew does not belong to this organization.' });
+        if (crewRow.status === 'offline') {
+          return res.status(409).json({ error: 'An offline crew cannot receive a new assignment.' });
+        }
+      }
+      if (item.assetId && !db.prepare(`
+        SELECT id FROM network_assets WHERE id = ? AND organization_id = ?
+      `).get(item.assetId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Linked asset does not belong to this organization.' });
+      }
+      if (item.serviceAccountId) {
+        const serviceAccount = db.prepare(`
+          SELECT id, contact_user_id FROM service_accounts WHERE id = ? AND organization_id = ?
+        `).get(item.serviceAccountId, req.user.organization_id);
+        if (!serviceAccount || (req.user.role === 'resident' && serviceAccount.contact_user_id !== req.user.id)) {
+          return res.status(400).json({ error: 'Service account is not available to this user.' });
+        }
+      }
+      if (item.assignedDispatcherId && !db.prepare(`
+        SELECT id FROM users WHERE id = ? AND organization_id = ?
+          AND role IN ('dispatcher', 'supervisor') AND account_status = 'active'
+      `).get(item.assignedDispatcherId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Responsible dispatcher does not belong to this organization.' });
+      }
+      const district = resolveDistrictForAddress(db, req.user.organization_id, item.address, item.district);
+      const now = new Date().toISOString();
+      const id = randomUUID();
+      const resolvedAt = ['resolved', 'closed'].includes(item.status) ? now : null;
+      const closedAt = item.status === 'closed' ? now : null;
+      db.transaction(() => {
+        db.prepare(`
+          INSERT INTO work_orders (
+            id, reference, category, description, address, district, reporter_name, reporter_phone,
+            priority, status, assigned_crew_id, source, latitude, longitude, created_by,
+            created_at, updated_at, organization_id, asset_id, assigned_dispatcher_id,
+            client_request_id, service_account_id, resolution_notes, materials_used, due_at,
+            resolved_at, closed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          id, item.reference, item.category, item.description, item.address, district,
+          item.reporterName, item.reporterPhone, item.priority, item.status,
+          item.assignedCrewId, item.source, item.latitude, item.longitude,
+          req.user.id, now, now, req.user.organization_id, item.assetId,
+          item.assignedDispatcherId, clientRequestId || null, item.serviceAccountId,
+          item.resolutionNotes, item.materialsUsed, item.dueAt, resolvedAt, closedAt
+        );
+        // Only staff may seed field checklist items on creation
+        if (req.user.role !== 'resident' && Array.isArray(rawBody.checklist) && rawBody.checklist.length) {
+          const insertCheck = db.prepare(`
+            INSERT INTO work_order_checklist (id, work_order_id, organization_id, label, completed, sort_order, created_at)
+            VALUES (?, ?, ?, ?, 0, ?, ?)
+          `);
+          rawBody.checklist.slice(0, 25).forEach((entry, idx) => {
+            const text = validate.optionalText(typeof entry === 'string' ? entry : entry?.label, 200);
+            if (text) insertCheck.run(randomUUID(), id, req.user.organization_id, text, idx, now);
+          });
+        }
+        writeAudit('work_order', id, req.user.id, 'created', { source: item.source, priority: item.priority });
+      }).immediate();
+      notifyStaff(
+        'report', `New report ${item.reference}`,
+        `${item.category} · ${item.address}`, 'work_order', id, req.user.id
+      );
+      let created = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(id);
+      if (req.user.role === 'resident' && process.env.AQUAOPS_AUTO_ROUTE !== 'false') {
+        routeToRecommendedDispatcher(created, req.user.id);
+        created = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(id);
+      }
+      if (req.user.role === 'resident' && process.env.AQUAOPS_AUTO_ASSIGN === 'true') {
+        assignRecommendedCrew(created, req.user.id);
+        created = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(id);
+      }
+      res.status(201).json(serialize.workOrder(fetchWorkOrderRow(id)));
+    } catch (error) {
+      if (clientRequestId && String(error.code).includes('SQLITE_CONSTRAINT_UNIQUE')) {
+        const replay = db.prepare(`
+          SELECT * FROM work_orders
+          WHERE organization_id = ? AND created_by = ? AND client_request_id = ?
+        `).get(req.user.organization_id, req.user.id, clientRequestId);
+        if (replay) {
+          res.set('Idempotent-Replay', 'true');
+          return res.json(serialize.workOrder(fetchWorkOrderRow(replay.id)));
+        }
+      }
+      if (String(error.code).includes('SQLITE_CONSTRAINT_UNIQUE')) {
+        return res.status(409).json({ error: 'Work order reference already exists.' });
+      }
+      next(error);
+    }
+  });
+
+  app.get('/api/work-orders/:id/assignment-suggestion', authenticate, requireStaff, (req, res) => {
+    const workOrder = db.prepare(`
+      SELECT * FROM work_orders WHERE id = ? AND organization_id = ?
+    `).get(req.params.id, req.user.organization_id);
+    if (!workOrder) return res.status(404).json({ error: 'Work order not found.' });
+    res.json(recommendCrew(workOrder));
+  });
+
+  app.post('/api/work-orders/:id/auto-assign', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const workOrder = db.prepare(`
+        SELECT * FROM work_orders WHERE id = ? AND organization_id = ?
+      `).get(req.params.id, req.user.organization_id);
+      if (!workOrder) return res.status(404).json({ error: 'Work order not found.' });
+      const expectedRevision = validate.requireRevision(req.body?.expectedRevision);
+      if (workOrder.revision !== expectedRevision) {
+        return conflictResponse(res, workOrder.id);
+      }
+      if (['resolved', 'closed'].includes(workOrder.status)) {
+        return res.status(409).json({ error: 'Closed work orders cannot be assigned.' });
+      }
+      const recommendation = assignRecommendedCrew(workOrder, req.user.id, expectedRevision);
+      if (!recommendation) return res.status(409).json({ error: 'No available field crew was found.' });
+      if (recommendation.conflict) return conflictResponse(res, workOrder.id);
+      res.json({
+        workOrder: serialize.workOrder(fetchWorkOrderRow(workOrder.id)),
+        recommendation
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/work-orders/:id/assign-crew', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
+      const crewId = validate.text(body.crewId, 'Crew', 2, 80);
+      const outcome = db.transaction(() => {
+        const workOrder = db.prepare(`
+          SELECT * FROM work_orders WHERE id = ? AND organization_id = ?
+        `).get(req.params.id, req.user.organization_id);
+        if (!workOrder) return { status: 404, error: 'Work order not found.' };
+        if (workOrder.revision !== expectedRevision) return { status: 409, conflictId: workOrder.id };
+        if (['resolved', 'closed'].includes(workOrder.status)) {
+          return { status: 409, error: 'Closed work orders cannot be dispatched.' };
+        }
+        const crew = db.prepare(`
+          SELECT * FROM crews WHERE id = ? AND organization_id = ?
+        `).get(crewId, req.user.organization_id);
+        if (!crew) return { status: 404, error: 'Field crew not found.' };
+        if (crew.status === 'offline') {
+          return { status: 409, error: 'An offline crew cannot receive a new assignment.' };
+        }
+        const previousCrewId = workOrder.assigned_crew_id;
+        const nextStatus = ['new', 'triaged'].includes(workOrder.status) ? 'assigned' : workOrder.status;
+        const now = new Date().toISOString();
+        const result = db.prepare(`
+          UPDATE work_orders SET assigned_crew_id = ?, status = ?, updated_at = ?
+          WHERE id = ? AND organization_id = ? AND revision = ?
+        `).run(crew.id, nextStatus, now, workOrder.id, req.user.organization_id, expectedRevision);
+        if (result.changes !== 1) return { status: 409, conflictId: workOrder.id };
+        db.prepare(`
+          UPDATE crews SET status = CASE WHEN status = 'available' THEN 'assigned' ELSE status END,
+            updated_at = ? WHERE id = ? AND organization_id = ?
+        `).run(now, crew.id, req.user.organization_id);
+        if (previousCrewId && previousCrewId !== crew.id) {
+          const remaining = db.prepare(`
+            SELECT COUNT(*) AS count FROM work_orders
+            WHERE organization_id = ? AND assigned_crew_id = ?
+              AND status NOT IN ('resolved', 'closed')
+          `).get(req.user.organization_id, previousCrewId).count;
+          if (!remaining) {
+            db.prepare(`
+              UPDATE crews SET status = CASE WHEN status = 'offline' THEN status ELSE 'available' END,
+                updated_at = ? WHERE id = ? AND organization_id = ?
+            `).run(now, previousCrewId, req.user.organization_id);
+          }
+        }
+        writeAudit('work_order', workOrder.id, req.user.id, 'crew_dispatched', {
+          previousCrewId,
+          crewId: crew.id,
+          source: 'dispatch_board'
+        });
+        return { status: 200, workOrder, crew };
+      }).immediate();
+      if (outcome.conflictId) return conflictResponse(res, outcome.conflictId);
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      const { workOrder, crew } = outcome;
+      db.prepare(`
+        SELECT id FROM users WHERE organization_id = ? AND role = 'crew'
+          AND crew_id = ? AND account_status = 'active'
+      `).all(req.user.organization_id, crew.id).forEach((user) => notifyUser(
+        user.id, 'report', `New assignment ${workOrder.reference}`,
+        `${workOrder.category} · ${workOrder.address}`, 'work_order', workOrder.id, req.user.id
+      ));
+      notifyUser(
+        workOrder.created_by, 'report', `${workOrder.reference} dispatched`,
+        `${crew.name} has been assigned.`, 'work_order', workOrder.id, req.user.id
+      );
+      res.json(serialize.workOrder(fetchWorkOrderRow(workOrder.id)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/work-orders/:id/dispatcher-suggestion', authenticate, requireStaff, (req, res) => {
+    const workOrder = db.prepare(`
+      SELECT * FROM work_orders WHERE id = ? AND organization_id = ?
+    `).get(req.params.id, req.user.organization_id);
+    if (!workOrder) return res.status(404).json({ error: 'Work order not found.' });
+    res.json(recommendDispatcher(workOrder));
+  });
+
+  app.post('/api/work-orders/:id/auto-route', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const workOrder = db.prepare(`
+        SELECT * FROM work_orders WHERE id = ? AND organization_id = ?
+      `).get(req.params.id, req.user.organization_id);
+      if (!workOrder) return res.status(404).json({ error: 'Work order not found.' });
+      const expectedRevision = validate.requireRevision(req.body?.expectedRevision);
+      if (workOrder.revision !== expectedRevision) {
+        return conflictResponse(res, workOrder.id);
+      }
+      if (['resolved', 'closed'].includes(workOrder.status)) {
+        return res.status(409).json({ error: 'Closed work orders cannot be routed.' });
+      }
+      const recommendation = routeToRecommendedDispatcher(workOrder, req.user.id, expectedRevision);
+      if (!recommendation) return res.status(409).json({ error: 'No eligible dispatcher is currently available.' });
+      if (recommendation.conflict) return conflictResponse(res, workOrder.id);
+      res.json({
+        workOrder: serialize.workOrder(fetchWorkOrderRow(workOrder.id)),
+        recommendation
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch('/api/work-orders/:id', authenticate, (req, res, next) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
+      const outcome = db.transaction(() => {
+        const existing = db.prepare(`
+          SELECT * FROM work_orders WHERE id = ? AND organization_id = ?
+        `).get(req.params.id, req.user.organization_id);
+        if (!existing) return { status: 404, error: 'Work order not found.' };
+        if (req.user.role === 'resident') {
+          if (existing.created_by !== req.user.id || existing.status !== 'new') {
+            return { status: 403, error: 'This work order can no longer be edited.' };
+          }
+        }
+        if (req.user.role === 'crew' && (!req.user.crew_id || existing.assigned_crew_id !== req.user.crew_id)) {
+          return { status: 403, error: 'Work order is assigned to another crew.' };
+        }
+        if (existing.revision !== expectedRevision) {
+          return { status: 409, conflictId: existing.id };
+        }
+
+        const base = serialize.workOrder(existing);
+        let updateInput;
+        if (req.user.role === 'resident') {
+          // Strict resident allowlist BEFORE validation & FK checks (prevents field injection & ID probing)
+          updateInput = {
+            ...base,
+            category: body.category !== undefined ? body.category : base.category,
+            description: body.description !== undefined ? body.description : base.description,
+            address: body.address !== undefined ? body.address : base.address,
+            district: body.district !== undefined ? body.district : base.district,
+            location: body.location !== undefined ? body.location : base.location
+          };
+        } else if (req.user.role === 'crew') {
+          updateInput = {
+            ...base,
+            status: body.status !== undefined ? body.status : existing.status,
+            resolutionNotes: body.resolutionNotes !== undefined ? body.resolutionNotes : existing.resolution_notes,
+            materialsUsed: body.materialsUsed !== undefined ? body.materialsUsed : existing.materials_used
+          };
+        } else {
+          updateInput = { ...base, ...body };
+          if (body.source === undefined) updateInput.source = existing.source;
+          if (body.dueAt === undefined) updateInput.dueAt = existing.due_at;
+          if (body.district === undefined) updateInput.district = existing.district;
+        }
+
+        const merged = validate.workOrder(updateInput);
+        if (req.user.role === 'resident') {
+          merged.status = existing.status;
+          merged.priority = existing.priority;
+          merged.assignedCrewId = existing.assigned_crew_id;
+          merged.assetId = existing.asset_id;
+          merged.serviceAccountId = existing.service_account_id;
+          merged.assignedDispatcherId = existing.assigned_dispatcher_id;
+          merged.resolutionNotes = existing.resolution_notes;
+          merged.materialsUsed = existing.materials_used;
+          merged.dueAt = existing.due_at;
+          merged.source = existing.source;
+          merged.reporterName = existing.reporter_name;
+          merged.reporterPhone = existing.reporter_phone;
+        }
+        if (req.user.role === 'crew') {
+          if (merged.status !== existing.status) {
+            const allowedTransitions = { assigned: 'en_route', en_route: 'on_site', on_site: 'resolved' };
+            if (allowedTransitions[existing.status] !== merged.status) {
+              return { status: 403, error: 'Crew status changes must follow the assigned → en route → on site → resolved workflow.' };
+            }
+          }
+          merged.priority = existing.priority;
+          merged.assignedCrewId = existing.assigned_crew_id;
+          merged.assetId = existing.asset_id;
+          merged.serviceAccountId = existing.service_account_id;
+          merged.assignedDispatcherId = existing.assigned_dispatcher_id;
+          merged.dueAt = existing.due_at;
+          merged.source = existing.source;
+        }
+
+        if (merged.assignedCrewId && merged.assignedCrewId !== existing.assigned_crew_id) {
+          const crewRow = db.prepare(`
+            SELECT id, status FROM crews WHERE id = ? AND organization_id = ?
+          `).get(merged.assignedCrewId, req.user.organization_id);
+          if (!crewRow) return { status: 400, error: 'Assigned crew does not belong to this organization.' };
+          if (crewRow.status === 'offline') {
+            return { status: 409, error: 'An offline crew cannot receive a new assignment.' };
+          }
+        }
+        if (merged.assetId && merged.assetId !== existing.asset_id && !db.prepare(`
+          SELECT id FROM network_assets WHERE id = ? AND organization_id = ?
+        `).get(merged.assetId, req.user.organization_id)) {
+          return { status: 400, error: 'Linked asset does not belong to this organization.' };
+        }
+        if (merged.serviceAccountId && merged.serviceAccountId !== existing.service_account_id && !db.prepare(`
+          SELECT id FROM service_accounts WHERE id = ? AND organization_id = ?
+        `).get(merged.serviceAccountId, req.user.organization_id)) {
+          return { status: 400, error: 'Linked service account does not belong to this organization.' };
+        }
+        if (merged.assignedDispatcherId && merged.assignedDispatcherId !== existing.assigned_dispatcher_id && !db.prepare(`
+          SELECT id FROM users WHERE id = ? AND organization_id = ?
+            AND role IN ('dispatcher', 'supervisor') AND account_status = 'active'
+        `).get(merged.assignedDispatcherId, req.user.organization_id)) {
+          return { status: 400, error: 'Responsible dispatcher does not belong to this organization.' };
+        }
+
+        // Prevent reopening a closed/resolved work order attached to a closed incident
+        if (existing.incident_id && ['resolved', 'closed'].includes(existing.status) && !['resolved', 'closed'].includes(merged.status)) {
+          const inc = db.prepare('SELECT status FROM incidents WHERE id = ? AND organization_id = ?')
+            .get(existing.incident_id, req.user.organization_id);
+          if (inc && inc.status === 'closed') {
+            return { status: 409, error: 'Reopen the parent incident before reopening this linked work order.' };
+          }
+        }
+
+        const now = new Date().toISOString();
+        const district = resolveDistrictForAddress(db, req.user.organization_id, merged.address, merged.district);
+        const resolvedAt = ['resolved', 'closed'].includes(merged.status) ? (existing.resolved_at || now) : null;
+        const closedAt = merged.status === 'closed' ? (existing.closed_at || now) : null;
+        const update = db.prepare(`
+          UPDATE work_orders SET category = ?, description = ?, address = ?, district = ?, reporter_name = ?,
+            reporter_phone = ?, priority = ?, status = ?, assigned_crew_id = ?, source = ?,
+            latitude = ?, longitude = ?, asset_id = ?, service_account_id = ?,
+            assigned_dispatcher_id = ?, resolution_notes = ?, materials_used = ?, due_at = ?,
+            resolved_at = ?, closed_at = ?, updated_at = ?
+          WHERE id = ? AND organization_id = ? AND revision = ?
+        `).run(
+          merged.category, merged.description, merged.address, district, merged.reporterName,
+          merged.reporterPhone, merged.priority, merged.status, merged.assignedCrewId,
+          merged.source, merged.latitude, merged.longitude, merged.assetId,
+          merged.serviceAccountId, merged.assignedDispatcherId, merged.resolutionNotes,
+          merged.materialsUsed, merged.dueAt, resolvedAt, closedAt, now,
+          existing.id, req.user.organization_id, expectedRevision
+        );
+        if (update.changes !== 1) return { status: 409, conflictId: existing.id };
+
+        if (merged.assignedCrewId && !['resolved', 'closed'].includes(merged.status)) {
+          db.prepare(`
+            UPDATE crews SET status = CASE WHEN status = 'available' THEN 'assigned' ELSE status END,
+              updated_at = ? WHERE id = ? AND organization_id = ?
+          `).run(now, merged.assignedCrewId, req.user.organization_id);
+        }
+        const crewsToCheckRelease = new Set();
+        if (existing.assigned_crew_id && existing.assigned_crew_id !== merged.assignedCrewId) {
+          crewsToCheckRelease.add(existing.assigned_crew_id);
+        }
+        if (merged.assignedCrewId && ['resolved', 'closed'].includes(merged.status)) {
+          crewsToCheckRelease.add(merged.assignedCrewId);
+        }
+        for (const cid of crewsToCheckRelease) {
+          const remaining = db.prepare(`
+            SELECT COUNT(*) AS count FROM work_orders
+            WHERE organization_id = ? AND assigned_crew_id = ? AND status NOT IN ('resolved', 'closed')
+          `).get(req.user.organization_id, cid).count;
+          if (!remaining) {
+            db.prepare(`
+              UPDATE crews SET status = CASE WHEN status = 'offline' THEN status ELSE 'available' END,
+                updated_at = ? WHERE id = ? AND organization_id = ?
+            `).run(now, cid, req.user.organization_id);
+          }
+        }
+        writeAudit('work_order', existing.id, req.user.id, 'updated', {
+          previousStatus: existing.status,
+          status: merged.status,
+          previousCrewId: existing.assigned_crew_id,
+          crewId: merged.assignedCrewId,
+          previousDispatcherId: existing.assigned_dispatcher_id,
+          dispatcherId: merged.assignedDispatcherId
+        });
+        return { status: 200, existing, merged };
+      }).immediate();
+
+      if (outcome.conflictId) return conflictResponse(res, outcome.conflictId);
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      const { existing, merged } = outcome;
+      notifyUser(
+        existing.created_by, 'report', `${existing.reference} updated`,
+        `Status: ${merged.status.replace('_', ' ')}.`, 'work_order', existing.id, req.user.id
+      );
+      if (merged.assignedCrewId && merged.assignedCrewId !== existing.assigned_crew_id) {
+        db.prepare(`
+          SELECT id FROM users WHERE organization_id = ? AND role = 'crew'
+            AND crew_id = ? AND account_status = 'active'
+        `).all(req.user.organization_id, merged.assignedCrewId)
+          .forEach((user) => notifyUser(
+            user.id, 'report', `New assignment ${existing.reference}`,
+            `${merged.category} · ${merged.address}`, 'work_order', existing.id, req.user.id
+          ));
+      }
+      if (merged.assignedDispatcherId && merged.assignedDispatcherId !== existing.assigned_dispatcher_id) {
+        notifyUser(
+          merged.assignedDispatcherId, 'report', `Report routed to you: ${existing.reference}`,
+          `${merged.category} · ${merged.address}`, 'work_order', existing.id, req.user.id
+        );
+      }
+      res.json(serialize.workOrder(fetchWorkOrderRow(existing.id)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Work order checklist CRUD (staff + assigned crew)
+  app.get('/api/work-orders/:id/checklist', authenticate, (req, res) => {
+    const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+    if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
+    if (workOrder === false || req.user.role === 'resident') {
+      return res.status(403).json({ error: 'Operational role required for field checklists.' });
+    }
+    const rows = db.prepare(`
+      SELECT c.*, u.display_name AS completed_by_name
+      FROM work_order_checklist c
+      LEFT JOIN users u ON u.id = c.completed_by
+      WHERE c.work_order_id = ? AND c.organization_id = ?
+      ORDER BY c.sort_order ASC, c.created_at ASC
+    `).all(workOrder.id, req.user.organization_id);
+    res.json(rows.map(serialize.checklistItem));
+  });
+
+  app.post('/api/work-orders/:id/checklist', authenticate, (req, res, next) => {
+    try {
+      const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+      if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
+      if (workOrder === false || req.user.role === 'resident') {
+        return res.status(403).json({ error: 'Operational role required for field checklists.' });
+      }
+      if (workOrder.status === 'closed') {
+        return res.status(409).json({ error: 'Cannot modify checklist on a closed work order.' });
+      }
+      const label = validate.text(req.body?.label, 'Checklist item', 2, 200);
+      const outcome = db.transaction(() => {
+        const stats = db.prepare(`
+          SELECT COUNT(*) AS count, COALESCE(MAX(sort_order), -1) AS max_sort
+          FROM work_order_checklist WHERE work_order_id = ?
+        `).get(workOrder.id);
+        if (stats.count >= 40) return { error: 'Maximum of 40 checklist items per work order.' };
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        db.prepare(`
+          INSERT INTO work_order_checklist (id, work_order_id, organization_id, label, completed, sort_order, created_at)
+          VALUES (?, ?, ?, ?, 0, ?, ?)
+        `).run(id, workOrder.id, req.user.organization_id, label, stats.max_sort + 1, now);
+        writeAudit('work_order', workOrder.id, req.user.id, 'checklist_added', { itemId: id, label });
+        return { id };
+      }).immediate();
+      if (outcome.error) return res.status(400).json({ error: outcome.error });
+      const row = db.prepare(`
+        SELECT c.*, u.display_name AS completed_by_name
+        FROM work_order_checklist c LEFT JOIN users u ON u.id = c.completed_by WHERE c.id = ?
+      `).get(outcome.id);
+      res.status(201).json(serialize.checklistItem(row));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch('/api/work-orders/:id/checklist/:itemId', authenticate, (req, res, next) => {
+    try {
+      const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+      if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
+      if (workOrder === false || req.user.role === 'resident') {
+        return res.status(403).json({ error: 'Operational role required for field checklists.' });
+      }
+      if (workOrder.status === 'closed') {
+        return res.status(409).json({ error: 'Cannot modify checklist on a closed work order.' });
+      }
+      const existing = db.prepare(`
+        SELECT * FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
+      `).get(req.params.itemId, workOrder.id, req.user.organization_id);
+      if (!existing) return res.status(404).json({ error: 'Checklist item not found.' });
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const completed = body.completed !== undefined ? Boolean(body.completed) : Boolean(existing.completed);
+      const label = body.label !== undefined ? validate.text(body.label, 'Checklist item', 2, 200) : existing.label;
+      const now = new Date().toISOString();
+      db.prepare(`
+        UPDATE work_order_checklist
+        SET label = ?, completed = ?, completed_by = ?, completed_at = ?
+        WHERE id = ? AND organization_id = ?
+      `).run(label, Number(completed), completed ? req.user.id : null, completed ? now : null, existing.id, req.user.organization_id);
+      writeAudit('work_order', workOrder.id, req.user.id, completed ? 'checklist_completed' : 'checklist_reopened', {
+        itemId: existing.id,
+        label
+      });
+      const row = db.prepare(`
+        SELECT c.*, u.display_name AS completed_by_name
+        FROM work_order_checklist c LEFT JOIN users u ON u.id = c.completed_by WHERE c.id = ?
+      `).get(existing.id);
+      res.json(serialize.checklistItem(row));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete('/api/work-orders/:id/checklist/:itemId', authenticate, requireStaff, (req, res) => {
+    const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+    if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
+    if (workOrder.status === 'closed') {
+      return res.status(409).json({ error: 'Cannot modify checklist on a closed work order.' });
+    }
+    const result = db.prepare(`
+      DELETE FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
+    `).run(req.params.itemId, workOrder.id, req.user.organization_id);
+    if (!result.changes) return res.status(404).json({ error: 'Checklist item not found.' });
+    res.sendStatus(204);
+  });
+
+  // Attachments — check work order authorization BEFORE buffering upload in multer
+  function verifyAttachmentUploadAccess(req, res, next) {
+    const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+    if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
+    if (workOrder === false) return res.status(403).json({ error: 'You cannot add an attachment to this work order.' });
+    if (workOrder.status === 'closed') return res.status(409).json({ error: 'Cannot add attachments to a closed work order.' });
+    req.targetWorkOrder = workOrder;
+    next();
+  }
+
+  app.get('/api/work-orders/:id/attachments', authenticate, (req, res) => {
+    const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+    if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
+    if (workOrder === false) return res.status(403).json({ error: 'You cannot access these attachments.' });
+    const rows = db.prepare(`
+      SELECT attachments.*, users.display_name AS author_name, users.role AS author_role
+      FROM work_order_attachments AS attachments
+      JOIN users ON users.id = attachments.author_id
+      WHERE attachments.work_order_id = ? ORDER BY attachments.created_at ASC LIMIT 200
+    `).all(workOrder.id);
+    res.json(rows.map(attachmentPayload));
+  });
+
+  app.post('/api/work-orders/:id/attachments', authenticate, verifyAttachmentUploadAccess, attachmentUpload.single('file'), (req, res, next) => {
+    const workOrder = req.targetWorkOrder;
+    if (!req.file) {
+      return res.status(415).json({ error: 'Attach one JPEG, PNG, WebP, or PDF file up to 8 MB.' });
+    }
+    const verifyType = ATTACHMENT_TYPES.get(req.file.mimetype);
+    if (!verifyType?.(req.file.buffer)) {
+      return res.status(415).json({ error: 'The file content does not match its declared type.' });
+    }
+    const id = randomUUID();
+    const storedName = id;
+    const originalName = safeDownloadName(req.file.originalname);
+    const createdAt = new Date().toISOString();
+    const destination = path.join(attachmentDirectory, storedName);
+    try {
+      fs.writeFileSync(destination, req.file.buffer, { flag: 'wx', mode: 0o600 });
+      db.transaction(() => {
+        db.prepare(`
+          INSERT INTO work_order_attachments (
+            id, work_order_id, author_id, original_name, stored_name, mime_type, byte_size, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, workOrder.id, req.user.id, originalName, storedName, req.file.mimetype, req.file.size, createdAt);
+        writeAudit('work_order', workOrder.id, req.user.id, 'attachment_added', {
+          attachmentId: id, mimeType: req.file.mimetype, size: req.file.size
+        });
+      }).immediate();
+      const row = db.prepare(`
+        SELECT attachments.*, users.display_name AS author_name, users.role AS author_role
+        FROM work_order_attachments AS attachments JOIN users ON users.id = attachments.author_id
+        WHERE attachments.id = ?
+      `).get(id);
+      res.status(201).json(attachmentPayload(row));
+    } catch (error) {
+      fs.rmSync(destination, { force: true });
+      next(error);
+    }
+  });
+
+  app.get('/api/attachments/:id/content', authenticate, (req, res) => {
+    const row = db.prepare('SELECT * FROM work_order_attachments WHERE id = ?').get(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Attachment not found.' });
+    const workOrder = findAccessibleWorkOrder(req.user, row.work_order_id);
+    if (workOrder === null) return res.status(404).json({ error: 'Attachment not found.' });
+    if (workOrder === false) return res.status(403).json({ error: 'You cannot access this attachment.' });
+    const filename = safeDownloadName(row.original_name);
+    const source = path.join(attachmentDirectory, row.stored_name);
+    if (!fs.existsSync(source)) return res.status(410).json({ error: 'Attachment content is no longer available.' });
+    const disposition = row.mime_type === 'application/pdf' ? 'attachment' : 'inline';
+    res.set({
+      'Cache-Control': 'private, no-store',
+      'Content-Type': row.mime_type,
+      'Content-Length': String(row.byte_size),
+      'Content-Disposition': `${disposition}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    });
+    res.sendFile(source);
+  });
+
+  app.delete('/api/attachments/:id', authenticate, (req, res) => {
+    const row = db.prepare('SELECT * FROM work_order_attachments WHERE id = ?').get(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Attachment not found.' });
+    const workOrder = findAccessibleWorkOrder(req.user, row.work_order_id);
+    if (workOrder === null) return res.status(404).json({ error: 'Attachment not found.' });
+    if (workOrder === false) return res.status(403).json({ error: 'You cannot delete this attachment.' });
+    if (workOrder.status === 'closed') return res.status(409).json({ error: 'Cannot delete attachments from a closed work order.' });
+    const mayDelete = STAFF_ROLES.has(req.user.role) || row.author_id === req.user.id;
+    if (!mayDelete) return res.status(403).json({ error: 'Only the attachment author or staff can delete it.' });
+    db.transaction(() => {
+      db.prepare('DELETE FROM work_order_attachments WHERE id = ?').run(row.id);
+      writeAudit('work_order', row.work_order_id, req.user.id, 'attachment_deleted', { attachmentId: row.id });
+    }).immediate();
+    fs.rmSync(path.join(attachmentDirectory, row.stored_name), { force: true });
+    res.sendStatus(204);
+  });
+
+  app.get('/api/work-orders/:id/audit', authenticate, requireStaff, (req, res) => {
+    const workOrder = db.prepare(`
+      SELECT id FROM work_orders WHERE id = ? AND organization_id = ?
+    `).get(req.params.id, req.user.organization_id);
+    if (!workOrder) return res.status(404).json({ error: 'Work order not found.' });
+    const rows = db.prepare(`
+      SELECT audit_events.*, users.display_name AS actor_name, users.role AS actor_role
+      FROM audit_events JOIN users ON users.id = audit_events.actor_id
+      WHERE audit_events.organization_id = ? AND entity_type = 'work_order' AND entity_id = ?
+      ORDER BY created_at DESC LIMIT 200
+    `).all(req.user.organization_id, req.params.id);
+    res.json(rows.map((row) => {
+      let details = {};
+      try { details = JSON.parse(row.details_json || '{}'); } catch { details = {}; }
+      return {
+        id: row.id,
+        action: row.action,
+        actor: { id: row.actor_id, displayName: row.actor_name, role: row.actor_role },
+        details,
+        createdAt: row.created_at
+      };
+    }));
+  });
+}
+
+module.exports = { registerWorkOrderRoutes };

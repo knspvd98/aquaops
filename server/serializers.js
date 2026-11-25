@@ -4,14 +4,26 @@ function locationFrom(row) {
     : null;
 }
 
+function parseJsonArray(value) {
+  if (Array.isArray(value)) return value;
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 function workOrder(row) {
   return {
     id: row.id,
     reference: row.reference,
-    revision: row.revision,
+    revision: Number(row.revision || 1),
     category: row.category,
     description: row.description,
     address: row.address,
+    district: row.district || '',
     reporterName: row.reporter_name,
     reporterPhone: row.reporter_phone,
     priority: row.priority,
@@ -20,8 +32,16 @@ function workOrder(row) {
     assignedDispatcherId: row.assigned_dispatcher_id || '',
     assetId: row.asset_id || '',
     serviceAccountId: row.service_account_id || '',
+    incidentId: row.incident_id || '',
     source: row.source,
     attachmentCount: Number(row.attachment_count || 0),
+    checklistTotal: Number(row.checklist_total || 0),
+    checklistCompleted: Number(row.checklist_completed || 0),
+    resolutionNotes: row.resolution_notes || '',
+    materialsUsed: row.materials_used || '',
+    dueAt: row.due_at || '',
+    resolvedAt: row.resolved_at || '',
+    closedAt: row.closed_at || '',
     location: locationFrom(row),
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -74,20 +94,48 @@ function asset(row) {
   };
 }
 
-function outage(row) {
-  return {
+function outage(row, addresses = null, notifications = null) {
+  const restoredCount = Array.isArray(addresses)
+    ? addresses.filter((item) => Boolean(item.restoredAt || item.restored_at)).length
+    : Number(row.restored_address_count || 0);
+  const totalCount = Array.isArray(addresses)
+    ? addresses.length
+    : Number(row.total_address_count || 0);
+  const partialRestoration = totalCount > 0 && restoredCount > 0 && restoredCount < totalCount;
+  const payload = {
     id: row.id,
+    revision: Number(row.revision || 1),
+    incidentId: row.incident_id || '',
+    linkedWorkOrderId: row.linked_work_order_id || '',
     title: row.title,
     address: row.address,
     reason: row.reason,
+    outageType: row.outage_type || 'emergency',
     status: row.status,
-    impactedCustomers: row.impacted_customers,
+    impactedCustomers: Number(row.impacted_customers || 0),
     startAt: row.start_at,
-    estimatedRestoreAt: row.estimated_restore_at,
+    scheduledStartAt: row.scheduled_start_at || '',
+    actualStartAt: row.actual_start_at || '',
+    estimatedRestoreAt: row.estimated_restore_at || '',
+    revisedRestoreAt: row.revised_restore_at || '',
+    actualRestoreAt: row.actual_restore_at || '',
+    affectedDistricts: parseJsonArray(row.affected_districts),
+    cancelledAt: row.cancelled_at || '',
+    cancellationReason: row.cancellation_reason || '',
+    restorationProgress: {
+      restored: restoredCount,
+      total: totalCount,
+      remaining: Math.max(0, totalCount - restoredCount),
+      partial: partialRestoration,
+      percent: totalCount > 0 ? Math.round((restoredCount / totalCount) * 100) : (row.status === 'resolved' ? 100 : 0)
+    },
     location: locationFrom(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
+  if (Array.isArray(addresses)) payload.addresses = addresses;
+  if (Array.isArray(notifications)) payload.notifications = notifications;
+  return payload;
 }
 
 function crew(row) {
@@ -97,7 +145,11 @@ function crew(row) {
     lead: row.lead,
     vehicle: row.vehicle,
     status: row.status,
-    members: row.members,
+    members: Number(row.members || 0),
+    shiftName: row.shift_name || 'Day shift',
+    shiftStart: row.shift_start || '08:00',
+    shiftEnd: row.shift_end || '20:00',
+    homeDistrict: row.home_district || '',
     updatedAt: row.updated_at
   };
 }
@@ -193,4 +245,31 @@ function user(row) {
   };
 }
 
-module.exports = { asset, crew, message, operationalLocation, outage, serviceAccount, supportMessage, supportThread, user, workOrder };
+function checklistItem(row) {
+  return {
+    id: row.id,
+    workOrderId: row.work_order_id,
+    label: row.label,
+    completed: Boolean(row.completed),
+    completedBy: row.completed_by || '',
+    completedByName: row.completed_by_name || '',
+    completedAt: row.completed_at || '',
+    sortOrder: Number(row.sort_order || 0),
+    createdAt: row.created_at
+  };
+}
+
+module.exports = {
+  asset,
+  checklistItem,
+  crew,
+  locationFrom,
+  message,
+  operationalLocation,
+  outage,
+  serviceAccount,
+  supportMessage,
+  supportThread,
+  user,
+  workOrder
+};

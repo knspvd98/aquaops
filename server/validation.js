@@ -1,7 +1,19 @@
 const WORK_ORDER_STATUSES = new Set(['new', 'triaged', 'assigned', 'en_route', 'on_site', 'resolved', 'closed']);
 const PRIORITIES = new Set(['low', 'normal', 'high', 'critical']);
-const OUTAGE_STATUSES = new Set(['scheduled', 'active', 'resolved']);
+const OUTAGE_STATUSES = new Set(['scheduled', 'active', 'resolved', 'cancelled']);
+const OUTAGE_TYPES = new Set(['emergency', 'planned']);
 const CATEGORIES = new Set(['Leak', 'Low pressure', 'No water', 'Water quality', 'Meter issue', 'Street flooding', 'Other']);
+const INCIDENT_STATUSES = new Set([
+  'reported',
+  'verified',
+  'assigned',
+  'in_progress',
+  'awaiting_resources',
+  'resolved',
+  'closed',
+  'reopened',
+  'cancelled'
+]);
 
 function text(value, name, min, max) {
   const normalized = String(value || '').trim();
@@ -44,20 +56,26 @@ function operationalLocation(input) {
   };
 }
 
-function workOrder(input) {
+function workOrder(input = {}) {
+  const safe = input && typeof input === 'object' ? input : {};
+  const rawRef = safe.reference === undefined || safe.reference === null ? '' : String(safe.reference).trim();
   return {
-    reference: text(input.reference, 'Reference', 3, 40),
-    category: CATEGORIES.has(input.category) ? input.category : 'Other',
-    description: text(input.description, 'Description', 5, 2000),
-    address: text(input.address, 'Address', 3, 240),
-    reporterName: optionalText(input.reporterName, 120),
-    reporterPhone: optionalText(input.reporterPhone, 40),
-    priority: PRIORITIES.has(input.priority) ? input.priority : 'normal',
-    status: WORK_ORDER_STATUSES.has(input.status) ? input.status : 'new',
-    assignedCrewId: optionalText(input.assignedCrewId, 80) || null,
-    assignedDispatcherId: optionalText(input.assignedDispatcherId, 80) || null,
-    assetId: optionalText(input.assetId, 80) || null,
-    serviceAccountId: optionalText(input.serviceAccountId, 80) || null,
+    reference: rawRef ? text(rawRef, 'Reference', 3, 40) : '',
+    category: CATEGORIES.has(safe.category) ? safe.category : 'Other',
+    description: text(safe.description, 'Description', 5, 2000),
+    address: text(safe.address, 'Address', 3, 240),
+    district: optionalText(safe.district, 120),
+    reporterName: optionalText(safe.reporterName, 120),
+    reporterPhone: optionalText(safe.reporterPhone, 40),
+    priority: PRIORITIES.has(safe.priority) ? safe.priority : 'normal',
+    status: WORK_ORDER_STATUSES.has(safe.status) ? safe.status : 'new',
+    assignedCrewId: optionalText(safe.assignedCrewId, 80) || null,
+    assignedDispatcherId: optionalText(safe.assignedDispatcherId, 80) || null,
+    assetId: optionalText(safe.assetId, 80) || null,
+    serviceAccountId: optionalText(safe.serviceAccountId, 80) || null,
+    resolutionNotes: optionalText(safe.resolutionNotes, 2000),
+    materialsUsed: optionalText(safe.materialsUsed, 1000),
+    dueAt: optionalText(input.dueAt, 40),
     source: ['mobile', 'phone', 'web', 'sensor'].includes(input.source) ? input.source : 'web',
     ...location(input.location)
   };
@@ -136,16 +154,62 @@ function assetEvent(input) {
 }
 
 function outage(input) {
+  const outageType = OUTAGE_TYPES.has(input.outageType) ? input.outageType : (input.status === 'scheduled' ? 'planned' : 'emergency');
+  const status = OUTAGE_STATUSES.has(input.status) ? input.status : (outageType === 'planned' ? 'scheduled' : 'active');
+  const rawDistricts = Array.isArray(input.affectedDistricts)
+    ? input.affectedDistricts
+    : typeof input.affectedDistricts === 'string' && input.affectedDistricts.trim()
+      ? input.affectedDistricts.split(',')
+      : [];
+  const affectedDistricts = [...new Set(rawDistricts.map((d) => optionalText(d, 120)).filter(Boolean))].slice(0, 50);
   return {
     title: text(input.title, 'Title', 3, 160),
     address: text(input.address, 'Affected area', 3, 240),
     reason: optionalText(input.reason, 1000),
-    status: OUTAGE_STATUSES.has(input.status) ? input.status : 'active',
+    outageType,
+    status,
     impactedCustomers: Math.max(0, Math.min(10_000_000, Number(input.impactedCustomers) || 0)),
     startAt: optionalText(input.startAt, 40) || new Date().toISOString(),
+    scheduledStartAt: optionalText(input.scheduledStartAt, 40),
+    actualStartAt: optionalText(input.actualStartAt, 40),
     estimatedRestoreAt: optionalText(input.estimatedRestoreAt, 40),
+    revisedRestoreAt: optionalText(input.revisedRestoreAt, 40),
+    actualRestoreAt: optionalText(input.actualRestoreAt, 40),
+    affectedDistricts,
+    incidentId: optionalText(input.incidentId, 80) || null,
+    linkedWorkOrderId: optionalText(input.linkedWorkOrderId, 80) || null,
+    cancellationReason: optionalText(input.cancellationReason, 500),
     ...location(input.location)
   };
 }
 
-module.exports = { asset, assetEvent, message, operationalLocation, outage, optionalText, serviceAccount, text, workOrder };
+function requireRevision(value, label = 'expectedRevision') {
+  if (value === undefined || value === null || value === '') {
+    throw Object.assign(new Error(`${label} is required.`), { httpStatus: 400 });
+  }
+  const num = Number(value);
+  if (!Number.isSafeInteger(num) || num < 1) {
+    throw Object.assign(new Error(`Invalid ${label}.`), { httpStatus: 400 });
+  }
+  return num;
+}
+
+module.exports = {
+  CATEGORIES,
+  INCIDENT_STATUSES,
+  OUTAGE_STATUSES,
+  OUTAGE_TYPES,
+  PRIORITIES,
+  WORK_ORDER_STATUSES,
+  asset,
+  assetEvent,
+  location,
+  message,
+  operationalLocation,
+  optionalText,
+  outage,
+  requireRevision,
+  serviceAccount,
+  text,
+  workOrder
+};

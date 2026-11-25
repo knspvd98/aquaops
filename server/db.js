@@ -339,6 +339,221 @@ function applyVersionedMigrations(db) {
       `);
       db.prepare('INSERT INTO schema_migrations VALUES (11, ?, ?)').run('work order revisions', now);
     })();
+    version = 11;
+  }
+  if (version < 12) {
+    db.transaction(() => {
+      const incidentColumns = [
+        ['reference', "TEXT NOT NULL DEFAULT ''"],
+        ['description', "TEXT NOT NULL DEFAULT ''"],
+        ['category', "TEXT NOT NULL DEFAULT 'Leak'"],
+        ['priority', "TEXT NOT NULL DEFAULT 'normal'"],
+        ['status', "TEXT NOT NULL DEFAULT 'reported'"],
+        ['responsible_dispatcher_id', 'TEXT REFERENCES users(id) ON DELETE SET NULL'],
+        ['address', "TEXT NOT NULL DEFAULT ''"],
+        ['district', "TEXT NOT NULL DEFAULT ''"],
+        ['latitude', 'REAL'],
+        ['longitude', 'REAL'],
+        ['estimated_resolution_at', "TEXT NOT NULL DEFAULT ''"],
+        ['actual_resolution_at', 'TEXT'],
+        ['root_cause', "TEXT NOT NULL DEFAULT ''"],
+        ['resolution_summary', "TEXT NOT NULL DEFAULT ''"],
+        ['updated_at', "TEXT NOT NULL DEFAULT ''"]
+      ];
+      for (const [column, definition] of incidentColumns) {
+        if (!hasColumn(db, 'incidents', column)) {
+          db.exec(`ALTER TABLE incidents ADD COLUMN ${column} ${definition}`);
+        }
+      }
+      db.exec(`
+        UPDATE incidents
+        SET reference = 'INC-' || substr(replace(created_at, '-', ''), 1, 8) || '-' || upper(substr(replace(id, '-', ''), 1, 6))
+        WHERE reference = '';
+        UPDATE incidents SET status = 'closed', actual_resolution_at = COALESCE(actual_resolution_at, closed_at)
+        WHERE closed_at IS NOT NULL AND status = 'reported';
+        UPDATE incidents SET updated_at = created_at WHERE updated_at = '';
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_incidents_org_ref ON incidents(organization_id, reference);
+        CREATE INDEX IF NOT EXISTS idx_incidents_org_status ON incidents(organization_id, status, priority, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS incident_assets (
+          incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+          asset_id TEXT NOT NULL REFERENCES network_assets(id) ON DELETE CASCADE,
+          linked_by TEXT NOT NULL REFERENCES users(id),
+          linked_at TEXT NOT NULL,
+          PRIMARY KEY (incident_id, asset_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_incident_assets_asset ON incident_assets(asset_id);
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (12, ?, ?)').run('full incident lifecycle and assets', now);
+    })();
+    version = 12;
+  }
+  if (version < 13) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        db.exec(`
+          CREATE TABLE outages_v13 (
+            id TEXT PRIMARY KEY,
+            organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            incident_id TEXT REFERENCES incidents(id),
+            linked_work_order_id TEXT REFERENCES work_orders(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            address TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            outage_type TEXT NOT NULL DEFAULT 'emergency' CHECK (outage_type IN ('emergency', 'planned')),
+            status TEXT NOT NULL CHECK (status IN ('scheduled', 'active', 'resolved', 'cancelled')),
+            impacted_customers INTEGER NOT NULL DEFAULT 0 CHECK (impacted_customers >= 0),
+            start_at TEXT NOT NULL,
+            scheduled_start_at TEXT NOT NULL DEFAULT '',
+            actual_start_at TEXT NOT NULL DEFAULT '',
+            estimated_restore_at TEXT NOT NULL DEFAULT '',
+            revised_restore_at TEXT NOT NULL DEFAULT '',
+            actual_restore_at TEXT NOT NULL DEFAULT '',
+            affected_districts TEXT NOT NULL DEFAULT '[]',
+            cancelled_at TEXT,
+            cancellation_reason TEXT NOT NULL DEFAULT '',
+            latitude REAL,
+            longitude REAL,
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL REFERENCES users(id),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          INSERT INTO outages_v13 (
+            id, organization_id, incident_id, title, address, reason, outage_type, status,
+            impacted_customers, start_at, scheduled_start_at, actual_start_at,
+            estimated_restore_at, revised_restore_at, actual_restore_at, affected_districts,
+            latitude, longitude, revision, created_by, created_at, updated_at
+          )
+          SELECT
+            id, organization_id, incident_id, title, address, reason,
+            CASE WHEN status = 'scheduled' THEN 'planned' ELSE 'emergency' END,
+            status,
+            impacted_customers, start_at,
+            CASE WHEN status = 'scheduled' THEN start_at ELSE '' END,
+            CASE WHEN status IN ('active', 'resolved') THEN start_at ELSE '' END,
+            estimated_restore_at, '',
+            CASE WHEN status = 'resolved' THEN updated_at ELSE '' END,
+            '[]',
+            latitude, longitude, 1, created_by, created_at, updated_at
+          FROM outages;
+
+          DROP TABLE outages;
+          ALTER TABLE outages_v13 RENAME TO outages;
+
+          CREATE INDEX IF NOT EXISTS idx_outages_status ON outages(status, start_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_outages_organization ON outages(organization_id, status, start_at DESC);
+          CREATE INDEX IF NOT EXISTS incident_outages ON outages(incident_id);
+          CREATE INDEX IF NOT EXISTS idx_outages_work_order ON outages(linked_work_order_id);
+
+          CREATE TRIGGER IF NOT EXISTS outage_revision AFTER UPDATE ON outages
+          WHEN NEW.revision = OLD.revision
+          BEGIN UPDATE outages SET revision = OLD.revision + 1 WHERE id = NEW.id; END;
+
+          CREATE TABLE IF NOT EXISTS outage_notifications (
+            id TEXT PRIMARY KEY,
+            outage_id TEXT NOT NULL REFERENCES outages(id) ON DELETE CASCADE,
+            organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+            channel TEXT NOT NULL DEFAULT 'in_app',
+            kind TEXT NOT NULL DEFAULT 'status_update',
+            recipient_count INTEGER NOT NULL DEFAULT 0,
+            summary TEXT NOT NULL,
+            sent_by TEXT NOT NULL REFERENCES users(id),
+            sent_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_outage_notifications ON outage_notifications(outage_id, sent_at DESC);
+        `);
+        db.prepare('INSERT INTO schema_migrations VALUES (13, ?, ?)').run('outage lifecycle and notification history', now);
+      })();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+    const fkViolations = db.pragma('foreign_key_check');
+    if (fkViolations.length) {
+      throw new Error(`Foreign key check failed after migration 13: ${JSON.stringify(fkViolations)}`);
+    }
+    version = 13;
+  }
+  if (version < 14) {
+    db.transaction(() => {
+      const workOrderColumns = [
+        ['resolved_at', 'TEXT'],
+        ['closed_at', 'TEXT'],
+        ['resolution_notes', "TEXT NOT NULL DEFAULT ''"],
+        ['materials_used', "TEXT NOT NULL DEFAULT ''"],
+        ['due_at', "TEXT NOT NULL DEFAULT ''"],
+        ['district', "TEXT NOT NULL DEFAULT ''"]
+      ];
+      for (const [column, definition] of workOrderColumns) {
+        if (!hasColumn(db, 'work_orders', column)) {
+          db.exec(`ALTER TABLE work_orders ADD COLUMN ${column} ${definition}`);
+        }
+      }
+      const crewColumns = [
+        ['shift_name', "TEXT NOT NULL DEFAULT 'Day shift'"],
+        ['shift_start', "TEXT NOT NULL DEFAULT '08:00'"],
+        ['shift_end', "TEXT NOT NULL DEFAULT '20:00'"],
+        ['home_district', "TEXT NOT NULL DEFAULT ''"]
+      ];
+      for (const [column, definition] of crewColumns) {
+        if (!hasColumn(db, 'crews', column)) {
+          db.exec(`ALTER TABLE crews ADD COLUMN ${column} ${definition}`);
+        }
+      }
+      db.exec(`
+        UPDATE work_orders SET resolved_at = updated_at WHERE status IN ('resolved', 'closed') AND resolved_at IS NULL;
+        UPDATE work_orders SET closed_at = updated_at WHERE status = 'closed' AND closed_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS work_order_checklist (
+          id TEXT PRIMARY KEY,
+          work_order_id TEXT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          label TEXT NOT NULL,
+          completed INTEGER NOT NULL DEFAULT 0,
+          completed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          completed_at TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_wo_checklist ON work_order_checklist(work_order_id, sort_order);
+
+        CREATE TABLE IF NOT EXISTS intake_drafts (
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          draft_key TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          PRIMARY KEY (organization_id, user_id, draft_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_intake_drafts_expiry ON intake_drafts(expires_at);
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (14, ?, ?)').run('checklists, persistent drafts, and crew shifts', now);
+    })();
+    version = 14;
+  }
+  if (version < 15) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_incident_handovers_pending ON incident_handovers(incident_id, accepted_at);
+        CREATE INDEX IF NOT EXISTS idx_sessions_user_expires ON sessions(user_id, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_gis_org_district ON gis_addresses(organization_id, district);
+        CREATE INDEX IF NOT EXISTS idx_gis_org_district_key ON gis_addresses(organization_id, district_key);
+        CREATE INDEX IF NOT EXISTS idx_outage_addresses_restored ON outage_addresses(outage_id, restored_at);
+        CREATE INDEX IF NOT EXISTS idx_work_orders_org_created ON work_orders(organization_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_work_orders_org_updated ON work_orders(organization_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_work_orders_org_crew_status ON work_orders(organization_id, assigned_crew_id, status);
+        CREATE INDEX IF NOT EXISTS idx_work_orders_org_incident ON work_orders(organization_id, incident_id);
+        CREATE INDEX IF NOT EXISTS idx_outages_org_incident ON outages(organization_id, incident_id);
+        CREATE INDEX IF NOT EXISTS idx_users_org_crew ON users(organization_id, crew_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_org_entity_time ON audit_events(organization_id, entity_type, entity_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_asset_events_org_performed ON asset_events(organization_id, performed_at);
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (15, ?, ?)').run('operational hot-path indexes', now);
+    })();
   }
 }
 
@@ -543,20 +758,19 @@ function openDatabase(customPath) {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   migrate(db);
-  const crewCount = db.prepare('SELECT COUNT(*) AS count FROM crews WHERE organization_id = ?').get(DEFAULT_ORGANIZATION.id).count;
-  if (!crewCount) {
+  const seedDefaultCrews = db.transaction(() => {
+    const crewCount = db.prepare('SELECT COUNT(*) AS count FROM crews WHERE organization_id = ?').get(DEFAULT_ORGANIZATION.id).count;
+    if (crewCount) return;
     const now = new Date().toISOString();
     const insert = db.prepare(`
-      INSERT INTO crews (id, name, lead, vehicle, status, members, updated_at, organization_id)
+      INSERT OR IGNORE INTO crews (id, name, lead, vehicle, status, members, updated_at, organization_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const seed = db.transaction(() => {
-      insert.run('crew-north', 'North response', 'Unassigned', 'Unit 12', 'available', 3, now, DEFAULT_ORGANIZATION.id);
-      insert.run('crew-central', 'Central repair', 'Unassigned', 'Unit 07', 'available', 4, now, DEFAULT_ORGANIZATION.id);
-      insert.run('crew-south', 'South response', 'Unassigned', 'Unit 18', 'offline', 2, now, DEFAULT_ORGANIZATION.id);
-    });
-    seed();
-  }
+    insert.run('crew-north', 'North response', 'Unassigned', 'Unit 12', 'available', 3, now, DEFAULT_ORGANIZATION.id);
+    insert.run('crew-central', 'Central repair', 'Unassigned', 'Unit 07', 'available', 4, now, DEFAULT_ORGANIZATION.id);
+    insert.run('crew-south', 'South response', 'Unassigned', 'Unit 18', 'offline', 2, now, DEFAULT_ORGANIZATION.id);
+  });
+  seedDefaultCrews.immediate();
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
   return db;
 }
