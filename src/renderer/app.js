@@ -1,4 +1,6 @@
 import './app.css';
+import './dispatch-desk.css';
+import { deskMarkup, mountDispatchDesk } from './dispatch-desk.js';
 import { attachAddressPicker } from './address-picker.js';
 import {
   DEPLOYMENT_PRESETS,
@@ -89,7 +91,7 @@ const state = {
   activeConversationId: '',
   activeConversationType: 'work_order',
   activeMessages: [],
-  activeView: 'dashboard',
+  activeView: 'desk',
   mapInitialized: false,
   crewMapInitialized: false,
   selectedCrewId: '',
@@ -97,7 +99,10 @@ const state = {
   unsubscribe: null
 };
 
+let updateDesk;
+
 const viewMeta = {
+  desk: ['Dispatch desk', ''],
   dashboard: ['Operations overview', 'Monitor service health and today’s response'],
   workOrders: ['Work orders', 'Triage, assign, and track customer reports'],
   messages: ['Communications', 'Coordinate clients, dispatchers, and field crews'],
@@ -122,7 +127,8 @@ function mountShell() {
         </div>
         <nav class="navigation" aria-label="Main navigation">
           <span class="nav-group">Dispatch</span>
-          <button class="nav-item is-active" data-view="dashboard"><span class="nav-icon" aria-hidden="true">⌂</span>Overview</button>
+          <button class="nav-item is-active" data-view="desk"><span class="nav-icon" aria-hidden="true">▤</span>Dispatch desk</button>
+          <button class="nav-item" data-view="dashboard"><span class="nav-icon" aria-hidden="true">⌂</span>Overview</button>
           <button class="nav-item" data-view="workOrders"><span class="nav-icon" aria-hidden="true">≡</span>Work orders<b id="nav-open-count" aria-label="Open work orders">0</b></button>
           <button class="nav-item" data-view="messages"><span class="nav-icon" aria-hidden="true">□</span>Messages<b id="nav-message-count" aria-label="Unread messages">0</b></button>
           <button class="nav-item" data-view="customers"><span class="nav-icon" aria-hidden="true">○</span>Customers</button>
@@ -148,7 +154,7 @@ function mountShell() {
 
       <div class="workspace">
         <header class="topbar">
-          <div class="topbar__context"><span id="workspace-context">Demo Water Utility</span><div><h1 id="view-title">Operations overview</h1><p id="view-subtitle">Monitor service health and today’s response</p></div></div>
+          <div class="topbar__context"><span id="workspace-context">Demo Water Utility</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
           <div class="topbar__actions">
             <span class="city-chip"><span id="city-label"></span></span>
             <button class="button button--ghost" id="refresh-button">Refresh data</button>
@@ -158,7 +164,8 @@ function mountShell() {
         </header>
 
         <main class="content">
-          <section class="view is-active" data-section="dashboard">
+          <section class="view is-active" data-section="desk">${deskMarkup}</section>
+          <section class="view" data-section="dashboard">
             <div class="operations-banner">
               <div><strong>Operations summary</strong><span id="hero-summary">Your operation is loading.</span></div>
               <time id="hero-time"></time>
@@ -1619,6 +1626,7 @@ async function submitStaffUser(event) {
 }
 
 function renderAll() {
+  updateDesk(state.workOrders, state.crews);
   renderMetrics();
   renderRecentWorkOrders();
   renderCrewSummary();
@@ -1663,6 +1671,7 @@ function showView(view) {
   document.querySelectorAll('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.section === view));
   document.querySelector('#view-title').textContent = viewMeta[view][0];
   document.querySelector('#view-subtitle').textContent = viewMeta[view][1];
+  if (view === 'desk') updateDesk(state.workOrders, state.crews);
   if (view === 'network') {
     if (!state.mapInitialized) {
       initializeOperationsMap(document.querySelector('#operations-map'), updateMapStatus);
@@ -2596,6 +2605,15 @@ function applySession(session) {
 
 async function start() {
   mountShell();
+  updateDesk = mountDispatchDesk(document.querySelector('[data-section="desk"]'), {
+    edit: openWorkOrderDialog, assign: dispatchWorkOrder,
+    thread: id => {
+      state.activeConversationId = id;
+      state.activeConversationType = 'work_order';
+      showView('messages');
+      selectConversation(id, 'work_order');
+    }
+  });
   for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
     attachAddressPicker(document.getElementById(id));
   }

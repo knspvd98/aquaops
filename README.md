@@ -1,8 +1,10 @@
-# AquaOps
+# AquaOps · Utility dispatch
 
 AquaOps is an open, vendor-neutral operations workspace for water utilities. It combines a dispatcher desktop application, a resident and field-crew mobile application, a role-protected REST API, SQLite storage, and a configurable GIS network layer.
 
-![AquaOps operations dashboard](docs/assets/aquaops-dashboard.png)
+![Dispatch desk with a work queue, service map and crew assignment](docs/assets/dispatch-desk.png)
+
+The dispatch desk opens with active reports ordered by urgency. Choose a report or map point to inspect its location, assign an available field crew, or open its conversation. New installations start with Rudny as the service area. Operators can configure another city, organization and approved GIS layers.
 
 The repository is intentionally generic: branding, service area, map center, API address, and utility network source are configuration values rather than hard-coded organization details. It can operate in any country; an approved pipe-network layer is useful but not required.
 
@@ -48,6 +50,10 @@ The **Field crews** view combines the latest opt-in crew positions, location fre
 
 Field and dispatcher positions are opt-in. Residents never receive employee coordinates. A field worker explicitly starts and stops a shift; Android shows a foreground-service notice and iOS shows its background-location indicator while shift tracking is active. The API removes stale coordinates after the configured retention window (24 hours by default).
 
+## Browser acceptance test
+
+With dependencies installed, run `npx playwright install chromium` and `npm run test:desk`. The test starts a disposable API on loopback port 8787, signs in a dispatcher, selects an imported address, assigns a crew and reloads the page to check persistence. It uses a temporary database. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to test with an installed Chrome binary.
+
 ## Requirements
 
 - Node.js **22.13 or newer**
@@ -55,16 +61,16 @@ Field and dispatcher positions are opt-in. Residents never receive employee coor
 - macOS, Windows, or Linux for the desktop app
 - Expo-compatible Android or iOS tooling for native mobile builds
 
-## Run the desktop app
+## Run the dispatch workspace
 
 ```bash
 npm install
 npm --prefix server install
 cp .env.example .env
-npm run dev
+npm run dispatch
 ```
 
-The development command starts the local API, web interface, and desktop shell together. With the default `VITE_ENABLE_DEMO=true`, the interface opens with safe local sample data. The packaged desktop is a client: for shared use, deploy the API separately and build the client with its HTTPS address.
+The development command starts the local API, web interface, and desktop shell together. The dispatch command opens the signed-in API workspace. Use `npm run dev` with `VITE_ENABLE_DEMO=true` for the local sample workspace. The packaged desktop is a client: for shared use, deploy the API separately and build the client with its HTTPS address.
 
 To create a real dispatcher account in the local SQLite database:
 
@@ -106,7 +112,7 @@ Do not expose that development command to the public internet. Use the productio
 
 ## Configure another city
 
-Administrators can use **Administration → Service area** in the desktop app. Included starting points cover Astana, Almaty, Shymkent, and the Seattle public-GIS demo; they are examples, not an allow-list. Advanced coordinates and the optional GIS connection stay collapsed during normal setup. Demo reports are generated around the selected map center.
+Administrators can use **Administration → Service area** in the desktop app. Included starting points cover Rudny, Astana, Almaty, Shymkent, and the Seattle public-GIS demo; they are examples, not an allow-list. Advanced coordinates and the optional GIS connection stay collapsed during normal setup. Demo reports are generated around the selected map center.
 
 Set the following values in `.env`:
 
