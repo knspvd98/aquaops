@@ -293,6 +293,22 @@ function applyVersionedMigrations(db) {
     });
     migrateServiceAccountSearch();
   }
+  if (version < 8) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE gis_addresses (
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          address TEXT NOT NULL, district TEXT NOT NULL,
+          address_key TEXT NOT NULL, district_key TEXT NOT NULL,
+          lat REAL NOT NULL CHECK(lat BETWEEN -90 AND 90),
+          lng REAL NOT NULL CHECK(lng BETWEEN -180 AND 180),
+          PRIMARY KEY (organization_id, address_key, district_key, lat, lng)
+        );
+        CREATE INDEX gis_latitude ON gis_addresses(organization_id, lat);
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (8, ?, ?)').run('district address catalog', now);
+    })();
+  }
 }
 
 function migrate(db) {

@@ -794,6 +794,8 @@ function createApp(options = {}) {
     }
   });
 
+  require('./gis/routes').registerAddressRoutes(app, db, authenticate, requireStaff);
+
   app.get('/api/crews', authenticate, (req, res) => {
     if (req.user.role === 'resident') return res.json([]);
     const rows = db.prepare('SELECT * FROM crews WHERE organization_id = ? ORDER BY name')

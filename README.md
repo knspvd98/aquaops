@@ -10,6 +10,8 @@ The repository is intentionally generic: branding, service area, map center, API
 
 ## What is included
 
+The Rudny district address importer and geocoder are part of the dispatcher workspace. Dispatchers can choose an address and its coordinates when recording a work order, an outage or an asset. [Import and dispatcher guide](docs/rudny-workflows.md)
+
 - **Dispatcher desktop:** dense work-order triage, separate dispatcher and crew routing, a live crew dispatch board with location freshness and direct assignment, server-paginated service-account search, account/meter/report detail, asset registry and maintenance history, report and general-support conversations, protected attachments, unread counts, outage coordination, operational analytics, archive, map layers, filters, and status tracking.
 - **Resident mobile experience:** organization-scoped account registration, issue reporting with photos and optional location, offline outbox and automatic retry, outage notices, push and in-app notifications, report status tracking, report conversation, and general support chat.
 - **Field-crew mobile experience:** assigned jobs, reporter details, route handoff, controlled status transitions, shared/internal report messages, push notifications, and opt-in shift location sharing that can continue in the background.

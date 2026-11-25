@@ -41,6 +41,7 @@ export const DEPLOYMENT_PRESETS = Object.freeze({
     networkSourceName: 'Seattle Public Utilities',
     networkSourceUrl: 'https://catalog.data.gov/dataset/water-mains'
   }),
+  rudny: Object.freeze({ name: 'Rudny', region: 'Kazakhstan', center: [52.975, 63.125], zoom: 13, currency: 'KZT', ...networkDefaults }),
   astana: Object.freeze({ name: 'Astana', region: 'Kazakhstan', center: [51.1694, 71.4491], zoom: 12, currency: 'KZT', ...networkDefaults }),
   almaty: Object.freeze({ name: 'Almaty', region: 'Kazakhstan', center: [43.2389, 76.8897], zoom: 12, currency: 'KZT', ...networkDefaults }),
   shymkent: Object.freeze({ name: 'Shymkent', region: 'Kazakhstan', center: [42.3417, 69.5901], zoom: 12, currency: 'KZT', ...networkDefaults })
