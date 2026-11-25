@@ -5,7 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -29,22 +29,27 @@ import {
   changePassword,
   createSupportThread,
   createWorkOrder,
+  flushOfflineCrewUpdates,
   flushOfflineReports,
-  getOutages,
-  getWorkOrderAttachments,
-  getWorkspaceSettings,
   getMessages,
   getNotifications,
+  getOfflineCrewQueueCount,
+  getOutages,
   getSupportMessages,
   getSupportThreads,
+  getWorkOrderAttachments,
+  getWorkOrderChecklist,
   getWorkOrders,
-  markMessagesRead,
+  getWorkspaceSettings,
+  lookupOrganization,
   markAllNotificationsRead,
+  markMessagesRead,
   markNotificationRead,
   markSupportMessagesRead,
+  queueOfflineCrewUpdate,
   queueOfflineReport,
-  registerResident,
   registerPushSubscription,
+  registerResident,
   restoreSession,
   sendMessage,
   sendSupportMessage,
@@ -52,6 +57,7 @@ import {
   signIn,
   signOut,
   stopSharingOperationalLocation,
+  toggleWorkOrderChecklist,
   updateWorkOrder,
   uploadWorkOrderAttachment
 } from './src/api';
@@ -62,8 +68,6 @@ const ORGANIZATION_SLUG = process.env.EXPO_PUBLIC_ORGANIZATION_SLUG || '';
 const FIELD_LOCATION_TASK = 'aquaops-field-location';
 
 TaskManager.defineTask(FIELD_LOCATION_TASK, async ({ data, error }) => {
-  // The task restores its API session from secure storage, so shift updates can
-  // continue after the application UI moves to the background.
   if (error) return;
   const latest = data?.locations?.at(-1);
   if (!latest) return;
@@ -101,27 +105,71 @@ async function enablePushNotifications() {
 }
 
 const colors = {
-  background: '#f3f5f6', panel: '#ffffff', panelSoft: '#f7f8f9', border: '#d9dfe2',
-  text: '#24323a', muted: '#66757d', cyan: '#176b87', blue: '#375d83', amber: '#9a6414',
-  red: '#b33a3a', green: '#327048', white: '#ffffff'
+  background: '#F4F6F8',
+  panel: '#FFFFFF',
+  panelSoft: '#F8FAFB',
+  nav: '#172B36',
+  border: '#DCE3E8',
+  text: '#16232C',
+  muted: '#647580',
+  accent: '#176B87',
+  accentSoft: '#E8F3F7',
+  critical: '#B42318',
+  criticalSoft: '#FEF3F2',
+  warning: '#A66321',
+  warningSoft: '#FFFAEB',
+  resolved: '#287D65',
+  resolvedSoft: '#ECFDF3',
+  white: '#FFFFFF'
 };
 
 const categories = ['Leak', 'No water', 'Low pressure', 'Water quality', 'Meter issue', 'Street flooding', 'Other'];
-const statusLabels = { pending_sync: 'Waiting for connection', new: 'Received', triaged: 'Reviewed', assigned: 'Crew assigned', en_route: 'Crew en route', on_site: 'Crew on site', resolved: 'Resolved', closed: 'Closed' };
+const statusLabels = {
+  pending_sync: 'Waiting for connection',
+  new: 'Received',
+  triaged: 'Reviewed',
+  assigned: 'Assigned',
+  en_route: 'En route',
+  on_site: 'On site',
+  resolved: 'Resolved',
+  closed: 'Closed'
+};
+
+function isNetworkFailure(error) {
+  return /network request failed|failed to fetch|network error|load failed/i.test(String(error?.message || ''));
+}
 
 function Brand({ compact = false }) {
   return (
     <View style={styles.brand}>
-      <View style={[styles.logo, compact && styles.logoCompact]}><View style={styles.logoDrop} /><View style={styles.logoDropSmall} /></View>
-      <View><Text style={styles.brandName}>AquaOps</Text><Text style={styles.brandCaption}>Service operations</Text></View>
+      <View style={[styles.logo, compact && styles.logoCompact]}>
+        <View style={styles.logoDrop} />
+        <View style={styles.logoDropSmall} />
+      </View>
+      <View>
+        <Text style={styles.brandName}>AquaOps</Text>
+        <Text style={styles.brandCaption}>Water Utility Operations</Text>
+      </View>
     </View>
   );
 }
 
 function PrimaryButton({ title, onPress, disabled, tone = 'primary', style }) {
   return (
-    <Pressable disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.button, styles[`button_${tone}`], pressed && styles.pressed, disabled && styles.disabled, style]}>
-      {disabled ? <ActivityIndicator color={colors.white} /> : <Text style={[styles.buttonText, tone === 'ghost' && styles.buttonTextGhost]}>{title}</Text>}
+    <Pressable
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.button,
+        styles[`button_${tone}`],
+        pressed && styles.pressed,
+        disabled && styles.disabled,
+        style
+      ]}
+    >
+      {disabled
+        ? <ActivityIndicator color={tone === 'ghost' ? colors.accent : colors.white} />
+        : <Text style={[styles.buttonText, tone === 'ghost' && styles.buttonTextGhost]}>{title}</Text>}
     </Pressable>
   );
 }
@@ -131,13 +179,30 @@ function Welcome({ onDemo, onConnect }) {
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.welcome}>
         <Brand />
-        <View style={styles.welcomeServicePanel}><Text style={styles.welcomeEyebrow}>Resident and field service workspace</Text><Text style={styles.welcomeTitle}>Water service support in one place.</Text><Text style={styles.welcomeCopy}>Report an issue, receive dispatch updates, or manage assigned field work without switching to a separate chat app.</Text><View style={styles.welcomeCapabilities}><Text style={styles.welcomeCapability}>Report and locate service issues</Text><Text style={styles.welcomeCapability}>Message dispatch on each report</Text><Text style={styles.welcomeCapability}>Track status and field response</Text></View></View>
+        <View style={styles.welcomeServicePanel}>
+          <Text style={styles.welcomeEyebrow}>RESIDENT & FIELD OPERATIONS</Text>
+          <Text style={styles.welcomeTitle}>Water service coordination in one place.</Text>
+          <Text style={styles.welcomeCopy}>
+            Report water service issues, track outage restoration progress, or execute field work orders with checklists and offline reliability.
+          </Text>
+          <View style={styles.welcomeCapabilities}>
+            <Text style={styles.welcomeCapability}>• Report issues with GPS and photos</Text>
+            <Text style={styles.welcomeCapability}>• Live outage & restoration tracking</Text>
+            <Text style={styles.welcomeCapability}>• Field checklists, materials & offline sync</Text>
+          </View>
+        </View>
         <PrimaryButton title="Sign in or create account" onPress={onConnect} />
         <View style={styles.demoRow}>
-          <Pressable style={styles.demoChoice} onPress={() => onDemo('resident')}><Text style={styles.demoChoiceTitle}>Resident demo</Text><Text style={styles.demoChoiceText}>Report and track issues</Text></Pressable>
-          <Pressable style={styles.demoChoice} onPress={() => onDemo('crew')}><Text style={styles.demoChoiceTitle}>Crew demo</Text><Text style={styles.demoChoiceText}>Manage field jobs</Text></Pressable>
+          <Pressable style={styles.demoChoice} onPress={() => onDemo('resident')}>
+            <Text style={styles.demoChoiceTitle}>Resident mode</Text>
+            <Text style={styles.demoChoiceText}>Report & track service issues</Text>
+          </Pressable>
+          <Pressable style={styles.demoChoice} onPress={() => onDemo('crew')}>
+            <Text style={styles.demoChoiceTitle}>Field crew mode</Text>
+            <Text style={styles.demoChoiceText}>Run jobs & field checklists</Text>
+          </Pressable>
         </View>
-        <Text style={styles.demoNote}>Demo activity stays on this phone. Connect an account to synchronize with dispatch.</Text>
+        <Text style={styles.demoNote}>Demo data stays on this device. Sign in to connect to your utility workspace.</Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -147,8 +212,19 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
   const [mode, setMode] = useState('login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [orgPreview, setOrgPreview] = useState('');
   const [form, setForm] = useState({ organizationSlug: ORGANIZATION_SLUG, displayName: '', phone: '', email: '', password: '' });
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }));
+
+  async function verifyOrg() {
+    if (!form.organizationSlug.trim()) return setOrgPreview('');
+    try {
+      const org = await lookupOrganization(form.organizationSlug);
+      setOrgPreview(`Organization: ${org.name}`);
+    } catch {
+      setOrgPreview('Workspace ID not found');
+    }
+  }
 
   async function submit() {
     setBusy(true); setError('');
@@ -166,13 +242,34 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
       <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.sheet}>
           <View style={styles.sheetHandle} />
-          <View style={styles.sheetHeader}><View><Text style={styles.eyebrow}>SHARED WORKSPACE</Text><Text style={styles.sheetTitle}>{mode === 'login' ? 'Welcome back' : 'Create resident account'}</Text></View><Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable></View>
-          {mode === 'register' && <><Field label="Workspace ID" value={form.organizationSlug} onChangeText={(value) => set('organizationSlug', value.toLowerCase())} autoCapitalize="none" hint="Provided by your utility" /><Field label="Name" value={form.displayName} onChangeText={(value) => set('displayName', value)} autoComplete="name" /><Field label="Phone" value={form.phone} onChangeText={(value) => set('phone', value)} keyboardType="phone-pad" /></>}
+          <View style={styles.sheetHeader}>
+            <View>
+              <Text style={styles.eyebrow}>SHARED WORKSPACE</Text>
+              <Text style={styles.sheetTitle}>{mode === 'login' ? 'Sign in' : 'Create resident account'}</Text>
+            </View>
+            <Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable>
+          </View>
+          {mode === 'register' && (
+            <>
+              <Field
+                label="Utility Workspace ID"
+                value={form.organizationSlug}
+                onChangeText={(value) => set('organizationSlug', value.toLowerCase())}
+                onBlur={verifyOrg}
+                autoCapitalize="none"
+                hint={orgPreview || 'Provided by your utility'}
+              />
+              <Field label="Name" value={form.displayName} onChangeText={(value) => set('displayName', value)} autoComplete="name" />
+              <Field label="Phone (optional)" value={form.phone} onChangeText={(value) => set('phone', value)} keyboardType="phone-pad" />
+            </>
+          )}
           <Field label="Email" value={form.email} onChangeText={(value) => set('email', value)} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
           <Field label="Password" value={form.password} onChangeText={(value) => set('password', value)} secureTextEntry autoComplete={mode === 'login' ? 'current-password' : 'new-password'} hint={mode === 'register' ? 'At least 12 characters' : undefined} />
           {!!error && <Text style={styles.errorText}>{error}</Text>}
           <PrimaryButton title={mode === 'login' ? 'Sign in' : 'Create account'} onPress={submit} disabled={busy} style={styles.sheetButton} />
-          <Pressable onPress={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}><Text style={styles.switchText}>{mode === 'login' ? 'New resident? Create an account' : 'Already registered? Sign in'}</Text></Pressable>
+          <Pressable onPress={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>
+            <Text style={styles.switchText}>{mode === 'login' ? 'New resident? Create an account' : 'Already registered? Sign in'}</Text>
+          </Pressable>
           <Text style={styles.serverText}>Server: {API_URL}</Text>
         </View>
       </KeyboardAvoidingView>
@@ -195,78 +292,433 @@ function RequiredPasswordChange({ user, onComplete, onSignOut }) {
       onComplete({ ...user, mustChangePassword: false });
     } catch (requestError) {
       setError(requestError.message);
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   }
 
-  return <SafeAreaView style={styles.safeArea}><ScrollView contentContainerStyle={styles.passwordChangeScreen}><Brand /><View style={styles.welcomeServicePanel}><Text style={styles.welcomeEyebrow}>ACCOUNT SECURITY</Text><Text style={styles.sheetTitle}>Change temporary password</Text><Text style={styles.welcomeCopy}>Set a private password before accessing reports or operational messages.</Text><Field label="Temporary password" value={currentPassword} onChangeText={setCurrentPassword} secureTextEntry autoComplete="current-password" /><Field label="New password" value={newPassword} onChangeText={setNewPassword} secureTextEntry autoComplete="new-password" hint="At least 12 characters" /><Field label="Confirm new password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry autoComplete="new-password" />{!!error && <Text style={styles.errorText}>{error}</Text>}<PrimaryButton title="Change password" onPress={submit} disabled={busy} /><PrimaryButton title="Sign out" onPress={onSignOut} tone="ghost" style={styles.passwordSignOut} /></View></ScrollView></SafeAreaView>;
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <ScrollView contentContainerStyle={styles.passwordChangeScreen}>
+        <Brand />
+        <View style={styles.welcomeServicePanel}>
+          <Text style={styles.welcomeEyebrow}>ACCOUNT SECURITY</Text>
+          <Text style={styles.sheetTitle}>Change temporary password</Text>
+          <Text style={styles.welcomeCopy}>Set a private password before accessing reports or operational messages.</Text>
+          <Field label="Temporary password" value={currentPassword} onChangeText={setCurrentPassword} secureTextEntry autoComplete="current-password" />
+          <Field label="New password" value={newPassword} onChangeText={setNewPassword} secureTextEntry autoComplete="new-password" hint="At least 12 characters" />
+          <Field label="Confirm new password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry autoComplete="new-password" />
+          {!!error && <Text style={styles.errorText}>{error}</Text>}
+          <PrimaryButton title="Change password" onPress={submit} disabled={busy} />
+          <PrimaryButton title="Sign out" onPress={onSignOut} tone="ghost" style={styles.passwordSignOut} />
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
 }
 
 function Field({ label, hint, ...inputProps }) {
-  return <View style={styles.field}><View style={styles.fieldLabelRow}><Text style={styles.fieldLabel}>{label}</Text>{hint && <Text style={styles.fieldHint}>{hint}</Text>}</View><TextInput placeholderTextColor="#60778a" style={styles.input} {...inputProps} /></View>;
-}
-
-function StatusChip({ status }) {
-  const tone = ['resolved', 'closed'].includes(status) ? colors.green : ['on_site', 'en_route'].includes(status) ? colors.amber : colors.blue;
-  return <View style={[styles.statusChip, { backgroundColor: `${tone}18` }]}><View style={[styles.statusDot, { backgroundColor: tone }]} /><Text style={[styles.statusText, { color: tone }]}>{statusLabels[status] || status}</Text></View>;
-}
-
-function OrderCard({ item, crew, onStatus, onMessage }) {
-  const critical = item.priority === 'critical';
   return (
-    <View style={[styles.orderCard, critical && styles.orderCardCritical]}>
-      <View style={styles.orderCardTop}><Text style={styles.reference}>{item.reference}</Text><StatusChip status={item.status} /></View>
-      <Text style={styles.orderCategory}>{item.category}</Text><Text style={styles.orderAddress}>{item.address}</Text><Text numberOfLines={2} style={styles.orderDescription}>{item.description}</Text>{item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{item.attachmentCount} attachment{item.attachmentCount === 1 ? '' : 's'}</Text>}
-      {crew && <View style={styles.jobMeta}><Text style={styles.jobMetaText}>{item.reporterName || 'Resident report'}</Text><Text style={styles.jobMetaText}>{item.reporterPhone || 'No phone'}</Text></View>}
-      {crew && <View style={styles.jobActions}>
-        {item.location && <Pressable onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`)}><Text style={styles.linkAction}>Open route ↗</Text></Pressable>}
-        {onMessage && <Pressable onPress={() => onMessage(item)}><Text style={styles.linkAction}>Messages</Text></Pressable>}
-        {onStatus && <PrimaryButton title={item.status === 'assigned' ? 'Start route' : item.status === 'en_route' ? 'Arrive on site' : item.status === 'on_site' ? 'Resolve' : 'Update'} onPress={() => onStatus(item)} style={styles.smallAction} />}
-      </View>}
-      {!crew && onMessage && <Pressable style={styles.messageLink} onPress={() => onMessage(item)}><Text style={styles.messageLinkText}>Message dispatch</Text><Text style={styles.messageLinkArrow}>→</Text></Pressable>}
+    <View style={styles.field}>
+      <View style={styles.fieldLabelRow}>
+        <Text style={styles.fieldLabel}>{label}</Text>
+        {!!hint && <Text style={styles.fieldHint}>{hint}</Text>}
+      </View>
+      <TextInput placeholderTextColor={colors.muted} style={styles.input} {...inputProps} />
     </View>
   );
 }
 
-function ResidentHome({ user, orders, outages, onReport, onMessage, refreshing, onRefresh }) {
-  const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
-  const activeOutage = outages.find((item) => item.status === 'active');
+function StatusChip({ status }) {
+  const tone = ['resolved', 'closed'].includes(status)
+    ? colors.resolved
+    : ['on_site', 'en_route'].includes(status)
+      ? colors.warning
+      : status === 'pending_sync'
+        ? colors.muted
+        : colors.accent;
   return (
-    <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.cyan} />}>
-      <Text style={styles.greeting}>Hello, {user.displayName?.split(' ')[0] || 'neighbor'}.</Text>
-      <Text style={styles.screenLead}>How can we help today?</Text>
+    <View style={[styles.statusChip, { backgroundColor: `${tone}18` }]}>
+      <View style={[styles.statusDot, { backgroundColor: tone }]} />
+      <Text style={[styles.statusText, { color: tone }]}>{statusLabels[status] || status}</Text>
+    </View>
+  );
+}
+
+function OutageCard({ item }) {
+  const isPlanned = item.outageType === 'planned';
+  const progress = item.restorationProgress;
+  const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
+  return (
+    <View style={[styles.noticeCard, item.status === 'cancelled' && { opacity: 0.65 }]}>
+      <View style={styles.noticeTop}>
+        <Text style={[styles.noticeEyebrow, isPlanned && { color: colors.accent }]}>
+          {item.status === 'cancelled' ? 'CANCELLED' : isPlanned ? 'PLANNED INTERRUPTION' : 'EMERGENCY OUTAGE'}
+        </Text>
+        <Text style={styles.noticeImpact}>{item.impactedCustomers} customers</Text>
+      </View>
+      <Text style={styles.noticeTitle}>{item.title}</Text>
+      <Text style={styles.noticeText}>{item.address}</Text>
+      {progress && progress.total > 0 && (
+        <View style={styles.progressRow}>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${progress.percent}%` }]} />
+          </View>
+          <Text style={styles.progressLabel}>
+            {progress.restored}/{progress.total} restored{progress.partial ? ' (partial)' : ''}
+          </Text>
+        </View>
+      )}
+      <Text style={styles.noticeRestore}>
+        {item.status === 'resolved'
+          ? 'Service restored'
+          : item.status === 'cancelled'
+            ? (item.cancellationReason || 'Outage notice cancelled')
+            : eta
+              ? `${item.revisedRestoreAt ? 'Revised' : 'Estimated'} restoration: ${new Date(eta).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+              : 'Restoration time pending'}
+      </Text>
+    </View>
+  );
+}
+
+function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
+  const critical = item.priority === 'critical';
+  return (
+    <Pressable onPress={() => crew && onOpenJob?.(item)} style={[styles.orderCard, critical && styles.orderCardCritical]}>
+      <View style={styles.orderCardTop}>
+        <Text style={styles.reference}>{item.reference}</Text>
+        <StatusChip status={item.status} />
+      </View>
+      <Text style={styles.orderCategory}>{item.category}</Text>
+      <Text style={styles.orderAddress}>{item.address}</Text>
+      <Text numberOfLines={2} style={styles.orderDescription}>{item.description}</Text>
+      <View style={styles.metaBadges}>
+        {item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{item.attachmentCount} file{item.attachmentCount === 1 ? '' : 's'}</Text>}
+        {crew && item.checklistTotal > 0 && (
+          <Text style={styles.attachmentCount}>Checklist {item.checklistCompleted || 0}/{item.checklistTotal}</Text>
+        )}
+      </View>
+      {crew && (
+        <View style={styles.jobMeta}>
+          <Text style={styles.jobMetaText}>{item.reporterName || 'Resident report'}</Text>
+          <Text style={styles.jobMetaText}>{item.reporterPhone || 'No phone'}</Text>
+        </View>
+      )}
+      {crew && (
+        <View style={styles.jobActions}>
+          {item.location && (
+            <Pressable onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`)}>
+              <Text style={styles.linkAction}>Navigate ↗</Text>
+            </Pressable>
+          )}
+          <Pressable onPress={() => onOpenJob?.(item)}>
+            <Text style={styles.linkAction}>Job details</Text>
+          </Pressable>
+          {onMessage && <Pressable onPress={() => onMessage(item)}><Text style={styles.linkAction}>Chat</Text></Pressable>}
+          {onStatus && ['assigned', 'en_route', 'on_site'].includes(item.status) && (
+            <PrimaryButton
+              title={item.status === 'assigned' ? 'Start route' : item.status === 'en_route' ? 'Arrive' : 'Complete'}
+              onPress={() => onStatus(item)}
+              style={styles.smallAction}
+            />
+          )}
+        </View>
+      )}
+      {!crew && onMessage && (
+        <Pressable style={styles.messageLink} onPress={() => onMessage(item)}>
+          <Text style={styles.messageLinkText}>Message dispatch</Text>
+          <Text style={styles.messageLinkArrow}>→</Text>
+        </Pressable>
+      )}
+    </Pressable>
+  );
+}
+
+function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
+  const [checklist, setChecklist] = useState([]);
+  const [resolutionNotes, setResolutionNotes] = useState(item?.resolutionNotes || '');
+  const [materialsUsed, setMaterialsUsed] = useState(item?.materialsUsed || '');
+  const [conflictRecord, setConflictRecord] = useState(null);
+  const [conflictIntendedStatus, setConflictIntendedStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!item) return;
+    setResolutionNotes(item.resolutionNotes || '');
+    setMaterialsUsed(item.materialsUsed || '');
+    setConflictRecord(null);
+    setConflictIntendedStatus(null);
+    if (demo) {
+      setChecklist([
+        { id: 'd1', label: 'Isolate service valve and confirm safety perimeter', completed: true },
+        { id: 'd2', label: 'Complete repair and pressure-test connection', completed: false },
+        { id: 'd3', label: 'Flush line and document result photo', completed: false }
+      ]);
+      return;
+    }
+    getWorkOrderChecklist(item.id).then(setChecklist).catch(() => setChecklist([]));
+  }, [demo, item?.id]);
+
+  if (!item) return null;
+  const nextStatus = { assigned: 'en_route', en_route: 'on_site', on_site: 'resolved' }[item.status];
+  const nextLabel = { en_route: 'Confirm & Start Route', on_site: 'Arrive On Site', resolved: 'Complete Work Order' }[nextStatus];
+
+  async function toggleCheck(checkItem) {
+    const nextCompleted = !checkItem.completed;
+    setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: nextCompleted } : c));
+    if (demo) return;
+    try {
+      await toggleWorkOrderChecklist(item.id, checkItem.id, nextCompleted);
+      await onUpdated?.();
+    } catch (error) {
+      if (isNetworkFailure(error)) {
+        const count = await queueOfflineCrewUpdate({ kind: 'checklist_toggle', workOrderId: item.id, itemId: checkItem.id, completed: nextCompleted });
+        onQueued?.(count);
+        Alert.alert('Saved offline', 'Checklist change will synchronize when connection returns.');
+      } else {
+        setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: checkItem.completed } : c));
+        Alert.alert('Update failed', error.message);
+      }
+    }
+  }
+
+  async function addPhoto() {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) return Alert.alert('Permission required', 'Allow photo library access to attach site evidence.');
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
+      if (result.canceled) return;
+      const asset = result.assets?.[0];
+      if (!asset) return;
+      if (asset.fileSize && asset.fileSize > 8 * 1024 * 1024) {
+        return Alert.alert('File too large', 'Site photos must be 8 MB or smaller.');
+      }
+      if (demo) return Alert.alert('Demo mode', 'Photo evidence attaches when connected to the server.');
+      setBusy(true);
+      await uploadWorkOrderAttachment(item.id, asset);
+      Alert.alert('Photo uploaded', 'Evidence attached to this work order.');
+      await onUpdated?.();
+    } catch (error) {
+      Alert.alert('Upload failed', error.message);
+    } finally { setBusy(false); }
+  }
+
+  async function submitUpdate(targetStatus = item.status, overrideRevision = null) {
+    const payload = {
+      status: targetStatus,
+      resolutionNotes: resolutionNotes.trim(),
+      materialsUsed: materialsUsed.trim(),
+      expectedRevision: overrideRevision ?? item.revision ?? 1
+    };
+    setBusy(true);
+    setConflictRecord(null);
+    setConflictIntendedStatus(null);
+    try {
+      if (demo) {
+        onUpdated({ ...item, ...payload, revision: (item.revision || 1) + 1 });
+        onClose();
+        return;
+      }
+      await updateWorkOrder(item.id, payload);
+      await onUpdated();
+      onClose();
+    } catch (error) {
+      if (error.status === 409 && error.current) {
+        // Preserve user's field notes, materials, and exact intended status (never silently advance status)
+        setConflictRecord(error.current);
+        setConflictIntendedStatus(targetStatus === item.status ? error.current.status : targetStatus);
+      } else if (isNetworkFailure(error)) {
+        const count = await queueOfflineCrewUpdate({ kind: 'work_order_patch', workOrderId: item.id, payload });
+        onQueued?.(count);
+        Alert.alert('Saved offline', 'Your field update is queued safely and will sync when online.');
+        onClose();
+      } else {
+        Alert.alert('Could not update job', error.message);
+      }
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={styles.reportScreen}>
+        <View style={styles.reportHeader}>
+          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close job details"><Text style={styles.cancelText}>Close</Text></Pressable>
+          <Text style={styles.reportHeaderTitle}>{item.reference}</Text>
+          <Pressable onPress={() => onMessage(item)} accessibilityRole="button" accessibilityLabel="Open job chat"><Text style={styles.linkAction}>Chat</Text></Pressable>
+        </View>
+        <ScrollView contentContainerStyle={styles.reportForm}>
+          <View style={styles.orderCardTop}>
+            <Text style={styles.orderCategory}>{item.category}</Text>
+            <StatusChip status={item.status} />
+          </View>
+          <Text style={styles.orderAddress}>{item.address}</Text>
+          <Text style={styles.orderDescription}>{item.description}</Text>
+
+          {item.location && (
+            <PrimaryButton
+              title="Open Turn-by-Turn Navigation ↗"
+              tone="ghost"
+              onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`).catch(() => Alert.alert('Maps unavailable', 'Could not open turn-by-turn navigation.'))}
+            />
+          )}
+
+          {conflictRecord && (
+            <View style={styles.conflictBox}>
+              <Text style={styles.conflictTitle}>Concurrent update detected</Text>
+              <Text style={styles.conflictBody}>
+                Dispatch updated this work order to "{statusLabels[conflictRecord.status] || conflictRecord.status}" (rev {conflictRecord.revision}). Your typed notes and materials are preserved below.
+              </Text>
+              <PrimaryButton
+                title="Apply my changes on latest revision"
+                onPress={() => submitUpdate(conflictIntendedStatus || conflictRecord.status, conflictRecord.revision)}
+                disabled={busy}
+              />
+            </View>
+          )}
+
+          <Text style={styles.reportStep}>FIELD CHECKLIST</Text>
+          {checklist.length ? checklist.map((c) => (
+            <Pressable
+              key={c.id}
+              onPress={() => toggleCheck(c)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: Boolean(c.completed) }}
+              accessibilityLabel={c.label}
+              style={[styles.checkRow, c.completed && styles.checkRowDone]}
+            >
+              <View style={[styles.checkBox, c.completed && styles.checkBoxDone]}>
+                <Text style={styles.checkMark}>{c.completed ? '✓' : ''}</Text>
+              </View>
+              <Text style={[styles.checkLabel, c.completed && styles.checkLabelDone]}>{c.label}</Text>
+            </Pressable>
+          )) : <Text style={styles.pageCopy}>No checklist tasks assigned.</Text>}
+
+          <Field
+            label="Materials used"
+            value={materialsUsed}
+            onChangeText={setMaterialsUsed}
+            placeholder="e.g. 200mm repair clamp, 2x EPDM gaskets"
+          />
+          <Field
+            label="Field resolution notes"
+            value={resolutionNotes}
+            onChangeText={setResolutionNotes}
+            placeholder="Record findings, pressure readings, and repair outcome"
+            multiline
+            numberOfLines={4}
+            textAlignVertical="top"
+          />
+
+          <PrimaryButton title="Attach Site Photo" tone="ghost" onPress={addPhoto} disabled={busy} />
+          <PrimaryButton title="Save Notes & Materials" tone="ghost" onPress={() => submitUpdate(item.status)} disabled={busy} />
+          {nextStatus && (
+            <PrimaryButton title={nextLabel} onPress={() => submitUpdate(nextStatus)} disabled={busy} />
+          )}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+function ResidentHome({ user, orders, outages, onReport, onMessage, onOpenOutages, refreshing, onRefresh }) {
+  const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
+  const activeOutages = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
+  return (
+    <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
+      <Text style={styles.greeting}>Hello, {user.displayName?.split(' ')[0] || 'resident'}.</Text>
+      <Text style={styles.screenLead}>Water service dashboard</Text>
       <Pressable style={styles.reportHero} onPress={onReport}>
-        <View style={styles.reportIcon}><Text style={styles.reportIconText}>!</Text></View>
-        <View style={styles.reportCopy}><Text style={styles.reportTitle}>Report a water issue</Text><Text style={styles.reportText}>Leaks, pressure, quality, meters, or flooding</Text></View><Text style={styles.reportArrow}>→</Text>
+        <View style={styles.reportIcon}><Text style={styles.reportIconText}>+</Text></View>
+        <View style={styles.reportCopy}>
+          <Text style={styles.reportTitle}>Report a water issue</Text>
+          <Text style={styles.reportText}>Leaks, pressure drops, water quality, or flooding</Text>
+        </View>
+        <Text style={styles.reportArrow}>→</Text>
       </Pressable>
-      <View style={styles.quickGrid}><View style={styles.quickCard}><Text style={styles.quickValue}>{active.length}</Text><Text style={styles.quickLabel}>Active reports</Text></View><View style={styles.quickCard}><Text style={styles.quickValue}>{activeOutage ? activeOutage.impactedCustomers : 0}</Text><Text style={styles.quickLabel}>Nearby impact</Text></View></View>
-      {activeOutage && <View style={styles.noticeCard}><View style={styles.noticeTop}><Text style={styles.noticeEyebrow}>ACTIVE OUTAGE</Text><Text style={styles.noticeImpact}>{activeOutage.impactedCustomers} customers</Text></View><Text style={styles.noticeTitle}>{activeOutage.title}</Text><Text style={styles.noticeText}>{activeOutage.address}</Text><Text style={styles.noticeRestore}>{activeOutage.estimatedRestoreAt ? `Estimated restoration ${new Date(activeOutage.estimatedRestoreAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Restoration estimate pending'}</Text></View>}
-      <SectionTitle title="Recent reports" action={orders.length ? 'See all' : ''} />
-      {orders.length ? orders.slice(0, 2).map((item) => <OrderCard key={item.id} item={item} onMessage={onMessage} />) : <EmptyState title="No reports yet" text="Your submitted service reports will appear here." />}
+      <View style={styles.quickGrid}>
+        <View style={styles.quickCard}>
+          <Text style={styles.quickValue}>{active.length}</Text>
+          <Text style={styles.quickLabel}>Open reports</Text>
+        </View>
+        <Pressable style={styles.quickCard} onPress={onOpenOutages}>
+          <Text style={[styles.quickValue, activeOutages.length > 0 && { color: colors.critical }]}>{activeOutages.length}</Text>
+          <Text style={styles.quickLabel}>Active / planned outages</Text>
+        </Pressable>
+      </View>
+      {activeOutages[0] && <OutageCard item={activeOutages[0]} />}
+      <SectionTitle title="Recent reports" action={orders.length ? `${orders.length} total` : ''} />
+      {orders.length
+        ? orders.slice(0, 3).map((item) => <OrderCard key={item.id} item={item} onMessage={onMessage} />)
+        : <EmptyState title="No reports yet" text="Your submitted service reports will appear here." />}
     </ScrollView>
   );
 }
 
-function CrewJobs({ orders, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
+function CrewJobs({ orders, pendingSyncCount, onOpenJob, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
   const critical = orders.filter((item) => item.priority === 'critical').length;
   return (
-    <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.cyan} />}>
-      <View style={styles.shiftCard}><View><Text style={styles.eyebrow}>Today’s shift</Text><Text style={styles.shiftTitle}>{orders.length} active assignments</Text></View><Pressable style={styles.shiftLive} onPress={onShareLocation}><View style={[styles.liveDot, !locationSharing && { backgroundColor: colors.muted }]} /><Text style={styles.shiftLiveText}>{locationSharing ? 'Location on' : 'Location off'}</Text></Pressable></View>
-      {critical > 0 && <View style={styles.priorityBanner}><Text style={styles.priorityBannerTitle}>{critical} critical job{critical > 1 ? 's' : ''}</Text><Text style={styles.priorityBannerText}>Review safety risks before departure.</Text></View>}
-      <SectionTitle title="Assigned work" action="Priority order" />
-      {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} crew onStatus={onStatus} onMessage={onMessage} />) : <EmptyState title="No active jobs" text="Dispatch assignments will appear here automatically." />}
+    <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
+      <View style={styles.shiftCard}>
+        <View>
+          <Text style={styles.eyebrow}>ACTIVE FIELD SHIFT</Text>
+          <Text style={styles.shiftTitle}>{orders.length} assigned job{orders.length === 1 ? '' : 's'}</Text>
+        </View>
+        <Pressable style={styles.shiftLive} onPress={onShareLocation}>
+          <View style={[styles.liveDot, !locationSharing && { backgroundColor: colors.muted }]} />
+          <Text style={styles.shiftLiveText}>{locationSharing ? 'GPS Active' : 'GPS Off'}</Text>
+        </Pressable>
+      </View>
+      {pendingSyncCount > 0 && (
+        <View style={styles.offlineBanner}>
+          <Text style={styles.offlineBannerText}>
+            {pendingSyncCount} field update{pendingSyncCount === 1 ? '' : 's'} queued offline · will sync automatically
+          </Text>
+        </View>
+      )}
+      {critical > 0 && (
+        <View style={styles.priorityBanner}>
+          <Text style={styles.priorityBannerTitle}>{critical} critical assignment{critical > 1 ? 's' : ''}</Text>
+          <Text style={styles.priorityBannerText}>Confirm valve isolation and site safety before work.</Text>
+        </View>
+      )}
+      <SectionTitle title="Assigned work orders" action="Tap job for checklist" />
+      {orders.length
+        ? orders.map((item) => <OrderCard key={item.id} item={item} crew onOpenJob={onOpenJob} onStatus={onStatus} onMessage={onMessage} />)
+        : <EmptyState title="No active jobs" text="Dispatch assignments will appear here automatically." />}
     </ScrollView>
   );
 }
 
-function SectionTitle({ title, action }) { return <View style={styles.sectionTitle}><Text style={styles.sectionTitleText}>{title}</Text><Text style={styles.sectionAction}>{action}</Text></View>; }
-function EmptyState({ title, text }) { return <View style={styles.empty}><Text style={styles.emptySymbol}>≈</Text><Text style={styles.emptyTitle}>{title}</Text><Text style={styles.emptyText}>{text}</Text></View>; }
+function SectionTitle({ title, action }) {
+  return <View style={styles.sectionTitle}><Text style={styles.sectionTitleText}>{title}</Text><Text style={styles.sectionAction}>{action}</Text></View>;
+}
+function EmptyState({ title, text }) {
+  return <View style={styles.empty}><Text style={styles.emptyTitle}>{title}</Text><Text style={styles.emptyText}>{text}</Text></View>;
+}
 
 function Account({ user, demo, onSignOut }) {
-  return <ScrollView contentContainerStyle={styles.screenContent}><View style={styles.accountHero}><View style={styles.accountAvatar}><Text style={styles.accountInitials}>{(user.displayName || 'Aqua User').split(' ').map((part) => part[0]).join('').slice(0, 2)}</Text></View><Text style={styles.accountName}>{user.displayName}</Text><Text style={styles.accountRole}>{user.role?.replace('_', ' ')}</Text></View><View style={styles.accountPanel}><AccountRow label="Organization" value={demo ? 'On-device demo' : user.organization?.name || 'AquaOps workspace'} /><AccountRow label="Workspace ID" value={demo ? 'demo' : user.organization?.slug || '—'} /><AccountRow label="Synchronization" value={demo ? 'Local only' : 'Connected'} /><AccountRow label="Server" value={demo ? 'Not connected' : API_URL} /><AccountRow label="Privacy" value="Location is shared only with authorized operations staff" /></View><PrimaryButton title={demo ? 'Exit demo' : 'Sign out'} tone="ghost" onPress={onSignOut} /></ScrollView>;
+  return (
+    <ScrollView contentContainerStyle={styles.screenContent}>
+      <View style={styles.accountHero}>
+        <View style={styles.accountAvatar}>
+          <Text style={styles.accountInitials}>{(user.displayName || 'Aqua User').split(' ').map((part) => part[0]).join('').slice(0, 2)}</Text>
+        </View>
+        <Text style={styles.accountName}>{user.displayName}</Text>
+        <Text style={styles.accountRole}>{user.role?.replace('_', ' ')}</Text>
+      </View>
+      <View style={styles.accountPanel}>
+        <AccountRow label="Organization" value={demo ? 'On-device demo' : user.organization?.name || 'AquaOps workspace'} />
+        <AccountRow label="Workspace ID" value={demo ? 'demo' : user.organization?.slug || '—'} />
+        <AccountRow label="Synchronization" value={demo ? 'Local only' : 'Connected'} />
+        <AccountRow label="Server" value={demo ? 'Not connected' : API_URL} />
+        <AccountRow label="Privacy" value="Internal notes and staff positions are restricted by role" />
+      </View>
+      <PrimaryButton title={demo ? 'Exit demo' : 'Sign out'} tone="ghost" onPress={onSignOut} />
+    </ScrollView>
+  );
 }
-function AccountRow({ label, value }) { return <View style={styles.accountRow}><Text style={styles.accountLabel}>{label}</Text><Text numberOfLines={1} style={styles.accountValue}>{value}</Text></View>; }
+function AccountRow({ label, value }) {
+  return <View style={styles.accountRow}><Text style={styles.accountLabel}>{label}</Text><Text numberOfLines={1} style={styles.accountValue}>{value}</Text></View>;
+}
 
 function ReportModal({ visible, onClose, onSubmit }) {
   const [category, setCategory] = useState('Leak');
@@ -288,9 +740,7 @@ function ReportModal({ visible, onClose, onSubmit }) {
   }
 
   async function selectPhoto() {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'], allowsEditing: false, quality: 0.85
-    });
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: false, quality: 0.85 });
     if (result.canceled) return;
     const asset = result.assets[0];
     if (asset.fileSize && asset.fileSize > 8 * 1024 * 1024) {
@@ -309,7 +759,49 @@ function ReportModal({ visible, onClose, onSubmit }) {
     } catch (error) { Alert.alert('Could not send report', error.message); } finally { setBusy(false); }
   }
 
-  return <Modal visible={visible} animationType="slide" onRequestClose={onClose}><SafeAreaView style={styles.reportScreen}><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><View style={styles.reportHeader}><Pressable onPress={onClose}><Text style={styles.cancelText}>Cancel</Text></Pressable><Text style={styles.reportHeaderTitle}>New report</Text><View style={{ width: 50 }} /></View><ScrollView contentContainerStyle={styles.reportForm}><Text style={styles.reportStep}>WHAT HAPPENED?</Text><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>{categories.map((item) => <Pressable key={item} onPress={() => setCategory(item)} style={[styles.categoryChip, category === item && styles.categoryChipActive]}><Text style={[styles.categoryText, category === item && styles.categoryTextActive]}>{item}</Text></Pressable>)}</ScrollView><Field label="Address or nearby landmark" value={address} onChangeText={setAddress} placeholder="Where is the issue?" /><Field label="What should the crew know?" value={description} onChangeText={setDescription} placeholder="Describe what you can see, hear, or smell" multiline numberOfLines={5} textAlignVertical="top" /><Pressable style={[styles.locationButton, location && styles.locationButtonActive]} onPress={captureLocation}><View><Text style={styles.locationTitle}>{location ? 'Location attached' : 'Attach current location'}</Text><Text style={styles.locationText}>{location ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}` : 'Helps the crew find the issue faster'}</Text></View>{locating ? <ActivityIndicator color={colors.cyan} /> : <Text style={styles.locationGlyph}>{location ? '✓' : '◎'}</Text>}</Pressable><Pressable style={[styles.locationButton, attachment && styles.locationButtonActive]} onPress={selectPhoto}><View><Text style={styles.locationTitle}>{attachment ? 'Photo selected' : 'Attach a photo'}</Text><Text numberOfLines={1} style={styles.locationText}>{attachment ? (attachment.fileName || 'Selected image') : 'JPEG, PNG, or WebP up to 8 MB'}</Text></View><Text style={styles.locationGlyph}>{attachment ? '✓' : '+'}</Text></Pressable><View style={styles.privacyNote}><Text style={styles.privacyText}>Your contact details and evidence files are visible only to authorized utility staff and the assigned crew.</Text></View><PrimaryButton title="Send report" onPress={submit} disabled={busy} /></ScrollView></KeyboardAvoidingView></SafeAreaView></Modal>;
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={styles.reportScreen}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.reportHeader}>
+            <Pressable onPress={onClose}><Text style={styles.cancelText}>Cancel</Text></Pressable>
+            <Text style={styles.reportHeaderTitle}>New service report</Text>
+            <View style={{ width: 50 }} />
+          </View>
+          <ScrollView contentContainerStyle={styles.reportForm}>
+            <Text style={styles.reportStep}>ISSUE CATEGORY</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
+              {categories.map((item) => (
+                <Pressable key={item} onPress={() => setCategory(item)} style={[styles.categoryChip, category === item && styles.categoryChipActive]}>
+                  <Text style={[styles.categoryText, category === item && styles.categoryTextActive]}>{item}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <Field label="Service address or landmark" value={address} onChangeText={setAddress} placeholder="Street and building number" />
+            <Field label="Description" value={description} onChangeText={setDescription} placeholder="Describe what you see, hear, or notice" multiline numberOfLines={5} textAlignVertical="top" />
+            <Pressable style={[styles.locationButton, location && styles.locationButtonActive]} onPress={captureLocation}>
+              <View>
+                <Text style={styles.locationTitle}>{location ? 'GPS coordinates attached' : 'Attach current GPS location'}</Text>
+                <Text style={styles.locationText}>{location ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}` : 'Helps dispatch pinpoint the exact location'}</Text>
+              </View>
+              {locating ? <ActivityIndicator color={colors.accent} /> : <Text style={styles.locationGlyph}>{location ? '✓' : '+'}</Text>}
+            </Pressable>
+            <Pressable style={[styles.locationButton, attachment && styles.locationButtonActive]} onPress={selectPhoto}>
+              <View>
+                <Text style={styles.locationTitle}>{attachment ? 'Photo attached' : 'Attach photo evidence'}</Text>
+                <Text numberOfLines={1} style={styles.locationText}>{attachment ? (attachment.fileName || 'Selected image') : 'JPEG, PNG, or WebP up to 8 MB'}</Text>
+              </View>
+              <Text style={styles.locationGlyph}>{attachment ? '✓' : '+'}</Text>
+            </Pressable>
+            <View style={styles.privacyNote}>
+              <Text style={styles.privacyText}>Your report and photos are visible only to authorized utility staff and the assigned field crew.</Text>
+            </View>
+            <PrimaryButton title="Submit report" onPress={submit} disabled={busy} />
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </Modal>
+  );
 }
 
 function MessageModal({ item, user, demo, onClose }) {
@@ -356,20 +848,63 @@ function MessageModal({ item, user, demo, onClose }) {
       }
       setBody('');
     } catch (error) {
-      Alert.alert('Message not sent', error.message);
-    } finally {
-      setBusy(false);
-    }
+      if (user.role !== 'resident' && isNetworkFailure(error)) {
+        await queueOfflineCrewUpdate({ kind: 'message', workOrderId: item.id, body: text, visibility });
+        setBody('');
+        Alert.alert('Queued offline', 'Message will send automatically when online.');
+      } else {
+        Alert.alert('Message not sent', error.message);
+      }
+    } finally { setBusy(false); }
   }
 
-  return <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}><SafeAreaView style={styles.messageScreen}>
-    <View style={styles.reportHeader}><Pressable onPress={onClose}><Text style={styles.cancelText}>Close</Text></Pressable><View style={styles.messageHeaderCopy}><Text numberOfLines={1} style={styles.reportHeaderTitle}>{item?.reference || 'Messages'}</Text><Text numberOfLines={1} style={styles.messageHeaderAddress}>{item?.address}</Text></View><View style={{ width: 50 }} /></View>
-    <ScrollView contentContainerStyle={styles.messageList}>{attachments.length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mobileAttachments}>{attachments.map((attachment) => attachment.mimeType.startsWith('image/') ? <View key={attachment.id} style={styles.mobileAttachment}><Image source={attachmentImageSource(attachment.id)} style={styles.mobileAttachmentImage} /><Text numberOfLines={1} style={styles.mobileAttachmentName}>{attachment.name}</Text></View> : <View key={attachment.id} style={styles.mobileAttachmentFile}><Text style={styles.mobileAttachmentFileType}>PDF</Text><Text numberOfLines={2} style={styles.mobileAttachmentName}>{attachment.name}</Text></View>)}</ScrollView>}{messages.length ? messages.map((message) => {
-      const own = message.author.id === user.id;
-      return <View key={message.id} style={[styles.mobileMessage, own && styles.mobileMessageOwn, message.visibility === 'internal' && styles.mobileMessageInternal]}><View style={styles.mobileMessageMeta}><Text style={styles.mobileMessageAuthor}>{message.author.displayName}</Text><Text style={styles.mobileMessageTime}>{message.visibility === 'internal' ? 'Internal · ' : ''}{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text></View><Text style={styles.mobileMessageBody}>{message.body}</Text></View>;
-    }) : <EmptyState title="No messages yet" text="Send an update to dispatch." />}</ScrollView>
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}><View style={styles.mobileComposer}>{user.role !== 'resident' && <View style={styles.visibilityRow}><Pressable onPress={() => setVisibility('shared')} style={[styles.visibilityChoice, visibility === 'shared' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>Customer update</Text></Pressable><Pressable onPress={() => setVisibility('internal')} style={[styles.visibilityChoice, visibility === 'internal' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>Internal note</Text></Pressable></View>}<TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder="Write a message" placeholderTextColor={colors.muted} style={styles.messageInput} /><PrimaryButton title="Send message" onPress={submit} disabled={busy || !body.trim()} /></View></KeyboardAvoidingView>
-  </SafeAreaView></Modal>;
+  return (
+    <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={styles.messageScreen}>
+        <View style={styles.reportHeader}>
+          <Pressable onPress={onClose}><Text style={styles.cancelText}>Close</Text></Pressable>
+          <View style={styles.messageHeaderCopy}>
+            <Text numberOfLines={1} style={styles.reportHeaderTitle}>{item?.reference || 'Messages'}</Text>
+            <Text numberOfLines={1} style={styles.messageHeaderAddress}>{item?.address}</Text>
+          </View>
+          <View style={{ width: 50 }} />
+        </View>
+        <ScrollView contentContainerStyle={styles.messageList}>
+          {attachments.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mobileAttachments}>
+              {attachments.map((attachment) => attachment.mimeType.startsWith('image/')
+                ? <View key={attachment.id} style={styles.mobileAttachment}><Image source={attachmentImageSource(attachment.id)} style={styles.mobileAttachmentImage} /><Text numberOfLines={1} style={styles.mobileAttachmentName}>{attachment.name}</Text></View>
+                : <View key={attachment.id} style={styles.mobileAttachmentFile}><Text style={styles.mobileAttachmentFileType}>PDF</Text><Text numberOfLines={2} style={styles.mobileAttachmentName}>{attachment.name}</Text></View>)}
+            </ScrollView>
+          )}
+          {messages.length ? messages.map((message) => {
+            const own = message.author.id === user.id;
+            return (
+              <View key={message.id} style={[styles.mobileMessage, own && styles.mobileMessageOwn, message.visibility === 'internal' && styles.mobileMessageInternal]}>
+                <View style={styles.mobileMessageMeta}>
+                  <Text style={styles.mobileMessageAuthor}>{message.author.displayName}</Text>
+                  <Text style={styles.mobileMessageTime}>{message.visibility === 'internal' ? 'Internal · ' : ''}{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+                </View>
+                <Text style={styles.mobileMessageBody}>{message.body}</Text>
+              </View>
+            );
+          }) : <EmptyState title="No messages yet" text="Send an update to dispatch." />}
+        </ScrollView>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.mobileComposer}>
+            {user.role !== 'resident' && (
+              <View style={styles.visibilityRow}>
+                <Pressable onPress={() => setVisibility('shared')} style={[styles.visibilityChoice, visibility === 'shared' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>Customer update</Text></Pressable>
+                <Pressable onPress={() => setVisibility('internal')} style={[styles.visibilityChoice, visibility === 'internal' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>Internal crew/staff</Text></Pressable>
+              </View>
+            )}
+            <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder="Write a message" placeholderTextColor={colors.muted} style={styles.messageInput} />
+            <PrimaryButton title="Send message" onPress={submit} disabled={busy || !body.trim()} />
+          </View>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </Modal>
+  );
 }
 
 function SupportScreen({ user, demo }) {
@@ -386,7 +921,7 @@ function SupportScreen({ user, demo }) {
       setMessages((current) => current.length ? current : [{
         id: 'demo-support-welcome', threadId: demoThread.id,
         author: { id: 'demo-dispatch', displayName: 'Dispatch', role: 'dispatcher' },
-        body: 'This channel is for general service questions. Use a report conversation for updates about a specific issue.',
+        body: 'General service channel for questions not tied to a specific report.',
         createdAt: new Date(Date.now() - 5 * 60_000).toISOString(), read: true
       }]);
       setLoading(false);
@@ -426,48 +961,103 @@ function SupportScreen({ user, demo }) {
       setBody('');
     } catch (error) {
       Alert.alert('Message not sent', error.message);
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   }
 
-  return <View style={styles.supportScreen}>
-    <View style={styles.supportHeader}><View><Text style={styles.pageTitle}>Contact dispatch</Text><Text style={styles.pageCopy}>General questions that are not tied to a report.</Text></View><View style={styles.supportState}><View style={styles.liveDot} /><Text style={styles.supportStateText}>{thread?.status === 'closed' ? 'Closed' : 'Open'}</Text></View></View>
-    <ScrollView style={styles.supportMessageScroll} contentContainerStyle={styles.messageList}>
-      {loading ? <ActivityIndicator color={colors.cyan} /> : messages.length ? messages.map((message) => {
-        const own = message.author.id === user.id;
-        return <View key={message.id} style={[styles.mobileMessage, own && styles.mobileMessageOwn]}><View style={styles.mobileMessageMeta}><Text style={styles.mobileMessageAuthor}>{message.author.displayName}</Text><Text style={styles.mobileMessageTime}>{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text></View><Text style={styles.mobileMessageBody}>{message.body}</Text></View>;
-      }) : <EmptyState title="Start a conversation" text="Ask dispatch about service, billing directions, or an outage notice." />}
-    </ScrollView>
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}><View style={styles.mobileComposer}><TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder="Write to dispatch" placeholderTextColor={colors.muted} style={styles.messageInput} /><PrimaryButton title="Send message" onPress={submit} disabled={busy || loading || !body.trim()} /></View></KeyboardAvoidingView>
-  </View>;
+  return (
+    <View style={styles.supportScreen}>
+      <View style={styles.supportHeader}>
+        <View>
+          <Text style={styles.pageTitle}>Dispatch support</Text>
+          <Text style={styles.pageCopy}>General water service questions</Text>
+        </View>
+        <View style={styles.supportState}>
+          <View style={styles.liveDot} />
+          <Text style={styles.supportStateText}>{thread?.status === 'closed' ? 'Closed' : 'Open'}</Text>
+        </View>
+      </View>
+      <ScrollView style={styles.supportMessageScroll} contentContainerStyle={styles.messageList}>
+        {loading ? <ActivityIndicator color={colors.accent} /> : messages.length ? messages.map((message) => {
+          const own = message.author.id === user.id;
+          return (
+            <View key={message.id} style={[styles.mobileMessage, own && styles.mobileMessageOwn]}>
+              <View style={styles.mobileMessageMeta}>
+                <Text style={styles.mobileMessageAuthor}>{message.author.displayName}</Text>
+                <Text style={styles.mobileMessageTime}>{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+              </View>
+              <Text style={styles.mobileMessageBody}>{message.body}</Text>
+            </View>
+          );
+        }) : <EmptyState title="Start a conversation" text="Ask dispatch about service, meters, or outages." />}
+      </ScrollView>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.mobileComposer}>
+          <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder="Write to dispatch" placeholderTextColor={colors.muted} style={styles.messageInput} />
+          <PrimaryButton title="Send message" onPress={submit} disabled={busy || loading || !body.trim()} />
+        </View>
+      </KeyboardAvoidingView>
+    </View>
+  );
 }
 
 function NotificationsScreen({ notifications, onOpen, onReadAll }) {
   const unread = notifications.filter((item) => !item.read).length;
-  return <ScrollView contentContainerStyle={styles.screenContent}>
-    <View style={styles.notificationsHeader}><View><Text style={styles.pageTitle}>Notifications</Text><Text style={styles.pageCopy}>{unread ? `${unread} unread operational update${unread === 1 ? '' : 's'}` : 'You are up to date.'}</Text></View>{unread > 0 && <Pressable onPress={onReadAll}><Text style={styles.sectionAction}>Mark all read</Text></Pressable>}</View>
-    {notifications.length ? notifications.map((item) => <Pressable key={item.id} onPress={() => onOpen(item)} style={[styles.notificationItem, !item.read && styles.notificationItemUnread]}>
-      <View style={[styles.notificationMarker, !item.read && styles.notificationMarkerUnread]} />
-      <View style={styles.notificationCopy}><View style={styles.notificationTop}><Text style={styles.notificationTitle}>{item.title}</Text><Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text></View><Text style={styles.notificationBody}>{item.body}</Text></View>
-    </Pressable>) : <EmptyState title="No notifications" text="Report updates, messages, and outage alerts will appear here." />}
-  </ScrollView>;
+  return (
+    <ScrollView contentContainerStyle={styles.screenContent}>
+      <View style={styles.notificationsHeader}>
+        <View>
+          <Text style={styles.pageTitle}>Notifications</Text>
+          <Text style={styles.pageCopy}>{unread ? `${unread} unread update${unread === 1 ? '' : 's'}` : 'All caught up.'}</Text>
+        </View>
+        {unread > 0 && <Pressable onPress={onReadAll}><Text style={styles.sectionAction}>Mark all read</Text></Pressable>}
+      </View>
+      {notifications.length ? notifications.map((item) => (
+        <Pressable key={item.id} onPress={() => onOpen(item)} style={[styles.notificationItem, !item.read && styles.notificationItemUnread]}>
+          <View style={[styles.notificationMarker, !item.read && styles.notificationMarkerUnread]} />
+          <View style={styles.notificationCopy}>
+            <View style={styles.notificationTop}>
+              <Text style={styles.notificationTitle}>{item.title}</Text>
+              <Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
+            </View>
+            <Text style={styles.notificationBody}>{item.body}</Text>
+          </View>
+        </Pressable>
+      )) : <EmptyState title="No notifications" text="Updates and outage alerts will appear here." />}
+    </ScrollView>
+  );
 }
 
 function BottomNav({ role, active, onChange, unread = 0 }) {
-  const tabs = role === 'resident' ? [['home','Home'],['requests','Reports'],['support','Support'],['alerts','Alerts'],['account','Account']] : [['jobs','Jobs'],['alerts','Alerts'],['account','Account']];
-  const glyph = (key) => key === 'home' ? '⌂' : key === 'requests' || key === 'jobs' ? '≡' : key === 'support' ? '□' : key === 'alerts' ? '!' : '○';
-  return <View style={styles.bottomNav}>{tabs.map(([key,label]) => <Pressable key={key} onPress={() => onChange(key)} style={styles.navTab}><View style={[styles.navGlyph, active === key && styles.navGlyphActive]}><Text style={[styles.navGlyphText, active === key && styles.navGlyphTextActive]}>{glyph(key)}</Text>{key === 'alerts' && unread > 0 && <View style={styles.navBadge}><Text style={styles.navBadgeText}>{Math.min(unread, 99)}</Text></View>}</View><Text style={[styles.navText, active === key && styles.navTextActive]}>{label}</Text></Pressable>)}</View>;
+  const tabs = role === 'resident'
+    ? [['home', 'Home'], ['requests', 'Reports'], ['outages', 'Outages'], ['support', 'Chat'], ['alerts', 'Alerts'], ['account', 'Profile']]
+    : [['jobs', 'Jobs'], ['outages', 'Outages'], ['alerts', 'Alerts'], ['account', 'Profile']];
+  return (
+    <View style={styles.bottomNav}>
+      {tabs.map(([key, label]) => (
+        <Pressable key={key} onPress={() => onChange(key)} style={styles.navTab}>
+          <View style={[styles.navPill, active === key && styles.navPillActive]}>
+            <Text style={[styles.navText, active === key && styles.navTextActive]}>{label}</Text>
+            {key === 'alerts' && unread > 0 && (
+              <View style={styles.navBadge}><Text style={styles.navBadgeText}>{Math.min(unread, 99)}</Text></View>
+            )}
+          </View>
+        </Pressable>
+      ))}
+    </View>
+  );
 }
 
 function MainApp({ user, demo, onExit }) {
   const [tab, setTab] = useState(user.role === 'resident' ? 'home' : 'jobs');
-  const [orders, setOrders] = useState(user.role === 'resident' ? demoResidentOrders : demoCrewOrders);
+  const [orders, setOrders] = useState(demo ? (user.role === 'resident' ? demoResidentOrders : demoCrewOrders) : []);
   const [outages, setOutages] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [reporting, setReporting] = useState(false);
+  const [selectedJobId, setSelectedJobId] = useState(null);
   const [messageItem, setMessageItem] = useState(null);
   const [locationSharing, setLocationSharing] = useState(false);
+  const [pendingCrewCount, setPendingCrewCount] = useState(0);
+  const selectedJob = orders.find((o) => o.id === selectedJobId) || null;
   const [notifications, setNotifications] = useState(demo ? [{
     id: 'demo-alert', kind: 'report', title: 'Crew assigned', body: 'A field crew has been assigned to your latest report.',
     entityType: 'work_order', entityId: (user.role === 'resident' ? demoResidentOrders : demoCrewOrders)[0]?.id || '',
@@ -486,6 +1076,13 @@ function MainApp({ user, demo, onExit }) {
   const load = useCallback(async () => {
     if (demo) return;
     const outbox = isResident ? await flushOfflineReports() : { items: [] };
+    if (!isResident) {
+      const crewFlush = await flushOfflineCrewUpdates();
+      setPendingCrewCount(crewFlush.pending);
+      if (crewFlush.conflicts.length) {
+        Alert.alert('Sync conflict detected', `${crewFlush.conflicts.length} queued field update conflicted with a newer dispatch change. Review the refreshed job status.`);
+      }
+    }
     const [nextOrders, nextOutages, nextNotifications, workspaceSettings] = await Promise.all([
       getWorkOrders(), getOutages(), getNotifications(), getWorkspaceSettings()
     ]);
@@ -493,15 +1090,29 @@ function MainApp({ user, demo, onExit }) {
       ...item.payload, id: item.id, status: 'pending_sync', createdAt: item.queuedAt,
       updatedAt: item.queuedAt, attachmentCount: item.attachment ? 1 : 0
     }));
-    setOrders([...queuedOrders, ...nextOrders]); setOutages(nextOutages); setNotifications(nextNotifications);
+    setOrders([...queuedOrders, ...nextOrders]);
+    setOutages(nextOutages);
+    setNotifications(nextNotifications);
     if (workspaceSettings?.name) setServiceArea(workspaceSettings.name);
   }, [demo, isResident]);
-  useEffect(() => { load().catch((error) => Alert.alert('Sync failed', error.message)); }, [load]);
+
+  useEffect(() => {
+    load().catch((error) => {
+      if (error?.status === 401) {
+        Alert.alert('Session expired', 'Please sign in again.');
+        onExit();
+        return;
+      }
+      Alert.alert('Sync failed', error.message);
+    });
+  }, [load, onExit]);
   useEffect(() => {
     if (demo) return undefined;
-    const timer = setInterval(() => load().catch(() => {}), 10_000);
+    const timer = setInterval(() => load().catch((error) => {
+      if (error?.status === 401) onExit();
+    }), 10_000);
     return () => clearInterval(timer);
-  }, [demo, load]);
+  }, [demo, load, onExit]);
   useEffect(() => {
     if (demo) return undefined;
     let active = true;
@@ -509,52 +1120,71 @@ function MainApp({ user, demo, onExit }) {
       if (active && pushToken) return registerPushSubscription(pushToken, Platform.OS);
       return null;
     }).catch(() => {});
-    const receivedSubscription = Notifications.addNotificationReceivedListener(() => {
-      load().catch(() => {});
-    });
+    const receivedSubscription = Notifications.addNotificationReceivedListener(() => { load().catch(() => {}); });
     const responseSubscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const data = response.notification.request.content.data || {};
       if (data.entityType === 'support_thread' && isResident) setTab('support');
       else if (data.entityType === 'work_order') setTab(isResident ? 'requests' : 'jobs');
+      else if (data.entityType === 'outage') setTab('outages');
       else setTab('alerts');
       load().catch(() => {});
     });
-    return () => {
-      active = false;
-      receivedSubscription.remove();
-      responseSubscription.remove();
-    };
+    return () => { active = false; receivedSubscription.remove(); responseSubscription.remove(); };
   }, [demo, isResident, load]);
 
   async function refresh() { setRefreshing(true); try { await load(); } finally { setRefreshing(false); } }
+
   async function submitReport(details) {
     const { attachment, ...reportDetails } = details;
-    const clientRequestId = `mobile-${Date.now()}-${Math.random().toString(36).slice(2,10)}`;
-    const payload = { ...reportDetails, clientRequestId, reference: `WO-${new Date().toISOString().slice(0,10).replaceAll('-','')}-${Math.random().toString(36).slice(2,6).toUpperCase()}`, priority: 'normal', status: 'new', source: 'mobile' };
+    const clientRequestId = `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const payload = { ...reportDetails, clientRequestId, reference: `WO-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`, priority: 'normal', status: 'new', source: 'mobile' };
     if (demo) {
-      setOrders((current) => [{ ...payload, attachmentCount: attachment ? 1 : 0, id: `demo-${Date.now()}`, createdAt: new Date().toISOString() }, ...current]);
+      setOrders((current) => [{ ...payload, attachmentCount: attachment ? 1 : 0, id: `demo-${Date.now()}`, revision: 1, createdAt: new Date().toISOString() }, ...current]);
     } else {
       try {
         const created = await createWorkOrder(payload);
         if (attachment) await uploadWorkOrderAttachment(created.id, attachment);
         await load();
       } catch (error) {
-        if (!/network request failed|failed to fetch|network error/i.test(error.message)) throw error;
+        if (!isNetworkFailure(error)) throw error;
         const queued = await queueOfflineReport(payload, attachment);
         setOrders((current) => [{
           ...payload, id: queued.id, status: 'pending_sync', createdAt: queued.queuedAt,
           updatedAt: queued.queuedAt, attachmentCount: attachment ? 1 : 0
         }, ...current]);
-        Alert.alert('Saved offline', 'This report is stored on the phone and will be sent automatically when the connection returns.');
+        Alert.alert('Saved offline', 'This report is stored securely and will be sent automatically when connection returns.');
       }
     }
   }
+
   async function advance(item) {
     const next = { assigned: 'en_route', en_route: 'on_site', on_site: 'resolved' }[item.status];
     if (!next) return;
-    if (demo) setOrders((current) => current.map((order) => order.id === item.id ? { ...order, status: next } : order));
-    else { await updateWorkOrder(item.id, { status: next }); await load(); }
+    if (demo) {
+      setOrders((current) => current.map((order) => order.id === item.id ? { ...order, status: next, revision: (order.revision || 1) + 1 } : order));
+      return;
+    }
+    const payload = { status: next, expectedRevision: item.revision ?? 1 };
+    try {
+      await updateWorkOrder(item.id, payload);
+      await load();
+    } catch (error) {
+      if (error.status === 409 && error.current) {
+        Alert.alert(
+          'Work order updated by dispatch',
+          `Current status is "${statusLabels[error.current.status] || error.current.status}". Reloading latest job state.`
+        );
+        await load();
+      } else if (isNetworkFailure(error)) {
+        const count = await queueOfflineCrewUpdate({ kind: 'work_order_patch', workOrderId: item.id, payload });
+        setPendingCrewCount(count);
+        Alert.alert('Queued offline', 'Status change saved locally and will sync when connection returns.');
+      } else {
+        Alert.alert('Could not update status', error.message);
+      }
+    }
   }
+
   async function toggleLocationSharing() {
     if (locationSharing) {
       if (!demo) {
@@ -569,11 +1199,11 @@ function MainApp({ user, demo, onExit }) {
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (permission.status !== 'granted') throw new Error('Location permission was not granted.');
-      const result = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       if (!demo) {
-        await shareOperationalLocation({ lat: result.coords.latitude, lng: result.coords.longitude }, result.coords.accuracy);
         const backgroundPermission = await Location.requestBackgroundPermissionsAsync();
         if (backgroundPermission.status !== 'granted') throw new Error('Background location permission was not granted.');
+        const result = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        await shareOperationalLocation({ lat: result.coords.latitude, lng: result.coords.longitude }, result.coords.accuracy);
         await Location.startLocationUpdatesAsync(FIELD_LOCATION_TASK, {
           accuracy: Location.Accuracy.Balanced,
           timeInterval: 30_000,
@@ -587,7 +1217,7 @@ function MainApp({ user, demo, onExit }) {
         });
       }
       setLocationSharing(true);
-      Alert.alert('Location sharing enabled', demo ? 'Demo mode does not send coordinates to a server.' : 'During this shift, authorized dispatchers can see the working position. Stop sharing from this screen at any time.');
+      Alert.alert('GPS shift tracking active', demo ? 'Demo mode does not transmit coordinates.' : 'Authorized dispatchers can view your shift position until you stop sharing.');
     } catch (error) {
       Alert.alert('Location unavailable', error.message);
     }
@@ -596,7 +1226,7 @@ function MainApp({ user, demo, onExit }) {
   async function openNotification(item) {
     if (!item.read) {
       if (!demo) await markNotificationRead(item.id).catch(() => {});
-      setNotifications((current) => current.map((notification) => notification.id === item.id ? { ...notification, read: true } : notification));
+      setNotifications((current) => current.map((n) => n.id === item.id ? { ...n, read: true } : n));
     }
     if (item.entityType === 'work_order') {
       const order = orders.find((candidate) => candidate.id === item.entityId);
@@ -604,7 +1234,7 @@ function MainApp({ user, demo, onExit }) {
     } else if (item.entityType === 'support_thread' && isResident) {
       setTab('support');
     } else if (item.entityType === 'outage') {
-      setTab(isResident ? 'home' : 'jobs');
+      setTab('outages');
     }
   }
 
@@ -613,49 +1243,323 @@ function MainApp({ user, demo, onExit }) {
     setNotifications((current) => current.map((item) => ({ ...item, read: true })));
   }
 
-  return <SafeAreaView style={styles.safeArea}><StatusBar style="dark" /><View style={styles.appHeader}><Brand compact /><View style={styles.cityTag}><View style={styles.liveDot} /><Text style={styles.cityText}>{serviceArea}</Text></View></View><View style={{ flex: 1 }}>
-    {isResident && tab === 'home' && <ResidentHome user={user} orders={orders} outages={outages} onReport={() => setReporting(true)} onMessage={setMessageItem} refreshing={refreshing} onRefresh={refresh} />}
-    {isResident && tab === 'requests' && <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.cyan} />}><Text style={styles.pageTitle}>My reports</Text><Text style={styles.pageCopy}>Every update from dispatch and the assigned crew appears here.</Text>{orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title="No reports yet" text="Use the report button when you need help." />}</ScrollView>}
-    {isResident && tab === 'support' && <SupportScreen user={user} demo={demo} />}
-    {!isResident && tab === 'jobs' && <CrewJobs orders={orders} onStatus={advance} onMessage={setMessageItem} onShareLocation={toggleLocationSharing} locationSharing={locationSharing} refreshing={refreshing} onRefresh={refresh} />}
-    {tab === 'alerts' && <NotificationsScreen notifications={notifications} onOpen={openNotification} onReadAll={readAllNotifications} />}
-    {tab === 'account' && <Account user={user} demo={demo} onSignOut={onExit} />}
-  </View><BottomNav role={user.role} active={tab} onChange={setTab} unread={notifications.filter((item) => !item.read).length} />{isResident && <ReportModal visible={reporting} onClose={() => setReporting(false)} onSubmit={submitReport} />}<MessageModal item={messageItem} user={user} demo={demo} onClose={() => setMessageItem(null)} /></SafeAreaView>;
+  useEffect(() => {
+    if (!isResident && !demo) getOfflineCrewQueueCount().then(setPendingCrewCount).catch(() => {});
+  }, [demo, isResident]);
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="dark" />
+      <View style={styles.appHeader}>
+        <Brand compact />
+        <View style={styles.cityTag}>
+          <View style={styles.liveDot} />
+          <Text style={styles.cityText}>{serviceArea}</Text>
+        </View>
+      </View>
+      <View style={{ flex: 1 }}>
+        {isResident && tab === 'home' && (
+          <ResidentHome
+            user={user}
+            orders={orders}
+            outages={outages}
+            onReport={() => setReporting(true)}
+            onMessage={setMessageItem}
+            onOpenOutages={() => setTab('outages')}
+            refreshing={refreshing}
+            onRefresh={refresh}
+          />
+        )}
+        {isResident && tab === 'requests' && (
+          <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
+            <Text style={styles.pageTitle}>My reports</Text>
+            <Text style={styles.pageCopy}>Status updates and dispatch messages for your service reports.</Text>
+            {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title="No reports yet" text="Tap Report on the Home tab to submit an issue." />}
+          </ScrollView>
+        )}
+        {tab === 'outages' && (
+          <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
+            <Text style={styles.pageTitle}>Service outages</Text>
+            <Text style={styles.pageCopy}>Active, planned, and recently restored interruptions.</Text>
+            {outages.length ? outages.map((item) => <OutageCard key={item.id} item={item} />) : <EmptyState title="No active outages" text="Normal water service across monitored areas." />}
+          </ScrollView>
+        )}
+        {isResident && tab === 'support' && <SupportScreen user={user} demo={demo} />}
+        {!isResident && tab === 'jobs' && (
+          <CrewJobs
+            orders={orders}
+            pendingSyncCount={pendingCrewCount}
+            onOpenJob={(job) => setSelectedJobId(job.id)}
+            onStatus={advance}
+            onMessage={setMessageItem}
+            onShareLocation={toggleLocationSharing}
+            locationSharing={locationSharing}
+            refreshing={refreshing}
+            onRefresh={refresh}
+          />
+        )}
+        {tab === 'alerts' && <NotificationsScreen notifications={notifications} onOpen={openNotification} onReadAll={readAllNotifications} />}
+        {tab === 'account' && <Account user={user} demo={demo} onSignOut={onExit} />}
+      </View>
+      <BottomNav role={user.role} active={tab} onChange={setTab} unread={notifications.filter((item) => !item.read).length} />
+      <ReportModal visible={reporting} onClose={() => setReporting(false)} onSubmit={submitReport} />
+      <CrewJobModal
+        item={selectedJob}
+        demo={demo}
+        onClose={() => setSelectedJobId(null)}
+        onQueued={setPendingCrewCount}
+        onUpdated={(updated) => {
+          if (demo && updated) setOrders((cur) => cur.map((o) => o.id === updated.id ? updated : o));
+          else return load();
+        }}
+        onMessage={(item) => {
+          setSelectedJobId(null);
+          setTimeout(() => setMessageItem(item), 250);
+        }}
+      />
+      <MessageModal item={messageItem} user={user} demo={demo} onClose={() => setMessageItem(null)} />
+    </SafeAreaView>
+  );
 }
 
 export default function App() {
-  const [loading, setLoading] = useState(true);
   const [user, setUser] = useState(null);
-  const [demoRole, setDemoRole] = useState('');
-  const [authVisible, setAuthVisible] = useState(false);
-  useEffect(() => { restoreSession().then(setUser).finally(() => setLoading(false)); }, []);
-  const activeUser = useMemo(() => user || (demoRole ? { id: 'demo', displayName: demoRole === 'resident' ? 'Alex Resident' : 'Morgan Crew Lead', role: demoRole } : null), [user, demoRole]);
-  async function exit() {
-    if (user) {
-      if (await Location.hasStartedLocationUpdatesAsync(FIELD_LOCATION_TASK).catch(() => false)) {
-        await Location.stopLocationUpdatesAsync(FIELD_LOCATION_TASK).catch(() => {});
-        await stopSharingOperationalLocation().catch(() => {});
-      }
+  const [demo, setDemo] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    restoreSession().then((restored) => { if (restored) setUser(restored); }).finally(() => setLoading(false));
+  }, []);
+
+  async function handleExit() {
+    if (!demo) {
+      try {
+        if (await Location.hasStartedLocationUpdatesAsync(FIELD_LOCATION_TASK)) {
+          await Location.stopLocationUpdatesAsync(FIELD_LOCATION_TASK);
+        }
+      } catch { /* ignore when background location not active */ }
+      await stopSharingOperationalLocation().catch(() => {});
       await signOut();
     }
-    setUser(null); setDemoRole('');
+    setUser(null); setDemo(false);
   }
-  if (loading) return <SafeAreaProvider><View style={styles.loading}><Brand /><ActivityIndicator color={colors.cyan} /></View></SafeAreaProvider>;
-  return <SafeAreaProvider>{user?.mustChangePassword ? <RequiredPasswordChange user={user} onComplete={setUser} onSignOut={exit} /> : activeUser ? <MainApp user={activeUser} demo={!user} onExit={exit} /> : <><Welcome onDemo={setDemoRole} onConnect={() => setAuthVisible(true)} /><AuthModal visible={authVisible} onClose={() => setAuthVisible(false)} onAuthenticated={setUser} /></>}</SafeAreaProvider>;
+
+  return (
+    <SafeAreaProvider>
+      {loading ? (
+        <SafeAreaView style={styles.loading}><ActivityIndicator size="large" color={colors.accent} /></SafeAreaView>
+      ) : user ? (
+        user.mustChangePassword && !demo
+          ? <RequiredPasswordChange user={user} onComplete={setUser} onSignOut={handleExit} />
+          : <MainApp user={user} demo={demo} onExit={handleExit} />
+      ) : (
+        <>
+          <Welcome onConnect={() => setAuthOpen(true)} onDemo={(role) => {
+            setDemo(true);
+            setUser({ id: `demo-${role}`, role, displayName: role === 'crew' ? 'Central Repair Crew' : 'Demo Resident' });
+          }} />
+          <AuthModal visible={authOpen} onClose={() => setAuthOpen(false)} onAuthenticated={(authenticated) => { setDemo(false); setUser(authenticated); }} />
+        </>
+      )}
+    </SafeAreaProvider>
+  );
 }
 
 const styles = StyleSheet.create({
-  safeArea:{flex:1,backgroundColor:colors.background},loading:{flex:1,alignItems:'center',justifyContent:'center',gap:24,backgroundColor:colors.background},brand:{flexDirection:'row',alignItems:'center',gap:10},logo:{width:40,height:40,borderRadius:6,backgroundColor:colors.cyan,overflow:'hidden'},logoCompact:{width:32,height:32,borderRadius:5},logoDrop:{position:'absolute',left:7,top:10,width:19,height:19,borderWidth:3,borderColor:'#ffffff',borderRadius:12,transform:[{rotate:'-30deg'}]},logoDropSmall:{position:'absolute',right:4,bottom:5,width:11,height:11,borderWidth:3,borderColor:'#ffffff',borderRadius:8},brandName:{color:colors.text,fontSize:17,fontWeight:'800',letterSpacing:-.3},brandCaption:{color:colors.muted,fontSize:9,fontWeight:'500',marginTop:1},
-  welcome:{padding:22,paddingBottom:36},passwordChangeScreen:{padding:22,paddingBottom:36},passwordSignOut:{marginTop:9},welcomeServicePanel:{marginTop:48,marginBottom:20,padding:18,borderRadius:7,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel},welcomeEyebrow:{color:colors.cyan,fontSize:11,fontWeight:'700'},welcomeTitle:{color:colors.text,fontSize:28,lineHeight:33,fontWeight:'800',letterSpacing:-.7,marginTop:10},welcomeCopy:{color:colors.muted,fontSize:13,lineHeight:20,marginTop:12,marginBottom:14},welcomeCapabilities:{gap:9,marginTop:18,paddingTop:15,borderTopWidth:1,borderTopColor:colors.border},welcomeCapability:{color:colors.text,fontSize:12},button:{height:46,borderRadius:6,alignItems:'center',justifyContent:'center',paddingHorizontal:16},button_primary:{backgroundColor:colors.cyan},button_ghost:{backgroundColor:colors.panel,borderWidth:1,borderColor:colors.border},buttonText:{color:colors.white,fontSize:13,fontWeight:'700'},buttonTextGhost:{color:colors.text},pressed:{opacity:.72},disabled:{opacity:.5},demoRow:{flexDirection:'row',gap:9,marginTop:10},demoChoice:{flex:1,padding:13,borderRadius:6,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel},demoChoiceTitle:{color:colors.text,fontSize:12,fontWeight:'700'},demoChoiceText:{color:colors.muted,fontSize:10,marginTop:4},demoNote:{color:colors.muted,fontSize:10,lineHeight:15,textAlign:'center',marginTop:13},
-  modalBackdrop:{flex:1,justifyContent:'flex-end',backgroundColor:'rgba(35,47,54,.48)'},sheet:{backgroundColor:colors.panel,borderTopLeftRadius:9,borderTopRightRadius:9,padding:20,paddingBottom:30,borderWidth:1,borderColor:colors.border},sheetHandle:{width:38,height:3,borderRadius:2,backgroundColor:colors.border,alignSelf:'center',marginBottom:18},sheetHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginBottom:18},eyebrow:{color:colors.muted,fontSize:10,fontWeight:'600'},sheetTitle:{color:colors.text,fontSize:21,fontWeight:'800',letterSpacing:-.4,marginTop:3},close:{color:colors.muted,fontSize:28,fontWeight:'300'},field:{marginBottom:12},fieldLabelRow:{flexDirection:'row',justifyContent:'space-between',marginBottom:5},fieldLabel:{color:colors.text,fontSize:10,fontWeight:'600'},fieldHint:{color:colors.muted,fontSize:9},input:{minHeight:46,borderRadius:5,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel,color:colors.text,fontSize:13,paddingHorizontal:11,paddingVertical:10},errorText:{color:colors.red,fontSize:11,lineHeight:16,marginBottom:10},sheetButton:{marginTop:4},switchText:{color:colors.cyan,fontSize:11,fontWeight:'700',textAlign:'center',padding:15},serverText:{color:colors.muted,fontSize:8,textAlign:'center'},
-  appHeader:{height:58,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,borderBottomWidth:1,borderBottomColor:colors.border,backgroundColor:colors.panel},cityTag:{flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:8,paddingVertical:6,borderRadius:4,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel},liveDot:{width:7,height:7,borderRadius:4,backgroundColor:colors.green},cityText:{color:colors.muted,fontSize:10,fontWeight:'600'},hiddenRefresh:{position:'absolute',height:1,width:1,opacity:0},screenContent:{padding:16,paddingBottom:25},greeting:{color:colors.text,fontSize:23,fontWeight:'800',letterSpacing:-.5,marginTop:5},screenLead:{color:colors.muted,fontSize:12,marginTop:3,marginBottom:16},reportHero:{minHeight:88,flexDirection:'row',alignItems:'center',padding:14,borderRadius:7,backgroundColor:colors.panel,borderWidth:1,borderColor:'#9fb7c0'},reportIcon:{width:42,height:42,borderRadius:5,alignItems:'center',justifyContent:'center',backgroundColor:colors.cyan},reportIconText:{color:colors.white,fontSize:20,fontWeight:'900'},reportCopy:{flex:1,marginLeft:11},reportTitle:{color:colors.text,fontSize:14,fontWeight:'800'},reportText:{color:colors.muted,fontSize:10,lineHeight:15,marginTop:3},reportArrow:{color:colors.cyan,fontSize:20},quickGrid:{flexDirection:'row',gap:9,marginTop:9},quickCard:{flex:1,padding:13,borderRadius:6,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.border},quickValue:{color:colors.text,fontSize:21,fontWeight:'800'},quickLabel:{color:colors.muted,fontSize:10,marginTop:3},noticeCard:{marginTop:14,padding:14,borderRadius:6,backgroundColor:'#f9eaea',borderWidth:1,borderColor:'#e3b8b8'},noticeTop:{flexDirection:'row',justifyContent:'space-between'},noticeEyebrow:{color:colors.red,fontSize:9,fontWeight:'700'},noticeImpact:{color:colors.red,fontSize:9},noticeTitle:{color:colors.text,fontSize:14,fontWeight:'800',marginTop:10},noticeText:{color:colors.muted,fontSize:11,marginTop:4},noticeRestore:{color:colors.red,fontSize:10,fontWeight:'700',marginTop:10},sectionTitle:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginTop:22,marginBottom:9},sectionTitleText:{color:colors.text,fontSize:15,fontWeight:'800'},sectionAction:{color:colors.cyan,fontSize:10,fontWeight:'700'},
-  orderCard:{padding:13,borderRadius:6,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.border,marginBottom:9},orderCardCritical:{borderLeftWidth:3,borderLeftColor:colors.red},orderCardTop:{flexDirection:'row',alignItems:'center',justifyContent:'space-between'},reference:{color:colors.muted,fontSize:9,fontWeight:'700'},statusChip:{flexDirection:'row',alignItems:'center',gap:5,paddingHorizontal:7,paddingVertical:4,borderRadius:4},statusDot:{width:5,height:5,borderRadius:3},statusText:{fontSize:8,fontWeight:'700'},orderCategory:{color:colors.text,fontSize:14,fontWeight:'800',marginTop:10},orderAddress:{color:colors.text,fontSize:11,marginTop:4},orderDescription:{color:colors.muted,fontSize:10,lineHeight:15,marginTop:7},attachmentCount:{color:colors.cyan,fontSize:9,fontWeight:'700',marginTop:7},jobMeta:{flexDirection:'row',justifyContent:'space-between',paddingTop:10,marginTop:10,borderTopWidth:1,borderTopColor:colors.border},jobMetaText:{color:colors.muted,fontSize:9},jobActions:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginTop:11},linkAction:{color:colors.cyan,fontSize:10,fontWeight:'700'},smallAction:{height:36,paddingHorizontal:12},empty:{alignItems:'center',padding:28,borderRadius:6,borderWidth:1,borderStyle:'dashed',borderColor:colors.border},emptySymbol:{color:colors.muted,fontSize:25},emptyTitle:{color:colors.text,fontSize:13,fontWeight:'800',marginTop:6},emptyText:{color:colors.muted,fontSize:10,textAlign:'center',marginTop:4},
-  shiftCard:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:14,borderRadius:6,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.border},shiftTitle:{color:colors.text,fontSize:16,fontWeight:'800',marginTop:4},shiftLive:{flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:8,paddingVertical:6,borderRadius:4,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panelSoft},shiftLiveText:{color:colors.green,fontSize:9,fontWeight:'700'},priorityBanner:{padding:13,borderRadius:6,backgroundColor:'#f9eaea',borderWidth:1,borderColor:'#e3b8b8',marginTop:9},priorityBannerTitle:{color:colors.red,fontSize:12,fontWeight:'800'},priorityBannerText:{color:colors.red,fontSize:10,marginTop:3},pageTitle:{color:colors.text,fontSize:24,fontWeight:'800',letterSpacing:-.5,marginTop:5},pageCopy:{color:colors.muted,fontSize:11,lineHeight:17,marginTop:5,marginBottom:16},
-  accountHero:{alignItems:'center',padding:8},accountAvatar:{width:66,height:66,borderRadius:7,alignItems:'center',justifyContent:'center',backgroundColor:'#e7f1f4',borderWidth:1,borderColor:'#9fb7c0'},accountInitials:{color:colors.cyan,fontSize:19,fontWeight:'800'},accountName:{color:colors.text,fontSize:20,fontWeight:'800',marginTop:11},accountRole:{color:colors.muted,fontSize:10,marginTop:3},accountPanel:{borderRadius:6,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.border,marginVertical:20,paddingHorizontal:13},accountRow:{minHeight:50,flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderBottomWidth:1,borderBottomColor:colors.border},accountLabel:{color:colors.muted,fontSize:10},accountValue:{maxWidth:'58%',color:colors.text,fontSize:10,fontWeight:'700',textAlign:'right'},
-  reportScreen:{flex:1,backgroundColor:colors.background},reportHeader:{height:56,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,borderBottomWidth:1,borderBottomColor:colors.border,backgroundColor:colors.panel},cancelText:{color:colors.cyan,fontSize:11,fontWeight:'700'},reportHeaderTitle:{color:colors.text,fontSize:14,fontWeight:'800'},reportForm:{padding:16,paddingBottom:35},reportStep:{color:colors.muted,fontSize:10,fontWeight:'700',marginBottom:10},categoryRow:{gap:7,paddingBottom:16},categoryChip:{paddingHorizontal:12,paddingVertical:8,borderRadius:5,backgroundColor:colors.panel,borderWidth:1,borderColor:colors.border},categoryChipActive:{backgroundColor:'#e7f1f4',borderColor:'#9fb7c0'},categoryText:{color:colors.muted,fontSize:10,fontWeight:'700'},categoryTextActive:{color:colors.cyan},locationButton:{minHeight:64,flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:13,borderRadius:6,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel,marginTop:3},locationButtonActive:{borderColor:'#9fb7c0',backgroundColor:'#e7f1f4'},locationTitle:{color:colors.text,fontSize:11,fontWeight:'800'},locationText:{color:colors.muted,fontSize:9,marginTop:3},locationGlyph:{color:colors.cyan,fontSize:20},privacyNote:{padding:12,marginVertical:13,borderRadius:5,backgroundColor:'#eaf0f7'},privacyText:{color:colors.muted,fontSize:9,lineHeight:14},
-  bottomNav:{height:66,flexDirection:'row',borderTopWidth:1,borderTopColor:colors.border,backgroundColor:colors.panel,paddingHorizontal:14,paddingTop:6},navTab:{flex:1,alignItems:'center'},navGlyph:{position:'relative',width:27,height:27,alignItems:'center',justifyContent:'center',borderRadius:4},navGlyphActive:{backgroundColor:'#e7f1f4'},navGlyphText:{color:colors.muted,fontSize:16},navGlyphTextActive:{color:colors.cyan},navText:{color:colors.muted,fontSize:8,fontWeight:'600',marginTop:2},navTextActive:{color:colors.cyan},navBadge:{position:'absolute',right:-8,top:-3,minWidth:16,height:16,paddingHorizontal:4,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:colors.red,borderWidth:1,borderColor:colors.panel},navBadgeText:{color:colors.white,fontSize:8,fontWeight:'800'},
-  notificationsHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginBottom:10},notificationItem:{minHeight:72,flexDirection:'row',gap:10,padding:12,borderWidth:1,borderColor:colors.border,borderRadius:6,backgroundColor:colors.panel,marginBottom:8},notificationItemUnread:{borderColor:'#a9c3cc',backgroundColor:'#f2f7f8'},notificationMarker:{width:3,borderRadius:2,backgroundColor:colors.border},notificationMarkerUnread:{backgroundColor:colors.cyan},notificationCopy:{flex:1},notificationTop:{flexDirection:'row',alignItems:'flex-start',justifyContent:'space-between',gap:8},notificationTitle:{flex:1,color:colors.text,fontSize:12,fontWeight:'800'},notificationTime:{color:colors.muted,fontSize:8},notificationBody:{color:colors.muted,fontSize:10,lineHeight:15,marginTop:5},
-  messageLink:{marginTop:13,paddingTop:11,borderTopWidth:1,borderTopColor:colors.border,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},messageLinkText:{color:colors.cyan,fontSize:11,fontWeight:'800'},messageLinkArrow:{color:colors.cyan,fontSize:16},
-  messageScreen:{flex:1,backgroundColor:colors.background},messageHeaderCopy:{flex:1,alignItems:'center',paddingHorizontal:8},messageHeaderAddress:{color:colors.muted,fontSize:9,marginTop:2,maxWidth:240},messageList:{flexGrow:1,padding:14,justifyContent:'flex-end'},mobileAttachments:{gap:8,paddingBottom:12},mobileAttachment:{width:96,padding:4,borderRadius:5,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel},mobileAttachmentImage:{width:86,height:72,borderRadius:3,backgroundColor:colors.panelSoft},mobileAttachmentFile:{width:96,height:100,alignItems:'center',justifyContent:'center',padding:7,borderRadius:5,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel},mobileAttachmentFileType:{color:colors.red,fontSize:12,fontWeight:'800'},mobileAttachmentName:{color:colors.muted,fontSize:8,marginTop:5},mobileMessage:{maxWidth:'84%',alignSelf:'flex-start',padding:10,borderRadius:6,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel,marginBottom:8},mobileMessageOwn:{alignSelf:'flex-end',borderColor:'#b9d2da',backgroundColor:'#edf5f7'},mobileMessageInternal:{borderStyle:'dashed',backgroundColor:'#f4f1fa'},mobileMessageMeta:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:14},mobileMessageAuthor:{color:colors.text,fontSize:9,fontWeight:'800'},mobileMessageTime:{color:colors.muted,fontSize:8},mobileMessageBody:{color:colors.text,fontSize:12,lineHeight:18,marginTop:5},mobileComposer:{padding:12,borderTopWidth:1,borderTopColor:colors.border,backgroundColor:colors.panel},messageInput:{minHeight:64,maxHeight:120,borderRadius:5,borderWidth:1,borderColor:colors.border,backgroundColor:colors.panel,color:colors.text,fontSize:12,padding:10,textAlignVertical:'top',marginBottom:8},visibilityRow:{flexDirection:'row',gap:7,marginBottom:8},visibilityChoice:{flex:1,paddingVertical:7,borderRadius:5,borderWidth:1,borderColor:colors.border,alignItems:'center'},visibilityChoiceActive:{borderColor:'#9fb7c0',backgroundColor:'#e7f1f4'},visibilityText:{color:colors.muted,fontSize:9,fontWeight:'700'},
-  supportScreen:{flex:1,backgroundColor:colors.background},supportHeader:{minHeight:88,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:16,paddingTop:4,borderBottomWidth:1,borderBottomColor:colors.border,backgroundColor:colors.panel},supportState:{flexDirection:'row',alignItems:'center',gap:5,paddingHorizontal:8,paddingVertical:6,borderRadius:4,borderWidth:1,borderColor:colors.border},supportStateText:{color:colors.muted,fontSize:9,fontWeight:'700'},supportMessageScroll:{flex:1}
+  safeArea: { flex: 1, backgroundColor: colors.background },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  logo: { width: 34, height: 34, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  logoCompact: { width: 30, height: 30, borderRadius: 7 },
+  logoDrop: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.white, transform: [{ translateY: -2 }] },
+  logoDropSmall: { width: 16, height: 3, borderRadius: 2, backgroundColor: '#ffffffaa', marginTop: 2 },
+  brandName: { fontSize: 16, fontWeight: '700', color: colors.text, letterSpacing: -0.3 },
+  brandCaption: { fontSize: 11, color: colors.muted },
+  welcome: { padding: 24, gap: 18 },
+  welcomeServicePanel: { backgroundColor: colors.panel, borderRadius: 10, borderWidth: 1, borderColor: colors.border, padding: 20, gap: 12 },
+  welcomeEyebrow: { fontSize: 11, fontWeight: '700', color: colors.accent, letterSpacing: 0.6 },
+  welcomeTitle: { fontSize: 24, fontWeight: '700', color: colors.text, letterSpacing: -0.5 },
+  welcomeCopy: { fontSize: 14, lineHeight: 20, color: colors.muted },
+  welcomeCapabilities: { gap: 6, paddingTop: 4 },
+  welcomeCapability: { fontSize: 13, color: colors.text },
+  demoRow: { flexDirection: 'row', gap: 10 },
+  demoChoice: { flex: 1, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14, gap: 4 },
+  demoChoiceTitle: { fontSize: 14, fontWeight: '700', color: colors.text },
+  demoChoiceText: { fontSize: 12, color: colors.muted },
+  demoNote: { fontSize: 12, color: colors.muted, textAlign: 'center' },
+  button: { minHeight: 46, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  button_primary: { backgroundColor: colors.accent },
+  button_ghost: { backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border },
+  buttonText: { color: colors.white, fontSize: 14, fontWeight: '600' },
+  buttonTextGhost: { color: colors.accent },
+  pressed: { opacity: 0.85 },
+  disabled: { opacity: 0.5 },
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#172B3680' },
+  sheet: { backgroundColor: colors.panel, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 20, gap: 12 },
+  sheetHandle: { width: 38, height: 4, borderRadius: 2, backgroundColor: colors.border, alignSelf: 'center' },
+  sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  eyebrow: { fontSize: 10, fontWeight: '700', color: colors.accent, letterSpacing: 0.6 },
+  sheetTitle: { fontSize: 20, fontWeight: '700', color: colors.text },
+  close: { fontSize: 28, color: colors.muted, paddingHorizontal: 6 },
+  field: { gap: 5 },
+  fieldLabelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  fieldLabel: { fontSize: 12, fontWeight: '600', color: colors.text },
+  fieldHint: { fontSize: 11, color: colors.muted },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: colors.text, backgroundColor: colors.panel },
+  errorText: { color: colors.critical, fontSize: 13, fontWeight: '500' },
+  sheetButton: { marginTop: 4 },
+  switchText: { color: colors.accent, textAlign: 'center', fontSize: 13, fontWeight: '600', paddingVertical: 6 },
+  serverText: { fontSize: 11, color: colors.muted, textAlign: 'center' },
+  passwordChangeScreen: { padding: 20, gap: 16 },
+  passwordSignOut: { marginTop: 4 },
+  appHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10, backgroundColor: colors.panel, borderBottomWidth: 1, borderBottomColor: colors.border },
+  cityTag: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.panelSoft, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1, borderColor: colors.border },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.resolved },
+  cityText: { fontSize: 12, fontWeight: '600', color: colors.text },
+  screenContent: { padding: 16, gap: 14 },
+  greeting: { fontSize: 22, fontWeight: '700', color: colors.text, letterSpacing: -0.4 },
+  screenLead: { fontSize: 13, color: colors.muted, marginTop: -8 },
+  reportHero: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.nav, borderRadius: 10, padding: 16 },
+  reportIcon: { width: 38, height: 38, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  reportIconText: { color: colors.white, fontSize: 22, fontWeight: '700' },
+  reportCopy: { flex: 1 },
+  reportTitle: { color: colors.white, fontSize: 15, fontWeight: '700' },
+  reportText: { color: '#C5D3DB', fontSize: 12, marginTop: 2 },
+  reportArrow: { color: colors.white, fontSize: 18, fontWeight: '700' },
+  quickGrid: { flexDirection: 'row', gap: 10 },
+  quickCard: { flex: 1, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14 },
+  quickValue: { fontSize: 22, fontWeight: '700', color: colors.text },
+  quickLabel: { fontSize: 12, color: colors.muted, marginTop: 2 },
+  noticeCard: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, borderLeftWidth: 3, borderLeftColor: colors.critical, padding: 14, gap: 6 },
+  noticeTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  noticeEyebrow: { fontSize: 10, fontWeight: '700', color: colors.critical, letterSpacing: 0.5 },
+  noticeImpact: { fontSize: 11, color: colors.muted },
+  noticeTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  noticeText: { fontSize: 13, color: colors.muted },
+  noticeRestore: { fontSize: 12, color: colors.text, fontWeight: '500' },
+  progressRow: { gap: 4, marginVertical: 4 },
+  progressTrack: { height: 6, borderRadius: 3, backgroundColor: colors.border, overflow: 'hidden' },
+  progressFill: { height: 6, backgroundColor: colors.resolved },
+  progressLabel: { fontSize: 11, color: colors.muted },
+  sectionTitle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 4 },
+  sectionTitleText: { fontSize: 14, fontWeight: '700', color: colors.text },
+  sectionAction: { fontSize: 12, fontWeight: '600', color: colors.accent },
+  orderCard: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14, gap: 6 },
+  orderCardCritical: { borderLeftWidth: 3, borderLeftColor: colors.critical },
+  orderCardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  reference: { fontSize: 11, fontWeight: '600', color: colors.muted },
+  statusChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusText: { fontSize: 11, fontWeight: '600' },
+  orderCategory: { fontSize: 16, fontWeight: '700', color: colors.text },
+  orderAddress: { fontSize: 13, color: colors.text },
+  orderDescription: { fontSize: 13, color: colors.muted, lineHeight: 18 },
+  metaBadges: { flexDirection: 'row', gap: 10 },
+  attachmentCount: { fontSize: 11, color: colors.accent, fontWeight: '600' },
+  jobMeta: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border },
+  jobMetaText: { fontSize: 12, color: colors.muted },
+  jobActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 8 },
+  linkAction: { color: colors.accent, fontSize: 13, fontWeight: '600' },
+  smallAction: { minHeight: 36, paddingHorizontal: 14 },
+  messageLink: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border },
+  messageLinkText: { color: colors.accent, fontSize: 13, fontWeight: '600' },
+  messageLinkArrow: { color: colors.accent, fontSize: 14, fontWeight: '700' },
+  shiftCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14 },
+  shiftTitle: { fontSize: 18, fontWeight: '700', color: colors.text, marginTop: 2 },
+  shiftLive: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panelSoft },
+  shiftLiveText: { fontSize: 12, fontWeight: '600', color: colors.text },
+  offlineBanner: { backgroundColor: colors.warningSoft, borderColor: colors.warning, borderWidth: 1, borderRadius: 8, padding: 10 },
+  offlineBannerText: { fontSize: 12, fontWeight: '600', color: colors.warning },
+  priorityBanner: { backgroundColor: colors.criticalSoft, borderColor: colors.critical, borderWidth: 1, borderRadius: 8, padding: 12, gap: 2 },
+  priorityBannerTitle: { fontSize: 13, fontWeight: '700', color: colors.critical },
+  priorityBannerText: { fontSize: 12, color: colors.text },
+  conflictBox: { backgroundColor: colors.warningSoft, borderColor: colors.warning, borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
+  conflictTitle: { fontSize: 14, fontWeight: '700', color: colors.warning },
+  conflictBody: { fontSize: 12, color: colors.text, lineHeight: 17 },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 12 },
+  checkRowDone: { backgroundColor: colors.resolvedSoft, borderColor: '#B8E0D2' },
+  checkBox: { width: 22, height: 22, borderRadius: 4, borderWidth: 1.5, borderColor: colors.muted, alignItems: 'center', justifyContent: 'center' },
+  checkBoxDone: { backgroundColor: colors.resolved, borderColor: colors.resolved },
+  checkMark: { color: colors.white, fontWeight: '700', fontSize: 13 },
+  checkLabel: { flex: 1, fontSize: 13, color: colors.text },
+  checkLabelDone: { textDecorationLine: 'line-through', color: colors.muted },
+  empty: { padding: 28, alignItems: 'center', gap: 6, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
+  emptyTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  emptyText: { fontSize: 13, color: colors.muted, textAlign: 'center' },
+  accountHero: { alignItems: 'center', gap: 6, paddingVertical: 14 },
+  accountAvatar: { width: 54, height: 54, borderRadius: 10, backgroundColor: colors.nav, alignItems: 'center', justifyContent: 'center' },
+  accountInitials: { color: colors.white, fontSize: 18, fontWeight: '700' },
+  accountName: { fontSize: 18, fontWeight: '700', color: colors.text },
+  accountRole: { fontSize: 12, color: colors.muted, textTransform: 'capitalize' },
+  accountPanel: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14 },
+  accountRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 12 },
+  accountLabel: { fontSize: 12, color: colors.muted },
+  accountValue: { fontSize: 12, fontWeight: '600', color: colors.text, flexShrink: 1, textAlign: 'right' },
+  reportScreen: { flex: 1, backgroundColor: colors.background },
+  reportHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, backgroundColor: colors.panel, borderBottomWidth: 1, borderBottomColor: colors.border },
+  cancelText: { color: colors.muted, fontSize: 14, fontWeight: '600' },
+  reportHeaderTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  reportForm: { padding: 16, gap: 14 },
+  reportStep: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.6 },
+  categoryRow: { gap: 8 },
+  categoryChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panel },
+  categoryChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
+  categoryText: { fontSize: 13, fontWeight: '600', color: colors.text },
+  categoryTextActive: { color: colors.white },
+  locationButton: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 14 },
+  locationButtonActive: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  locationTitle: { fontSize: 13, fontWeight: '700', color: colors.text },
+  locationText: { fontSize: 12, color: colors.muted, marginTop: 2 },
+  locationGlyph: { fontSize: 18, fontWeight: '700', color: colors.accent },
+  privacyNote: { backgroundColor: colors.panelSoft, borderRadius: 8, padding: 12, borderWidth: 1, borderColor: colors.border },
+  privacyText: { fontSize: 12, color: colors.muted, lineHeight: 17 },
+  messageScreen: { flex: 1, backgroundColor: colors.background },
+  messageHeaderCopy: { alignItems: 'center', flex: 1, paddingHorizontal: 8 },
+  messageHeaderAddress: { fontSize: 11, color: colors.muted },
+  messageList: { padding: 14, gap: 10 },
+  mobileAttachments: { gap: 10, paddingBottom: 6 },
+  mobileAttachment: { width: 110, gap: 4 },
+  mobileAttachmentImage: { width: 110, height: 82, borderRadius: 6, backgroundColor: colors.border },
+  mobileAttachmentFile: { width: 110, height: 82, borderRadius: 6, backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', padding: 6 },
+  mobileAttachmentFileType: { fontSize: 12, fontWeight: '700', color: colors.accent },
+  mobileAttachmentName: { fontSize: 11, color: colors.muted },
+  mobileMessage: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 12, gap: 4, maxWidth: '88%' },
+  mobileMessageOwn: { alignSelf: 'flex-end', backgroundColor: colors.accentSoft, borderColor: '#B8DAE6' },
+  mobileMessageInternal: { backgroundColor: colors.warningSoft, borderColor: '#EBD1A7' },
+  mobileMessageMeta: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
+  mobileMessageAuthor: { fontSize: 11, fontWeight: '700', color: colors.text },
+  mobileMessageTime: { fontSize: 10, color: colors.muted },
+  mobileMessageBody: { fontSize: 13, color: colors.text, lineHeight: 18 },
+  mobileComposer: { padding: 12, backgroundColor: colors.panel, borderTopWidth: 1, borderTopColor: colors.border, gap: 8 },
+  visibilityRow: { flexDirection: 'row', gap: 8 },
+  visibilityChoice: { flex: 1, paddingVertical: 7, borderRadius: 6, borderWidth: 1, borderColor: colors.border, alignItems: 'center' },
+  visibilityChoiceActive: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
+  visibilityText: { fontSize: 12, fontWeight: '600', color: colors.text },
+  messageInput: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 10, minHeight: 44, maxHeight: 100, color: colors.text },
+  supportScreen: { flex: 1 },
+  supportHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: colors.panel, borderBottomWidth: 1, borderBottomColor: colors.border },
+  supportState: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  supportStateText: { fontSize: 12, fontWeight: '600', color: colors.text },
+  supportMessageScroll: { flex: 1 },
+  pageTitle: { fontSize: 20, fontWeight: '700', color: colors.text, letterSpacing: -0.3 },
+  pageCopy: { fontSize: 13, color: colors.muted, marginTop: 2 },
+  notificationsHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  notificationItem: { flexDirection: 'row', gap: 10, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 12 },
+  notificationItemUnread: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  notificationMarker: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.border, marginTop: 5 },
+  notificationMarkerUnread: { backgroundColor: colors.accent },
+  notificationCopy: { flex: 1, gap: 3 },
+  notificationTop: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
+  notificationTitle: { fontSize: 13, fontWeight: '700', color: colors.text, flex: 1 },
+  notificationTime: { fontSize: 11, color: colors.muted },
+  notificationBody: { fontSize: 12, color: colors.muted },
+  bottomNav: { flexDirection: 'row', backgroundColor: colors.panel, borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 8, paddingHorizontal: 6 },
+  navTab: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  navPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
+  navPillActive: { backgroundColor: colors.accentSoft },
+  navText: { fontSize: 12, fontWeight: '600', color: colors.muted },
+  navTextActive: { color: colors.accent, fontWeight: '700' },
+  navBadge: { backgroundColor: colors.critical, borderRadius: 8, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  navBadgeText: { color: colors.white, fontSize: 10, fontWeight: '700' }
 });
