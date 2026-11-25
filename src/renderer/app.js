@@ -2048,7 +2048,9 @@ async function openWorkOrderDialog(item = null) {
       }
       document.querySelector('#intake-draft-status').textContent = restored.source === 'server'
         ? `Restored synced draft (${new Date(restored.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).`
-        : 'Restored saved draft from this session.';
+        : restored.source === 'desktop-local'
+          ? `Restored ${restored.encrypted ? 'encrypted ' : ''}local desktop draft.`
+          : 'Restored saved local draft.';
       draftNotice.hidden = false;
       scheduleIntakeHistoryCheck();
     }
@@ -2469,7 +2471,7 @@ function renderOutageDialogDetails(detail) {
         btn.onclick = async () => {
           btn.disabled = true;
           try {
-            const curRev = Number(document.querySelector('#outage-form').dataset.expectedRevision) || undefined;
+            const curRev = Number(document.querySelector('#outage-form').dataset.expectedRevision) || Number(detail.revision);
             const updated = await restoreOutageAddress(detail.id, a.id, curRev);
             state.activeOutageDetail = updated;
             document.querySelector('#outage-form').dataset.expectedRevision = String(updated.revision || 1);
@@ -2477,6 +2479,11 @@ function renderOutageDialogDetails(detail) {
             setWorkspace(await loadWorkspaceOnce());
             toast(`Restored ${a.address}.`);
           } catch (error) {
+            if (error.status === 409 && error.current) {
+              state.activeOutageDetail = error.current;
+              document.querySelector('#outage-form').dataset.expectedRevision = String(error.current.revision || 1);
+              renderOutageDialogDetails(error.current);
+            }
             toast(error.message, 'error');
             btn.disabled = false;
           }

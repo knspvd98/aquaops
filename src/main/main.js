@@ -1,6 +1,7 @@
-const { app, BrowserWindow, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, session, shell } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { createMainDraftStore } = require('./draft-store');
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const distIndexPath = path.join(__dirname, '../../dist/index.html');
@@ -77,6 +78,32 @@ function createWindow() {
 
 app.whenReady().then(() => {
   const trustedRenderer = (webContents) => isTrustedAppUrl(webContents?.getURL() || '');
+  const draftStore = createMainDraftStore({
+    baseDir: path.join(app.getPath('userData'), 'drafts'),
+    safeStorage
+  });
+  const requireTrustedSender = (event) => {
+    if (!isTrustedAppUrl(event.senderFrame?.url || event.sender?.getURL() || '')) {
+      throw new Error('Untrusted renderer origin.');
+    }
+  };
+  ipcMain.handle('aquaops:drafts:get', (event, scope, key) => {
+    requireTrustedSender(event);
+    return draftStore.get(scope, key);
+  });
+  ipcMain.handle('aquaops:drafts:set', (event, scope, key, value) => {
+    requireTrustedSender(event);
+    return draftStore.set(scope, key, value);
+  });
+  ipcMain.handle('aquaops:drafts:delete', (event, scope, key) => {
+    requireTrustedSender(event);
+    return draftStore.delete(scope, key);
+  });
+  ipcMain.handle('aquaops:drafts:clearScope', (event, scope) => {
+    requireTrustedSender(event);
+    return draftStore.clearScope(scope);
+  });
+
   session.defaultSession.setPermissionCheckHandler((webContents, permission) =>
     permission === 'geolocation' && trustedRenderer(webContents));
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) =>

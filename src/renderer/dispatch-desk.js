@@ -268,14 +268,21 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
           cb.type = 'checkbox';
           cb.checked = item.completed;
           cb.onchange = async () => {
-            const nextChecked = cb.checked;
+            const nextChecked = Boolean(cb.checked);
             cb.disabled = true;
             try {
-              await toggleWorkOrderChecklistItem(order.id, item.id, nextChecked);
-              await loadInspectorExtras(order);
+              const latestOrder = orders.find((r) => r.id === order.id) || order;
+              const updated = await toggleWorkOrderChecklistItem(order.id, item.id, nextChecked, latestOrder.revision ?? 1);
+              if (updated?.workOrderRevision) latestOrder.revision = updated.workOrderRevision;
+              await onRefresh?.();
+              await loadInspectorExtras(orders.find((r) => r.id === order.id) || latestOrder);
             } catch (error) {
               cb.checked = !nextChecked;
               progressEl.textContent = error.message || 'Update failed';
+              if (error.status === 409) {
+                await onRefresh?.();
+                await loadInspectorExtras(orders.find((r) => r.id === order.id) || order);
+              }
             } finally { cb.disabled = false; }
           };
           row.append(cb, el('span', item.label));
@@ -364,11 +371,17 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     if (!label || !order) return;
     form.elements.label.disabled = true;
     try {
-      await addWorkOrderChecklistItem(order.id, label);
+      const created = await addWorkOrderChecklistItem(order.id, label, order.revision ?? 1);
+      if (created?.workOrderRevision) order.revision = created.workOrderRevision;
       form.reset();
-      await loadInspectorExtras(order);
+      await onRefresh?.();
+      await loadInspectorExtras(orders.find((r) => r.id === order.id) || order);
     } catch (error) {
       find('checklist-progress').textContent = error.message || 'Could not add task';
+      if (error.status === 409) {
+        await onRefresh?.();
+        await loadInspectorExtras(orders.find((r) => r.id === order.id) || order);
+      }
     } finally {
       form.elements.label.disabled = false;
     }

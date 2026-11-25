@@ -3,6 +3,13 @@ import { appConfig } from './config.js';
 const TOKEN_KEY = 'aquaops.session';
 const STAFF_ROLES = new Set(['dispatcher', 'supervisor', 'admin']);
 let sessionToken = sessionStorage.getItem(TOKEN_KEY) || '';
+let activeDraftScope = '';
+
+function makeDraftScope(user, organization) {
+  const orgId = String(organization?.id || 'demo').replace(/[^A-Za-z0-9._-]/g, '_');
+  const userId = String(user?.id || '').replace(/[^A-Za-z0-9._-]/g, '_');
+  return userId ? `${orgId}:${userId}` : '';
+}
 
 export function getSessionToken() {
   return sessionToken;
@@ -29,14 +36,26 @@ export async function apiRequest(path, options = {}) {
   return payload;
 }
 
-function clearClientSensitiveStorage() {
+async function clearClientSensitiveStorage({ clearLocalDrafts = false, scope = '' } = {}) {
   try {
-    const toRemove = [];
+    const toRemoveSession = [];
     for (let i = 0; i < sessionStorage.length; i += 1) {
       const k = sessionStorage.key(i);
-      if (k && k.startsWith('aquaops.intake.')) toRemove.push(k);
+      if (k && k.startsWith('aquaops.intake.')) toRemoveSession.push(k);
     }
-    toRemove.forEach((k) => sessionStorage.removeItem(k));
+    toRemoveSession.forEach((k) => sessionStorage.removeItem(k));
+    if (clearLocalDrafts) {
+      const prefix = scope ? `aquaops.intake.v3:${scope}:` : 'aquaops.intake.';
+      const toRemoveLocal = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(prefix)) toRemoveLocal.push(k);
+      }
+      toRemoveLocal.forEach((k) => localStorage.removeItem(k));
+      if (scope && typeof window !== 'undefined' && window.desktop?.drafts?.clearScope) {
+        await window.desktop.drafts.clearScope(scope).catch(() => {});
+      }
+    }
     localStorage.removeItem('aquaops.deployment.v1');
   } catch { /* ignore storage restrictions */ }
 }
@@ -44,6 +63,7 @@ function clearClientSensitiveStorage() {
 export async function observeSession(callback) {
   if (!sessionToken) {
     if (appConfig.demoMode) {
+      activeDraftScope = 'demo:demo-dispatcher';
       callback({
         mode: 'demo',
         user: { id: 'demo-dispatcher', email: 'demo@aquaops.local' },
@@ -51,6 +71,7 @@ export async function observeSession(callback) {
         organization: { id: 'demo', name: appConfig.organizationName, slug: 'demo', plan: 'trial' }
       });
     } else {
+      activeDraftScope = '';
       callback({ mode: 'api', user: null, profile: null });
     }
     return () => {};
@@ -59,11 +80,13 @@ export async function observeSession(callback) {
   try {
     const { user, organization } = await apiRequest('/api/auth/me');
     if (!STAFF_ROLES.has(user.role)) throw new Error('A staff account is required for the desktop workspace.');
+    activeDraftScope = makeDraftScope(user, organization);
     callback({ mode: 'api', user, profile: user, organization });
   } catch (error) {
     sessionToken = '';
     sessionStorage.removeItem(TOKEN_KEY);
-    clearClientSensitiveStorage();
+    // Preserve scoped restart-safe local drafts on session expiry/offline restart so unsynced intake work is not lost
+    await clearClientSensitiveStorage({ clearLocalDrafts: false });
     callback({ mode: 'api', user: null, profile: null, error });
   }
   return () => {};
@@ -82,6 +105,7 @@ export async function signIn(email, password) {
   }
   sessionToken = payload.token;
   sessionStorage.setItem(TOKEN_KEY, sessionToken);
+  activeDraftScope = makeDraftScope(payload.user, payload.organization);
   return { ...payload.user, organization: payload.organization };
 }
 
@@ -91,16 +115,19 @@ export async function createOrganization(details) {
   });
   sessionToken = payload.token;
   sessionStorage.setItem(TOKEN_KEY, sessionToken);
+  activeDraftScope = makeDraftScope(payload.user, payload.organization);
   return { ...payload.user, organization: payload.organization };
 }
 
 export async function signOut() {
+  const scopeToClear = activeDraftScope;
   if (sessionToken) {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
   }
   sessionToken = '';
+  activeDraftScope = '';
   sessionStorage.removeItem(TOKEN_KEY);
-  clearClientSensitiveStorage();
+  await clearClientSensitiveStorage({ clearLocalDrafts: true, scope: scopeToClear });
 }
 
 export async function changePassword(currentPassword, newPassword) {

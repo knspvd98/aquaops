@@ -348,37 +348,70 @@ export async function getWorkOrderChecklist(workOrderId) {
   return apiFetch(`/api/work-orders/${encodeURIComponent(workOrderId)}/checklist`);
 }
 
-export async function addWorkOrderChecklistItem(workOrderId, label) {
+export async function addWorkOrderChecklistItem(workOrderId, label, expectedRevision) {
   if (!getSessionToken()) {
     demoState.checklists ??= {};
     demoState.checklists[workOrderId] ??= [];
     const item = { id: crypto.randomUUID(), workOrderId, label, completed: false, createdAt: new Date().toISOString() };
     demoState.checklists[workOrderId].push(item);
     const wo = demoState.workOrders.find((w) => w.id === workOrderId);
-    if (wo) wo.checklistTotal = demoState.checklists[workOrderId].length;
+    if (wo) {
+      wo.checklistTotal = demoState.checklists[workOrderId].length;
+      wo.revision = (wo.revision || 1) + 1;
+    }
     persistDemoState();
-    return clone(item);
+    return clone({ ...item, workOrderRevision: wo?.revision || 1 });
   }
+  const rev = Number(expectedRevision);
+  if (!Number.isSafeInteger(rev) || rev < 1) throw new Error('Missing work order revision. Refresh and try again.');
   return apiFetch(`/api/work-orders/${encodeURIComponent(workOrderId)}/checklist`, {
-    method: 'POST', body: JSON.stringify({ label })
+    method: 'POST', body: JSON.stringify({ label, expectedRevision: rev })
   });
 }
 
-export async function toggleWorkOrderChecklistItem(workOrderId, itemId, completed) {
+export async function toggleWorkOrderChecklistItem(workOrderId, itemId, completed, expectedRevision) {
+  if (typeof completed !== 'boolean') throw new Error('Checklist completed value must be a boolean.');
   if (!getSessionToken()) {
     const list = demoState.checklists?.[workOrderId] || [];
     const item = list.find((entry) => entry.id === itemId);
+    let nextRev = 1;
     if (item) {
       item.completed = completed;
       item.completedAt = completed ? new Date().toISOString() : '';
       const wo = demoState.workOrders.find((w) => w.id === workOrderId);
-      if (wo) wo.checklistCompleted = list.filter((entry) => entry.completed).length;
+      if (wo) {
+        wo.checklistCompleted = list.filter((entry) => entry.completed).length;
+        wo.revision = (wo.revision || 1) + 1;
+        nextRev = wo.revision;
+      }
       persistDemoState();
     }
-    return clone(item);
+    return clone({ ...item, workOrderRevision: nextRev });
   }
+  const rev = Number(expectedRevision);
+  if (!Number.isSafeInteger(rev) || rev < 1) throw new Error('Missing work order revision. Refresh and try again.');
   return apiFetch(`/api/work-orders/${encodeURIComponent(workOrderId)}/checklist/${encodeURIComponent(itemId)}`, {
-    method: 'PATCH', body: JSON.stringify({ completed })
+    method: 'PATCH', body: JSON.stringify({ completed, expectedRevision: rev })
+  });
+}
+
+export async function deleteWorkOrderChecklistItem(workOrderId, itemId, expectedRevision) {
+  if (!getSessionToken()) {
+    const list = demoState.checklists?.[workOrderId] || [];
+    demoState.checklists[workOrderId] = list.filter((entry) => entry.id !== itemId);
+    const wo = demoState.workOrders.find((w) => w.id === workOrderId);
+    if (wo) {
+      wo.checklistTotal = demoState.checklists[workOrderId].length;
+      wo.checklistCompleted = demoState.checklists[workOrderId].filter((entry) => entry.completed).length;
+      wo.revision = (wo.revision || 1) + 1;
+    }
+    persistDemoState();
+    return { deleted: true, itemId, workOrderRevision: wo?.revision || 1 };
+  }
+  const rev = Number(expectedRevision);
+  if (!Number.isSafeInteger(rev) || rev < 1) throw new Error('Missing work order revision. Refresh and try again.');
+  return apiFetch(`/api/work-orders/${encodeURIComponent(workOrderId)}/checklist/${encodeURIComponent(itemId)}`, {
+    method: 'DELETE', body: JSON.stringify({ expectedRevision: rev })
   });
 }
 
@@ -459,11 +492,23 @@ export async function saveOutage(input, id = '') {
   });
 }
 
-export async function restoreOutageAddress(outageId, addressId, expectedRevision = undefined) {
+export async function addOutageAddresses(outageId, { addresses = [], districts = [], expectedRevision }) {
+  if (!getSessionToken()) throw new Error('Connect to the shared API to manage outage addresses.');
+  const rev = Number(expectedRevision);
+  if (!Number.isSafeInteger(rev) || rev < 1) throw new Error('Missing outage revision. Refresh and try again.');
+  return apiFetch(`/api/outages/${encodeURIComponent(outageId)}/addresses`, {
+    method: 'POST',
+    body: JSON.stringify({ addresses, districts, expectedRevision: rev })
+  });
+}
+
+export async function restoreOutageAddress(outageId, addressId, expectedRevision) {
   if (!getSessionToken()) throw new Error('Connect to the shared API to restore individual service addresses.');
+  const rev = Number(expectedRevision);
+  if (!Number.isSafeInteger(rev) || rev < 1) throw new Error('Missing outage revision. Refresh and try again.');
   return apiFetch(`/api/outages/${encodeURIComponent(outageId)}/addresses/${encodeURIComponent(addressId)}/restore`, {
     method: 'POST',
-    body: JSON.stringify(expectedRevision ? { expectedRevision } : {})
+    body: JSON.stringify({ expectedRevision: rev })
   });
 }
 
