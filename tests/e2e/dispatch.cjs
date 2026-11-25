@@ -58,6 +58,22 @@ test('dispatcher signs in, selects a verified address and assigns a persisted wo
     await page.locator('.desk-row').filter({hasText:'North response'}).waitFor();
     assert.equal(await page.locator('#desk-crew').inputValue(), 'crew-north');
     assert.equal(api.locals.db.prepare('SELECT assigned_crew_id FROM work_orders').get().assigned_crew_id, 'crew-north');
+    await page.locator('.report-log summary').click();
+    await page.locator('.report-log [name=summary]').fill('Second caller reports the same interruption.');
+    await page.locator('.report-log button[type=submit]').click();
+    await page.locator('.report-log li').getByText('Second caller reports the same interruption.').waitFor();
+    assert.equal(api.locals.db.prepare('SELECT COUNT(*) AS n FROM work_orders').get().n, 1);
+    const logged = api.locals.db.prepare('SELECT * FROM resident_reports').get();
+    const replay = await page.evaluate(async ({order, key, address, summary}) => {
+      const options = {
+        method:'POST', headers:{Authorization:'Bearer ' + sessionStorage.getItem('aquaops.session'),
+          'Idempotency-Key':key, 'Content-Type':'application/json'}, body:JSON.stringify({address,summary})
+      };
+      const response = await fetch('/api/work-orders/' + order + '/related-reports', options);
+      return response.status;
+    }, {order:logged.work_order_id, key:logged.submission_key, address:logged.address, summary:logged.summary});
+    assert.equal(replay, 200);
+    assert.equal(api.locals.db.prepare('SELECT COUNT(*) AS n FROM resident_reports').get().n, 1);
     await page.locator('#desk-thread').click();
     await page.locator('[data-section="messages"].is-active').waitFor();
     assert.deepEqual(errors, []);

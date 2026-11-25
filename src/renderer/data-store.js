@@ -693,3 +693,22 @@ export function resetDemoData() {
   demoState = initialDemoState();
   persistDemoState();
 }
+
+export async function getRelatedReports(orderId) {
+  if (getSessionToken()) return apiFetch(`/api/work-orders/${encodeURIComponent(orderId)}/related-reports`);
+  const items = demoState.workOrders.find(order => order.id === orderId)?.relatedReports || [];
+  return {total: items.length, items: items.slice(0, 50)};
+}
+
+export async function logRelatedReport(orderId, values, submissionKey) {
+  if (getSessionToken()) return apiFetch(`/api/work-orders/${encodeURIComponent(orderId)}/related-reports`, {
+    method: 'POST', headers: {'Idempotency-Key': submissionKey}, body: JSON.stringify(values)
+  });
+  const order = demoState.workOrders.find(row => row.id === orderId);
+  if (!order || ['closed', 'resolved'].includes(order.status)) throw new Error('Work order is no longer active.');
+  order.relatedReports ??= [];
+  if (!order.relatedReports.some(row => row.id === submissionKey)) {
+    order.relatedReports.unshift({...values, id:submissionKey, createdAt:new Date().toISOString()});
+    persistDemoState();
+  }
+}

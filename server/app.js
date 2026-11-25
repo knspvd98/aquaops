@@ -795,6 +795,7 @@ function createApp(options = {}) {
   });
 
   require('./gis/routes').registerAddressRoutes(app, db, authenticate, requireStaff);
+  require('./report-log').registerReportLog(app, db, authenticate, requireStaff, writeAudit);
 
   app.get('/api/crews', authenticate, (req, res) => {
     if (req.user.role === 'resident') return res.json([]);
