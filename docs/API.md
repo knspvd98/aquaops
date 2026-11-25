@@ -1,72 +1,94 @@
-# AquaOps API
+# AquaOps API Reference
 
-The API accepts JSON and returns JSON. Authenticated calls use `Authorization: Bearer <token>`.
+All endpoints accept and return JSON unless noted (`multipart/form-data` for attachments, `text/csv` for CSV analytics export). Authenticated endpoints require `Authorization: Bearer <token>`.
 
-## Authentication
+## Concurrency & Idempotency Contract
 
-- `GET /api/organizations/:slug` — resolve a public organization name for resident onboarding.
-- `POST /api/onboarding/organizations` — create an isolated organization, and its first administrator when organization signup is enabled.
-- `POST /api/auth/register` — create a resident account.
-- `POST /api/auth/login` — create a 12-hour session.
-- `GET /api/auth/me` — return the current user.
+- **Optimistic concurrency (mandatory)**: mutating work orders (`PATCH /api/work-orders/:id`, `POST .../assign-crew`, `POST .../auto-assign`, `POST .../auto-route`), incidents (`POST /api/incidents/:id`), and outages (`PATCH /api/outages/:id`, `POST /api/outages/:id/cancel`) requires `expectedRevision` (or `revision` on incident actions).
+  - Missing or invalid revision → HTTP `400` (`REVISION_REQUIRED`).
+  - Stale revision → HTTP `409` (`REVISION_CONFLICT`) returning `{ error, code: "REVISION_CONFLICT", current }` with the latest authoritative server record so clients can reload or reconcile without silent overwrites.
+- **Idempotency**: `POST /api/work-orders` and `POST /api/work-orders/:id/reports` support `Idempotency-Key` (8–120 safe characters) to safely retry mobile/offline submissions without duplicating records.
+
+## Authentication & Onboarding
+
+- `GET /api/organizations/:slug` — resolve public organization display info for resident sign-up.
+- `POST /api/onboarding/organizations` — create an isolated utility tenant and its initial administrator (when `AQUAOPS_ALLOW_ORG_SIGNUP` is enabled).
+- `POST /api/auth/register` — create a resident account in an active organization.
+- `POST /api/auth/login` — authenticate and issue a 12-hour bearer session.
+- `GET /api/auth/me` — return the authenticated user profile and organization metadata.
 - `POST /api/auth/logout` — revoke the current session.
-- `POST /api/auth/change-password` — verify the current password and rotate it.
+- `POST /api/auth/change-password` — verify current password and rotate credentials.
+- `GET /health` — unauthenticated service readiness check.
 
-Staff and crew accounts are provisioned through `npm run user:create` rather than public registration.
+## Administration (Admin Role)
 
-Administrators can also provision and suspend accounts in the desktop application:
+- `GET /api/admin/users` — list organization users and active session counts.
+- `POST /api/admin/users` — provision staff or crew account with one-time password.
+- `PATCH /api/admin/users/:id` — activate or block user and revoke sessions.
+- `POST /api/admin/users/:id/reset-password` — issue one-time password and revoke sessions.
+- `PUT /api/admin/workspace-settings` — update organization city, map center, and GIS overlay settings.
+- `POST /api/admin/crews` & `PATCH /api/admin/crews/:id` — manage field crews, vehicles, shift names/hours, and home districts.
+- `POST /api/admin/service-accounts` & `PATCH /api/admin/service-accounts/:id` — create and maintain billing/service accounts.
 
-- `GET /api/admin/users` — administrator-only user and active-session directory.
-- `POST /api/admin/users` — create a staff or crew account with a one-time password.
-- `PATCH /api/admin/users/:id` — activate or block an account and revoke blocked sessions.
-- `POST /api/admin/users/:id/reset-password` — issue a new one-time password and revoke existing sessions.
-- `PUT /api/admin/workspace-settings` — administrator-only organization service area and GIS configuration.
-- `POST /api/admin/crews` and `PATCH /api/admin/crews/:id` — administrator-only field crew lifecycle.
+## Work Orders, Checklists & Drafts
 
-## Operations
+- `GET /api/work-orders` — role-scoped work-order list including attachment and checklist progress counts.
+- `POST /api/work-orders` — create a work order (residents cannot set priority, assignment, source, or initial status). Accepts optional `checklist[]`, `district`, `dueAt`, `assetId`, `serviceAccountId`.
+- `PATCH /api/work-orders/:id` — update work order (**requires `expectedRevision`**). Supports `status`, `priority`, `assignedCrewId`, `assignedDispatcherId`, `assetId`, `resolutionNotes`, `materialsUsed`, `dueAt`, `district`. Crews may update only their assigned jobs following the ordered field workflow (`assigned → en_route → on_site → resolved`).
+- `GET /api/work-orders/address-history?address=&district=&category=&lat=&lng=&assetId=` — staff-only history at normalized address plus multi-signal `candidates[]` for related/duplicate active incidents with transparent `score` and `reasons[]`.
+- `GET /api/work-orders/:id/checklist` — list checklist items for a work order (staff or assigned crew).
+- `POST /api/work-orders/:id/checklist` — add a checklist item (staff).
+- `PATCH /api/work-orders/:id/checklist/:itemId` — toggle completion or update label (staff or assigned crew).
+- `DELETE /api/work-orders/:id/checklist/:itemId` — delete a checklist item (staff).
+- `GET /api/work-orders/:id/reports` & `POST /api/work-orders/:id/reports` — view or aggregate additional resident calls onto an existing work order (`Idempotency-Key` supported).
+- `GET /api/work-orders/:id/dispatcher-suggestion` & `POST /api/work-orders/:id/auto-route` (requires `expectedRevision`).
+- `GET /api/work-orders/:id/assignment-suggestion` & `POST /api/work-orders/:id/auto-assign` (requires `expectedRevision`).
+- `POST /api/work-orders/:id/assign-crew` — explicit dispatch to an active crew in the same organization (requires `expectedRevision`).
+- `GET /api/work-orders/:id/audit` — staff-only audit trail for a work order.
+- `GET /api/intake-drafts/:key`, `PUT /api/intake-drafts/:key`, `DELETE /api/intake-drafts/:key` — authenticated per-user, per-organization persistent intake draft storage (24-hour TTL).
 
-- `GET /api/work-orders` — role-scoped work-order list.
-- `POST /api/work-orders` — residents and staff can create; resident priority, assignment, identity, source, and initial status are enforced by the server.
-- `PATCH /api/work-orders/:id` — residents can edit only their own new report; crews can change status only on their assigned jobs; staff can triage and assign.
-- `GET /api/outages` — authenticated outage list.
-- `POST /api/outages` and `PATCH /api/outages/:id` — staff only.
-- `GET /api/crews` — crew and staff directory; residents receive an empty list.
-- `GET /api/service-accounts?q=&status=&attention=&page=&pageSize=` — staff-only, server-paginated account search. Searches the beginning of account number, customer name, service address, phone, email, or meter serial and returns organization-wide summary counts.
-- `GET /api/service-accounts/:id` — account, contact, meter, balance, and recent linked-report details.
-- `GET /api/my/service-accounts` — resident-visible service accounts explicitly linked to the signed-in user.
-- `POST /api/admin/service-accounts` and `PATCH /api/admin/service-accounts/:id` — administrator-only service-account creation and maintenance.
-- `GET /api/customers` — legacy staff directory of resident logins, limited to 500 records; new clients should use service accounts.
-- `GET /api/dispatchers` — eligible dispatchers and supervisors with workload and latest opt-in position.
-- `GET /api/work-orders/:id/dispatcher-suggestion` — ranked dispatcher recommendation.
-- `POST /api/work-orders/:id/auto-route` — assign report ownership to the recommended dispatcher.
-- `GET /api/work-orders/:id/assignment-suggestion` — staff-only ranked crew recommendation with workload, distance, and score inputs.
-- `POST /api/work-orders/:id/auto-assign` — staff-only application of the current recommendation.
-- `POST /api/work-orders/:id/assign-crew` — explicit dispatch-board assignment to an active crew in the same organization; records an audit event and notifies the crew and reporting customer.
-- `GET` and `POST /api/assets` — tenant-scoped network asset registry.
-- `PATCH /api/assets/:id` — update asset condition, lifecycle, location, and service dates.
-- `GET` and `POST /api/assets/:id/events` — inspection, maintenance, repair, replacement, incident, and note history.
-- `GET` and `POST /api/work-orders/:id/messages` — role-scoped conversation attached to a report.
-- `POST /api/work-orders/:id/messages/read` — mark accessible report messages as read.
-- `GET /api/conversations` — staff conversation queue with last message and unread totals.
-- `PUT /api/operations/location` — crew or staff opt-in working-position update.
-- `DELETE /api/operations/location` — immediately stop sharing and remove the caller's latest position.
-- `GET /api/operations/locations` — staff-only current operational positions; resident access is denied.
-- `GET /api/work-orders/:id/audit` — staff-only work-order action history.
-- `GET /api/analytics?days=1|7|30|90` — staff-only report volume, response and resolution medians, SLA results, backlog breaches, issue demand, and crew workload.
-- `GET /api/workspace-settings` — authenticated organization service area used by desktop and mobile clients.
-- `GET` and `POST /api/support/threads` — role-scoped general support conversations not tied to a report.
-- `GET` and `POST /api/support/threads/:id/messages` — resident and dispatcher support chat.
-- `POST /api/support/threads/:id/messages/read` — mark accessible support messages as read.
-- `PATCH /api/support/threads/:id` — staff assignment and open/close controls.
-- `GET` and `POST /api/work-orders/:id/attachments` — list or upload an allowed JPEG, PNG, WebP, or PDF up to 8 MB.
-- `GET /api/attachments/:id/content` — role-scoped protected attachment download.
-- `DELETE /api/attachments/:id` — role-scoped attachment removal.
-- `GET` and `PUT /api/notification-preferences` — per-user outage, report, and message alert preferences.
-- `GET /api/notifications` — current user notification center.
-- `POST /api/notifications/:id/read` and `POST /api/notifications/read-all` — notification read state.
-- `PUT` and `DELETE /api/push-subscriptions` — register or remove the current device's Expo push token.
-- `GET /health` — unauthenticated service readiness.
+## Incidents & Service Restoration
 
-Every operational table and query is scoped by the authenticated organization. Shared messages are visible to the customer, assigned crew, and staff. `internal` messages are hidden from residents. Crew updates must follow the ordered field workflow. The server rejects request bodies larger than 128 KiB. Clients should treat validation messages as user-readable but must not assume client-side checks are a security boundary.
+- `GET /api/incidents?status=&priority=&dispatcherId=&q=&from=&to=&address=&district=&lat=&lng=&assetId=` — list incidents with filtering and optional multi-signal `suggestions[]`.
+- `POST /api/incidents` — open a new incident (`reported` status, generated `INC-YYYYMMDD-XXXXXX` reference, optional initial `orderId` and `assetId`).
+- `GET /api/incidents/:id` — full incident record including `allowedTransitions`, linked `work[]`, `reports[]`, `assets[]`, `outages[]` (with per-address restoration status), `handovers[]`, and `timeline[]`.
+- `POST /api/incidents/:id` — perform a revision-checked (`revision` required) incident action:
+  - `action: "transition"` (`status`: `reported`, `verified`, `assigned`, `in_progress`, `awaiting_resources`, `resolved`, `closed`, `reopened`, `cancelled`) — enforces valid transitions and blocks `resolved`/`closed` with HTTP `409` if unrestored outage addresses or open linked work orders remain.
+  - `action: "update"` — update `title`, `description`, `category`, `priority`, `responsibleDispatcherId`, `address`, `district`, `location`, `estimatedResolutionAt`, `rootCause`, `resolutionSummary`.
+  - `action: "link"` (`orderId`) / `action: "unlink"` (`orderId`) — associate or detach work orders.
+  - `action: "link_asset"` (`assetId`) / `action: "unlink_asset"` (`assetId`) — associate or detach network assets.
+  - `action: "outage"` — create an incident-linked emergency or planned interruption by address list or imported GIS district.
+  - `action: "restore"` (`addressId`) — record per-address service restoration timestamp; automatically resolves the outage once all addresses are restored.
+  - `action: "handover"` (`note`) & `action: "acknowledge"` (`handoverId`) — record and cross-acknowledge shift handovers.
 
-User logins and service accounts are deliberately separate. One resident login may be linked to multiple properties, and a service account can exist without portal access. Work orders use `serviceAccountId` when associated with an account; account search never requires downloading the full customer population.
+## Outages
+
+- `GET /api/outages` — list organization outages with `addresses[]`, `restoredAddresses`, `totalAddresses`, `partialRestoration`, and `notifications[]`.
+- `POST /api/outages` — publish emergency or planned outage (`outageType`: `emergency` | `planned`, `status`: `scheduled` | `active`, `addresses[]`, `affectedDistricts[]`, `scheduledStartAt`, `estimatedRestoreAt`, `linkedWorkOrderId`).
+- `PATCH /api/outages/:id` — update outage (**requires `expectedRevision`**); blocks resolving while unrestored addresses exist (`409`).
+- `POST /api/outages/:id/addresses/:addressId/restore` — restore water service to a specific address point.
+- `POST /api/outages/:id/cancel` — cancel an active or scheduled outage with `reason` (**requires `expectedRevision`**) and log notification history.
+
+## Crews, Assets, Service Accounts & GIS
+
+- `GET /api/crews` — crew directory with shift schedules (residents receive `[]`).
+- `GET /api/crews/schedule` — staff-only crew scheduling view with active workload, GPS freshness (`fresh` / `aging` / `stale` / `none`), and conflict alerts.
+- `GET /api/dispatchers` — active dispatchers and supervisors with workload and opt-in position.
+- `PUT /api/operations/location`, `DELETE /api/operations/location`, `GET /api/operations/locations` — opt-in staff/crew GPS updates with retention window; resident access denied (`403`).
+- `GET` / `POST /api/assets`, `PATCH /api/assets/:id`, `GET` / `POST /api/assets/:id/events` — network asset registry and maintenance log.
+- `GET /api/service-accounts?q=&status=&attention=&page=&pageSize=`, `GET /api/service-accounts/:id`, `GET /api/my/service-accounts` — server-paginated customer service accounts.
+- `GET /api/gis/addresses?q=&district=&limit=` & `GET /api/gis/districts` — imported utility GIS address catalog and district list.
+- `GET /api/workspace-settings` — authenticated organization map and service-area configuration.
+
+## Messaging, Attachments & Notifications
+
+- `GET` / `POST /api/work-orders/:id/messages` & `POST /api/work-orders/:id/messages/read` — shared and staff-internal work-order conversations.
+- `GET /api/conversations` — staff conversation queue with unread counts.
+- `GET` / `POST /api/support/threads`, `GET` / `POST /api/support/threads/:id/messages`, `POST /api/support/threads/:id/messages/read`, `PATCH /api/support/threads/:id` — general resident support threads.
+- `GET` / `POST /api/work-orders/:id/attachments`, `GET /api/attachments/:id/content`, `DELETE /api/attachments/:id` — protected file attachments (`JPEG`, `PNG`, `WebP`, `PDF`, up to 8 MB, magic-byte verified).
+- `GET /api/notifications`, `POST /api/notifications/:id/read`, `POST /api/notifications/read-all`, `GET` / `PUT /api/notification-preferences`, `PUT` / `DELETE /api/push-subscriptions`.
+
+## Operational Analytics & Exports
+
+- `GET /api/analytics?days=1|7|30|90&priority=&category=&district=` — staff-only operational metrics (active incidents, open/overdue work orders, response/resolution/outage restoration medians, SLA compliance, repeated failure locations, district distribution, asset health, crew workload).
+- `GET /api/analytics/export?format=csv|json&days=&priority=&category=&district=` — download filtered operational report in CSV or JSON matching active filters.

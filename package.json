@@ -21,7 +21,7 @@
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",
     "dispatch": "npm run build:dispatch && node server/workspace.js",
-    "test:desk": "npm run build && npm run build:dispatch && node --test tests/e2e/dispatch.cjs tests/e2e/workspace.cjs",
+    "test:desk": "npm run build && npm run build:dispatch && node --test tests/e2e/dispatch.cjs tests/e2e/workspace.cjs tests/e2e/roles-and-recovery.cjs",
     "build:dispatch": "cross-env VITE_ENABLE_DEMO=false VITE_API_URL=/ vite build --outDir dist-workspace"
   },
   "dependencies": {

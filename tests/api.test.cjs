@@ -117,7 +117,7 @@ test('dispatcher can publish outages and update work orders', async () => {
       })
     });
     const manuallyAssigned = await json(baseUrl, `/api/work-orders/${dispatchable.body.id}/assign-crew`, {
-      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-north' })
+      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-north', expectedRevision: dispatchable.body.revision })
     });
     assert.equal(manuallyAssigned.response.status, 200);
     assert.equal(manuallyAssigned.body.assignedCrewId, 'crew-north');
@@ -125,7 +125,7 @@ test('dispatcher can publish outages and update work orders', async () => {
     const manualAudit = await json(baseUrl, `/api/work-orders/${dispatchable.body.id}/audit`, { headers });
     assert.ok(manualAudit.body.some((event) => event.action === 'crew_dispatched'));
     const offlineAssignment = await json(baseUrl, `/api/work-orders/${dispatchable.body.id}/assign-crew`, {
-      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-south' })
+      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-south', expectedRevision: manuallyAssigned.body.revision })
     });
     assert.equal(offlineAssignment.response.status, 409);
   });
@@ -318,17 +318,19 @@ test('report chat, staff locations, and workload-aware crew assignment stay role
     assert.equal(conversation.unreadCount, 1);
     const suggestion = await json(baseUrl, `/api/work-orders/${workOrderId}/assignment-suggestion`, { headers: dispatcherHeaders });
     assert.equal(suggestion.body.recommended.crew.id, 'crew-central');
-    const assigned = await json(baseUrl, `/api/work-orders/${workOrderId}/auto-assign`, { method: 'POST', headers: dispatcherHeaders });
+    const assigned = await json(baseUrl, `/api/work-orders/${workOrderId}/auto-assign`, {
+      method: 'POST', headers: dispatcherHeaders, body: JSON.stringify({ expectedRevision: created.body.revision })
+    });
     assert.equal(assigned.body.workOrder.assignedCrewId, 'crew-central');
 
     const crewOrders = await json(baseUrl, '/api/work-orders', { headers: crewHeaders });
     assert.equal(crewOrders.body.length, 1);
     const invalidJump = await json(baseUrl, `/api/work-orders/${workOrderId}`, {
-      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'resolved' })
+      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'resolved', expectedRevision: assigned.body.workOrder.revision })
     });
     assert.equal(invalidJump.response.status, 403);
     const enRoute = await json(baseUrl, `/api/work-orders/${workOrderId}`, {
-      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'en_route' })
+      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'en_route', expectedRevision: assigned.body.workOrder.revision })
     });
     assert.equal(enRoute.response.status, 200);
 
@@ -410,7 +412,7 @@ test('organizations are onboarded independently and operational data stays tenan
     });
     assert.equal(crossTenantCrew.response.status, 404);
     const crossTenantDispatch = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/assign-crew`, {
-      method: 'POST', headers: firstHeaders, body: JSON.stringify({ crewId: otherCrew.body.id })
+      method: 'POST', headers: firstHeaders, body: JSON.stringify({ crewId: otherCrew.body.id, expectedRevision: firstOrder.body.revision })
     });
     assert.equal(crossTenantDispatch.response.status, 404);
 
@@ -467,16 +469,16 @@ test('organizations are onboarded independently and operational data stays tenan
 
     const linkedOrder = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}`, {
       method: 'PATCH', headers: firstHeaders,
-      body: JSON.stringify({ assetId: firstAsset.body.id, serviceAccountId: firstServiceAccount.body.id })
+      body: JSON.stringify({ assetId: firstAsset.body.id, serviceAccountId: firstServiceAccount.body.id, expectedRevision: firstOrder.body.revision })
     });
     assert.equal(linkedOrder.body.assetId, firstAsset.body.id);
     assert.equal(linkedOrder.body.serviceAccountId, firstServiceAccount.body.id);
     const crossTenantLink = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}`, {
-      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ assetId: secondAsset.body.id })
+      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ assetId: secondAsset.body.id, expectedRevision: linkedOrder.body.revision })
     });
     assert.equal(crossTenantLink.response.status, 400);
     const crossTenantAccountLink = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}`, {
-      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ serviceAccountId: secondServiceAccount.body.id })
+      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ serviceAccountId: secondServiceAccount.body.id, expectedRevision: linkedOrder.body.revision })
     });
     assert.equal(crossTenantAccountLink.response.status, 400);
 
@@ -524,7 +526,9 @@ test('organizations are onboarded independently and operational data stays tenan
     assert.equal(dispatcherLocation.response.status, 200);
     const dispatcherSuggestion = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/dispatcher-suggestion`, { headers: firstHeaders });
     assert.equal(dispatcherSuggestion.body.recommended.user.id, northDispatcher.body.user.id);
-    const routed = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/auto-route`, { method: 'POST', headers: firstHeaders });
+    const routed = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/auto-route`, {
+      method: 'POST', headers: firstHeaders, body: JSON.stringify({ expectedRevision: linkedOrder.body.revision })
+    });
     assert.equal(routed.body.workOrder.assignedDispatcherId, northDispatcher.body.user.id);
     const northDispatchers = await json(baseUrl, '/api/dispatchers', { headers: firstHeaders });
     const southDispatchers = await json(baseUrl, '/api/dispatchers', { headers: secondHeaders });

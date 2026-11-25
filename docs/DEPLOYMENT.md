@@ -1,27 +1,25 @@
-# Deployment guide
+# Deployment Guide
 
 ## Recommended topology
 
-Run the standalone AquaOps API on persistent encrypted storage and expose it only through an HTTPS reverse proxy. The API supports isolated organizations in one database; a dedicated instance per utility remains the simplest pilot topology. Desktop and mobile builds should use the same public `https://api.example.org` address.
+Run the standalone AquaOps API on persistent encrypted storage behind an HTTPS reverse proxy. The API enforces tenant isolation across organizations in one database; a dedicated instance per utility remains the simplest pilot topology. Desktop and mobile clients should target the same public `https://api.example.org` endpoint and never open the SQLite file directly.
 
-Do not share the SQLite file over a network drive and do not let client devices connect to it directly.
+Do not place the SQLite database file on an SMB/NFS network share.
 
 ## Server configuration
 
-Required production choices:
+Required production settings:
 
-1. Set an explicit absolute `AQUAOPS_DB_PATH` on persistent storage.
-2. Bind the Node process to a private interface or `127.0.0.1` behind a reverse proxy.
-3. Terminate TLS at a maintained reverse proxy or load balancer.
-4. Set `AQUAOPS_ALLOWED_ORIGINS` to the exact desktop/web origins in use.
-5. Set `AQUAOPS_TRUST_PROXY=true` only when the process is behind one trusted proxy.
-6. Set `AQUAOPS_ALLOW_REGISTRATION=false` if resident self-registration is not required.
-7. Run the service as an unprivileged operating-system account.
-8. Leave `AQUAOPS_AUTO_ASSIGN=false` until crew coverage, location quality, and workload rules have been validated with dispatchers.
-9. Set `AQUAOPS_LOCATION_RETENTION_HOURS` to the shortest operationally acceptable period (24 by default, 168 maximum).
-10. Set `AQUAOPS_ALLOW_ORG_SIGNUP=false` after provisioning organizations unless public utility onboarding is intentional.
-11. Set `AQUAOPS_AUTO_ROUTE=false` if dispatcher ownership must always be selected manually.
-12. Keep `AQUAOPS_PUSH_ENABLED=true` only when outbound access to the Expo push service is approved.
+1. Set an explicit absolute `AQUAOPS_DB_PATH` on persistent local/block storage.
+2. Bind Node to `127.0.0.1` or a private interface behind a TLS-terminating reverse proxy.
+3. Set `AQUAOPS_ALLOWED_ORIGINS` to the exact desktop/web origins in use.
+4. Set `AQUAOPS_TRUST_PROXY=true` only when behind a single trusted reverse proxy.
+5. Set `AQUAOPS_ALLOW_REGISTRATION=false` if public resident self-registration is disabled.
+6. Set `AQUAOPS_ALLOW_ORG_SIGNUP=false` after initial utility provisioning unless self-serve onboarding is intentional.
+7. Run as an unprivileged operating-system user with strict permissions (`0700` data directory, `0600` database and backup files).
+8. Leave `AQUAOPS_AUTO_ASSIGN=false` until crew shift coverage and location quality are operationally validated.
+9. Set `AQUAOPS_LOCATION_RETENTION_HOURS` to the shortest acceptable operational window (`24` default, `168` maximum).
+10. Set `AQUAOPS_PUSH_ENABLED=true` only when outbound HTTPS to Expo Push Service is permitted.
 
 Example:
 
@@ -40,9 +38,26 @@ AQUAOPS_LOCATION_RETENTION_HOURS=24 \
 npm run server
 ```
 
-## Desktop configuration
+## Database migrations & runtime model
 
-Build with `VITE_API_URL=https://api.example.org`. The desktop package never contains or opens the SQLite database; it communicates with the standalone API. Disable demo mode for managed installations:
+- Migrations (`v1`–`v15`) run automatically and atomically on server startup in forward-only order (`schema_migrations`).
+- SQLite runs in `WAL` mode with `PRAGMA foreign_keys = ON` and `busy_timeout = 5000`.
+- Always create a consistent online backup before upgrading the server binary across schema versions.
+
+## Backups & restore drill
+
+Create an online consistent SQLite backup without stopping the API:
+
+```bash
+AQUAOPS_DB_PATH=/var/lib/aquaops/aquaops.db \
+npm run database:backup -- /secure/backups/aquaops-$(date +%F).db
+```
+
+The command refuses to overwrite an existing file, applies restrictive `0600` file permissions, and verifies source integrity. Encrypt and replicate backups off-host, and test restores regularly by starting a staging instance against a restored backup and running `PRAGMA quick_check` and `PRAGMA foreign_key_check`.
+
+## Desktop packaging
+
+Build against your production API URL with demo mode disabled:
 
 ```bash
 VITE_API_URL=https://api.example.org \
@@ -50,15 +65,15 @@ VITE_ENABLE_DEMO=false \
 npm run dist
 ```
 
-Code-sign and notarize the resulting desktop packages before distribution.
+Code-sign and notarize macOS builds (`Developer ID Application`) and sign Windows/Linux installers before distribution. For an unsigned local verification bundle on the current OS, run `npm run pack`.
 
-## Mobile configuration
+## Mobile builds
 
-Set `EXPO_PUBLIC_API_URL=https://api.example.org`, `EXPO_PUBLIC_ORGANIZATION_SLUG`, `EXPO_PUBLIC_CITY_NAME`, and `EXPO_PUBLIC_EAS_PROJECT_ID` before producing Android or iOS builds. Use EAS Build or native platform toolchains, keep signing credentials outside the repository, and verify platform privacy disclosures for contact data, push notifications, and opt-in background field location.
+Configure `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_ORGANIZATION_SLUG`, `EXPO_PUBLIC_CITY_NAME`, and `EXPO_PUBLIC_EAS_PROJECT_ID` in `mobile/.env` or EAS Build secrets. Keep signing keys outside the repository and ensure platform store privacy disclosures cover contact details, push notifications, and opt-in background shift location.
 
 ## Platform operations
 
-Organization lifecycle belongs to the service owner, not dispatchers. Run these commands only from a protected server host:
+Organization lifecycle controls are intentionally excluded from the dispatcher UI and run only on the server host:
 
 ```bash
 npm run organization:manage -- list
@@ -67,18 +82,8 @@ npm run organization:manage -- update utility-slug --plan=standard
 npm run organization:manage -- update utility-slug --status=suspended
 ```
 
-Suspending an organization immediately invalidates all of its active sessions. Restore access with `--status=active`. The command never exposes passwords and these controls are intentionally absent from the dispatcher interface.
-
-## Backups
-
-Create an online consistent SQLite backup without stopping the API:
-
-```bash
-npm run database:backup -- /secure/backups/aquaops-2026-08-02.db
-```
-
-The command refuses to overwrite an existing file, restricts its permissions, and checks the source database before reporting success. Schedule it outside the application host, keep backups encrypted and versioned, and regularly restore into an isolated environment. A backup is not a disaster-recovery plan until a restore drill succeeds.
+Suspending an organization immediately revokes all active user sessions for that tenant.
 
 ## Scaling beyond SQLite
 
-SQLite is appropriate for a single-server deployment with moderate write concurrency. Move to PostgreSQL when you need multiple API instances, high sustained write volume, advanced analytics, or database-level high availability. Keep the existing API contract so clients do not need to change.
+SQLite fits single-server utility deployments with moderate write concurrency. When you require multi-instance horizontal scaling, high concurrent write throughput, or managed HA failover, migrate the database adapter behind `server/domains/` to PostgreSQL without altering the REST API or desktop/mobile clients.
