@@ -659,6 +659,38 @@ function registerWorkOrderRoutes(app, ctx) {
     }
   });
 
+  function fetchChecklistItems(workOrderId, organizationId) {
+    const rows = db.prepare(`
+      SELECT c.*, u.display_name AS completed_by_name
+      FROM work_order_checklist c
+      LEFT JOIN users u ON u.id = c.completed_by
+      WHERE c.work_order_id = ? AND c.organization_id = ?
+      ORDER BY c.sort_order ASC, c.created_at ASC
+    `).all(workOrderId, organizationId);
+    return rows.map(serialize.checklistItem);
+  }
+
+  function checklistConflictResponse(res, workOrderId, organizationId, message) {
+    const current = fetchWorkOrderRow(workOrderId);
+    return res.status(409).json({
+      error: message || 'Work order was updated by another operator. Refresh before modifying the checklist.',
+      code: 'REVISION_CONFLICT',
+      current: current ? serialize.workOrder(current) : null,
+      checklist: fetchChecklistItems(workOrderId, organizationId)
+    });
+  }
+
+  function parseOptionalIdempotencyKey(raw) {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const key = String(raw).trim();
+    if (!/^[A-Za-z0-9._:-]{8,120}$/.test(key)) {
+      const err = new Error('Idempotency-Key must be 8-120 URL-safe characters.');
+      err.status = 400;
+      throw err;
+    }
+    return key;
+  }
+
   // Work order checklist CRUD (staff + assigned crew)
   app.get('/api/work-orders/:id/checklist', authenticate, (req, res) => {
     const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
@@ -666,48 +698,56 @@ function registerWorkOrderRoutes(app, ctx) {
     if (workOrder === false || req.user.role === 'resident') {
       return res.status(403).json({ error: 'Operational role required for field checklists.' });
     }
-    const rows = db.prepare(`
-      SELECT c.*, u.display_name AS completed_by_name
-      FROM work_order_checklist c
-      LEFT JOIN users u ON u.id = c.completed_by
-      WHERE c.work_order_id = ? AND c.organization_id = ?
-      ORDER BY c.sort_order ASC, c.created_at ASC
-    `).all(workOrder.id, req.user.organization_id);
-    res.json(rows.map(serialize.checklistItem));
+    res.json(fetchChecklistItems(workOrder.id, req.user.organization_id));
   });
 
   app.post('/api/work-orders/:id/checklist', authenticate, (req, res, next) => {
     try {
-      const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
-      if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
-      if (workOrder === false || req.user.role === 'resident') {
-        return res.status(403).json({ error: 'Operational role required for field checklists.' });
-      }
-      if (workOrder.status === 'closed') {
-        return res.status(409).json({ error: 'Cannot modify checklist on a closed work order.' });
-      }
-      const label = validate.text(req.body?.label, 'Checklist item', 2, 200);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
+      const label = validate.text(body.label, 'Checklist item', 2, 200);
       const outcome = db.transaction(() => {
+        const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+        if (workOrder === null) return { status: 404, error: 'Work order not found.' };
+        if (workOrder === false || req.user.role === 'resident') {
+          return { status: 403, error: 'Operational role required for field checklists.' };
+        }
+        if (workOrder.status === 'closed') {
+          return { status: 409, error: 'Cannot modify checklist on a closed work order.' };
+        }
+        if (Number(workOrder.revision) !== expectedRevision) {
+          return { conflict: true, workOrderId: workOrder.id };
+        }
         const stats = db.prepare(`
           SELECT COUNT(*) AS count, COALESCE(MAX(sort_order), -1) AS max_sort
           FROM work_order_checklist WHERE work_order_id = ?
         `).get(workOrder.id);
-        if (stats.count >= 40) return { error: 'Maximum of 40 checklist items per work order.' };
+        if (stats.count >= 40) return { status: 400, error: 'Maximum of 40 checklist items per work order.' };
         const id = randomUUID();
         const now = new Date().toISOString();
+        const woUpdate = db.prepare(`
+          UPDATE work_orders SET updated_at = ? WHERE id = ? AND organization_id = ? AND revision = ?
+        `).run(now, workOrder.id, req.user.organization_id, expectedRevision);
+        if (woUpdate.changes !== 1) return { conflict: true, workOrderId: workOrder.id };
         db.prepare(`
           INSERT INTO work_order_checklist (id, work_order_id, organization_id, label, completed, sort_order, created_at)
           VALUES (?, ?, ?, ?, 0, ?, ?)
         `).run(id, workOrder.id, req.user.organization_id, label, stats.max_sort + 1, now);
-        writeAudit('work_order', workOrder.id, req.user.id, 'checklist_added', { itemId: id, label });
-        return { id };
+        const nextRevision = expectedRevision + 1;
+        writeAudit('work_order', workOrder.id, req.user.id, 'checklist_added', {
+          itemId: id, label, expectedRevision, nextRevision
+        });
+        return { status: 201, id, workOrderRevision: nextRevision };
       }).immediate();
-      if (outcome.error) return res.status(400).json({ error: outcome.error });
+      if (outcome.conflict) {
+        return checklistConflictResponse(res, outcome.workOrderId, req.user.organization_id);
+      }
+      if (outcome.status !== 201) return res.status(outcome.status).json({ error: outcome.error });
       const row = db.prepare(`
         SELECT c.*, u.display_name AS completed_by_name
         FROM work_order_checklist c LEFT JOIN users u ON u.id = c.completed_by WHERE c.id = ?
       `).get(outcome.id);
-      res.status(201).json(serialize.checklistItem(row));
+      res.status(201).json({ ...serialize.checklistItem(row), workOrderRevision: outcome.workOrderRevision });
     } catch (error) {
       next(error);
     }
@@ -715,56 +755,131 @@ function registerWorkOrderRoutes(app, ctx) {
 
   app.patch('/api/work-orders/:id/checklist/:itemId', authenticate, (req, res, next) => {
     try {
-      const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
-      if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
-      if (workOrder === false || req.user.role === 'resident') {
-        return res.status(403).json({ error: 'Operational role required for field checklists.' });
-      }
-      if (workOrder.status === 'closed') {
-        return res.status(409).json({ error: 'Cannot modify checklist on a closed work order.' });
-      }
-      const existing = db.prepare(`
-        SELECT * FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
-      `).get(req.params.itemId, workOrder.id, req.user.organization_id);
-      if (!existing) return res.status(404).json({ error: 'Checklist item not found.' });
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const completed = body.completed !== undefined ? Boolean(body.completed) : Boolean(existing.completed);
-      const label = body.label !== undefined ? validate.text(body.label, 'Checklist item', 2, 200) : existing.label;
-      const now = new Date().toISOString();
-      db.prepare(`
-        UPDATE work_order_checklist
-        SET label = ?, completed = ?, completed_by = ?, completed_at = ?
-        WHERE id = ? AND organization_id = ?
-      `).run(label, Number(completed), completed ? req.user.id : null, completed ? now : null, existing.id, req.user.organization_id);
-      writeAudit('work_order', workOrder.id, req.user.id, completed ? 'checklist_completed' : 'checklist_reopened', {
-        itemId: existing.id,
-        label
-      });
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
+      if (body.completed !== undefined && typeof body.completed !== 'boolean') {
+        return res.status(400).json({ error: 'Checklist completed value must be a boolean (true or false).' });
+      }
+      if (body.completed === undefined && body.label === undefined) {
+        return res.status(400).json({ error: 'Provide completed or label to update a checklist item.' });
+      }
+      const nextLabel = body.label !== undefined ? validate.text(body.label, 'Checklist item', 2, 200) : undefined;
+      const outcome = db.transaction(() => {
+        const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+        if (workOrder === null) return { status: 404, error: 'Work order not found.' };
+        if (workOrder === false || req.user.role === 'resident') {
+          return { status: 403, error: 'Operational role required for field checklists.' };
+        }
+        if (workOrder.status === 'closed') {
+          return { status: 409, error: 'Cannot modify checklist on a closed work order.' };
+        }
+        if (Number(workOrder.revision) !== expectedRevision) {
+          return { conflict: true, workOrderId: workOrder.id };
+        }
+        const existing = db.prepare(`
+          SELECT * FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
+        `).get(req.params.itemId, workOrder.id, req.user.organization_id);
+        if (!existing) return { status: 404, error: 'Checklist item not found.' };
+        const completed = body.completed !== undefined ? body.completed : Boolean(existing.completed);
+        const label = nextLabel !== undefined ? nextLabel : existing.label;
+        const now = new Date().toISOString();
+        const woUpdate = db.prepare(`
+          UPDATE work_orders SET updated_at = ? WHERE id = ? AND organization_id = ? AND revision = ?
+        `).run(now, workOrder.id, req.user.organization_id, expectedRevision);
+        if (woUpdate.changes !== 1) return { conflict: true, workOrderId: workOrder.id };
+        db.prepare(`
+          UPDATE work_order_checklist
+          SET label = ?, completed = ?, completed_by = ?, completed_at = ?
+          WHERE id = ? AND organization_id = ?
+        `).run(
+          label,
+          Number(completed),
+          completed ? (existing.completed && body.completed === undefined ? existing.completed_by : req.user.id) : null,
+          completed ? (existing.completed && body.completed === undefined ? existing.completed_at : now) : null,
+          existing.id,
+          req.user.organization_id
+        );
+        const nextRevision = expectedRevision + 1;
+        const auditAction = body.completed === undefined
+          ? 'checklist_updated'
+          : (completed ? 'checklist_completed' : 'checklist_reopened');
+        writeAudit('work_order', workOrder.id, req.user.id, auditAction, {
+          itemId: existing.id,
+          label,
+          completed,
+          expectedRevision,
+          nextRevision
+        });
+        return { status: 200, id: existing.id, workOrderRevision: nextRevision };
+      }).immediate();
+      if (outcome.conflict) {
+        return checklistConflictResponse(res, outcome.workOrderId, req.user.organization_id);
+      }
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
       const row = db.prepare(`
         SELECT c.*, u.display_name AS completed_by_name
         FROM work_order_checklist c LEFT JOIN users u ON u.id = c.completed_by WHERE c.id = ?
-      `).get(existing.id);
-      res.json(serialize.checklistItem(row));
+      `).get(outcome.id);
+      res.json({ ...serialize.checklistItem(row), workOrderRevision: outcome.workOrderRevision });
     } catch (error) {
       next(error);
     }
   });
 
-  app.delete('/api/work-orders/:id/checklist/:itemId', authenticate, requireStaff, (req, res) => {
-    const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
-    if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
-    if (workOrder.status === 'closed') {
-      return res.status(409).json({ error: 'Cannot modify checklist on a closed work order.' });
+  app.delete('/api/work-orders/:id/checklist/:itemId', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const rawRev = req.body && typeof req.body === 'object' && req.body.expectedRevision !== undefined
+        ? req.body.expectedRevision
+        : req.query?.expectedRevision;
+      const expectedRevision = validate.requireRevision(rawRev);
+      const outcome = db.transaction(() => {
+        const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
+        if (workOrder === null) return { status: 404, error: 'Work order not found.' };
+        if (workOrder.status === 'closed') {
+          return { status: 409, error: 'Cannot modify checklist on a closed work order.' };
+        }
+        if (Number(workOrder.revision) !== expectedRevision) {
+          return { conflict: true, workOrderId: workOrder.id };
+        }
+        const existing = db.prepare(`
+          SELECT * FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
+        `).get(req.params.itemId, workOrder.id, req.user.organization_id);
+        if (!existing) return { status: 404, error: 'Checklist item not found.' };
+        const now = new Date().toISOString();
+        const woUpdate = db.prepare(`
+          UPDATE work_orders SET updated_at = ? WHERE id = ? AND organization_id = ? AND revision = ?
+        `).run(now, workOrder.id, req.user.organization_id, expectedRevision);
+        if (woUpdate.changes !== 1) return { conflict: true, workOrderId: workOrder.id };
+        db.prepare(`
+          DELETE FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
+        `).run(existing.id, workOrder.id, req.user.organization_id);
+        const nextRevision = expectedRevision + 1;
+        writeAudit('work_order', workOrder.id, req.user.id, 'checklist_deleted', {
+          itemId: existing.id,
+          label: existing.label,
+          expectedRevision,
+          nextRevision
+        });
+        return { status: 200, itemId: existing.id, workOrderRevision: nextRevision };
+      }).immediate();
+      if (outcome.conflict) {
+        return checklistConflictResponse(res, outcome.workOrderId, req.user.organization_id);
+      }
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      res.set('X-Work-Order-Revision', String(outcome.workOrderRevision));
+      res.status(200).json({ deleted: true, itemId: outcome.itemId, workOrderRevision: outcome.workOrderRevision });
+    } catch (error) {
+      next(error);
     }
-    const result = db.prepare(`
-      DELETE FROM work_order_checklist WHERE id = ? AND work_order_id = ? AND organization_id = ?
-    `).run(req.params.itemId, workOrder.id, req.user.organization_id);
-    if (!result.changes) return res.status(404).json({ error: 'Checklist item not found.' });
-    res.sendStatus(204);
   });
 
   // Attachments — check work order authorization BEFORE buffering upload in multer
   function verifyAttachmentUploadAccess(req, res, next) {
+    try {
+      req.attachmentIdempotencyKey = parseOptionalIdempotencyKey(req.get('Idempotency-Key'));
+    } catch (error) {
+      return next(error);
+    }
     const workOrder = findAccessibleWorkOrder(req.user, req.params.id);
     if (workOrder === null) return res.status(404).json({ error: 'Work order not found.' });
     if (workOrder === false) return res.status(403).json({ error: 'You cannot add an attachment to this work order.' });
@@ -788,6 +903,18 @@ function registerWorkOrderRoutes(app, ctx) {
 
   app.post('/api/work-orders/:id/attachments', authenticate, verifyAttachmentUploadAccess, attachmentUpload.single('file'), (req, res, next) => {
     const workOrder = req.targetWorkOrder;
+    const clientRequestId = req.attachmentIdempotencyKey || null;
+    if (clientRequestId) {
+      const existing = db.prepare(`
+        SELECT attachments.*, users.display_name AS author_name, users.role AS author_role
+        FROM work_order_attachments AS attachments JOIN users ON users.id = attachments.author_id
+        WHERE attachments.work_order_id = ? AND attachments.author_id = ? AND attachments.client_request_id = ?
+      `).get(workOrder.id, req.user.id, clientRequestId);
+      if (existing) {
+        res.set('Idempotent-Replay', 'true');
+        return res.status(200).json(attachmentPayload(existing));
+      }
+    }
     if (!req.file) {
       return res.status(415).json({ error: 'Attach one JPEG, PNG, WebP, or PDF file up to 8 MB.' });
     }
@@ -802,21 +929,36 @@ function registerWorkOrderRoutes(app, ctx) {
     const destination = path.join(attachmentDirectory, storedName);
     try {
       fs.writeFileSync(destination, req.file.buffer, { flag: 'wx', mode: 0o600 });
-      db.transaction(() => {
+      const insertOutcome = db.transaction(() => {
+        if (clientRequestId) {
+          const raced = db.prepare(`
+            SELECT id FROM work_order_attachments
+            WHERE work_order_id = ? AND author_id = ? AND client_request_id = ?
+          `).get(workOrder.id, req.user.id, clientRequestId);
+          if (raced) return { replay: true, id: raced.id };
+        }
         db.prepare(`
           INSERT INTO work_order_attachments (
-            id, work_order_id, author_id, original_name, stored_name, mime_type, byte_size, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(id, workOrder.id, req.user.id, originalName, storedName, req.file.mimetype, req.file.size, createdAt);
+            id, work_order_id, author_id, original_name, stored_name, mime_type, byte_size, created_at, client_request_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, workOrder.id, req.user.id, originalName, storedName, req.file.mimetype, req.file.size, createdAt, clientRequestId);
         writeAudit('work_order', workOrder.id, req.user.id, 'attachment_added', {
           attachmentId: id, mimeType: req.file.mimetype, size: req.file.size
         });
+        return { replay: false, id };
       }).immediate();
+      if (insertOutcome.replay) {
+        fs.rmSync(destination, { force: true });
+      }
       const row = db.prepare(`
         SELECT attachments.*, users.display_name AS author_name, users.role AS author_role
         FROM work_order_attachments AS attachments JOIN users ON users.id = attachments.author_id
         WHERE attachments.id = ?
-      `).get(id);
+      `).get(insertOutcome.id);
+      if (insertOutcome.replay) {
+        res.set('Idempotent-Replay', 'true');
+        return res.status(200).json(attachmentPayload(row));
+      }
       res.status(201).json(attachmentPayload(row));
     } catch (error) {
       fs.rmSync(destination, { force: true });

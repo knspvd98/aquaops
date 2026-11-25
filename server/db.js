@@ -554,6 +554,27 @@ function applyVersionedMigrations(db) {
       `);
       db.prepare('INSERT INTO schema_migrations VALUES (15, ?, ?)').run('operational hot-path indexes', now);
     })();
+    version = 15;
+  }
+  if (version < 16) {
+    db.transaction(() => {
+      if (!hasColumn(db, 'work_order_messages', 'client_request_id')) {
+        db.exec('ALTER TABLE work_order_messages ADD COLUMN client_request_id TEXT');
+      }
+      if (!hasColumn(db, 'work_order_attachments', 'client_request_id')) {
+        db.exec('ALTER TABLE work_order_attachments ADD COLUMN client_request_id TEXT');
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_request
+          ON work_order_messages(work_order_id, author_id, client_request_id)
+          WHERE client_request_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_attachments_client_request
+          ON work_order_attachments(work_order_id, author_id, client_request_id)
+          WHERE client_request_id IS NOT NULL;
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (16, ?, ?)').run('message and attachment idempotency keys', now);
+    })();
+    version = 16;
   }
 }
 

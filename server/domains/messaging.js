@@ -42,15 +42,45 @@ function registerMessagingRoutes(app, ctx) {
       if (workOrder.status === 'closed') {
         return res.status(409).json({ error: 'Cannot post messages to a closed work order.' });
       }
-      const item = validate.message(req.body && typeof req.body === 'object' ? req.body : {});
+      const rawBody = req.body && typeof req.body === 'object' ? req.body : {};
+      const item = validate.message(rawBody);
       if (req.user.role === 'resident') item.visibility = 'shared';
-      const id = randomUUID();
-      const now = new Date().toISOString();
-      db.prepare(`
-        INSERT INTO work_order_messages (id, work_order_id, author_id, body, visibility, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(id, workOrder.id, req.user.id, item.body, item.visibility, now);
-      writeAudit('work_order', workOrder.id, req.user.id, 'message_sent', { visibility: item.visibility });
+      const rawIdempotency = req.get('Idempotency-Key') || rawBody.clientRequestId || '';
+      let clientRequestId = null;
+      if (String(rawIdempotency).trim()) {
+        const key = String(rawIdempotency).trim();
+        if (!/^[A-Za-z0-9._:-]{8,120}$/.test(key)) {
+          return res.status(400).json({ error: 'Idempotency-Key must be 8-120 URL-safe characters.' });
+        }
+        clientRequestId = key;
+      }
+      const outcome = db.transaction(() => {
+        if (clientRequestId) {
+          const existing = db.prepare(`
+            SELECT id FROM work_order_messages
+            WHERE work_order_id = ? AND author_id = ? AND client_request_id = ?
+          `).get(workOrder.id, req.user.id, clientRequestId);
+          if (existing) return { replay: true, id: existing.id };
+        }
+        const id = randomUUID();
+        const now = new Date().toISOString();
+        db.prepare(`
+          INSERT INTO work_order_messages (id, work_order_id, author_id, body, visibility, created_at, client_request_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(id, workOrder.id, req.user.id, item.body, item.visibility, now, clientRequestId);
+        writeAudit('work_order', workOrder.id, req.user.id, 'message_sent', { visibility: item.visibility });
+        return { replay: false, id };
+      }).immediate();
+      const row = db.prepare(`
+        SELECT messages.*, users.display_name AS author_name, users.role AS author_role,
+          NULL AS read_at, 1 AS is_own
+        FROM work_order_messages AS messages JOIN users ON users.id = messages.author_id
+        WHERE messages.id = ?
+      `).get(outcome.id);
+      if (outcome.replay) {
+        res.set('Idempotent-Replay', 'true');
+        return res.status(200).json(serialize.message(row));
+      }
       const messageTargets = new Set();
       if (item.visibility === 'shared') messageTargets.add(workOrder.created_by);
       if (workOrder.assigned_crew_id) {
@@ -68,12 +98,6 @@ function registerMessagingRoutes(app, ctx) {
         userId, 'message', `Message on ${workOrder.reference}`,
         `${req.user.display_name}: ${item.body}`, 'work_order', workOrder.id, req.user.id
       ));
-      const row = db.prepare(`
-        SELECT messages.*, users.display_name AS author_name, users.role AS author_role,
-          NULL AS read_at, 1 AS is_own
-        FROM work_order_messages AS messages JOIN users ON users.id = messages.author_id
-        WHERE messages.id = ?
-      `).get(id);
       res.status(201).json(serialize.message(row));
     } catch (error) {
       next(error);

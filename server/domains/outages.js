@@ -277,7 +277,7 @@ function registerOutageRoutes(app, ctx) {
   app.post('/api/outages/:id/addresses', authenticate, requireStaff, (req, res, next) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const expectedRevision = body.expectedRevision !== undefined ? validate.requireRevision(body.expectedRevision) : null;
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
       const districts = Array.isArray(body.districts) ? body.districts.map((d) => validate.optionalText(d, 120)).filter(Boolean) : [];
       const addresses = Array.isArray(body.addresses) ? body.addresses : [];
       if (!addresses.length && !districts.length) {
@@ -290,7 +290,7 @@ function registerOutageRoutes(app, ctx) {
         if (existing.incident_id) {
           return { status: 409, body: { error: 'Manage affected addresses for incident-linked outages in the incident workspace.' } };
         }
-        if (expectedRevision !== null && Number(existing.revision) !== expectedRevision) {
+        if (Number(existing.revision) !== expectedRevision) {
           return {
             status: 409,
             body: {
@@ -304,9 +304,20 @@ function registerOutageRoutes(app, ctx) {
           return { status: 409, body: { error: 'Cannot add addresses to a completed or cancelled outage.' } };
         }
         const now = new Date().toISOString();
+        const update = db.prepare('UPDATE outages SET updated_at = ? WHERE id = ? AND organization_id = ? AND revision = ?')
+          .run(now, existing.id, req.user.organization_id, expectedRevision);
+        if (update.changes !== 1) {
+          return {
+            status: 409,
+            body: {
+              error: 'Another operator updated this outage. Refresh before adding addresses.',
+              code: 'REVISION_CONFLICT',
+              current: fetchOutageWithDetails(existing.id, req.user.organization_id)
+            }
+          };
+        }
         insertOutageAddresses(existing.id, req.user.organization_id, addresses, districts);
-        db.prepare('UPDATE outages SET updated_at = ? WHERE id = ? AND organization_id = ?').run(now, existing.id, req.user.organization_id);
-        writeAudit('outage', existing.id, req.user.id, 'addresses_added', { count: addresses.length, districts });
+        writeAudit('outage', existing.id, req.user.id, 'addresses_added', { count: addresses.length, districts, expectedRevision });
         return { status: 201, id: existing.id };
       }).immediate();
       if (outcome.status !== 201) return res.status(outcome.status).json(outcome.body);
@@ -319,7 +330,7 @@ function registerOutageRoutes(app, ctx) {
   app.post('/api/outages/:id/addresses/:addressId/restore', authenticate, requireStaff, (req, res, next) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const expectedRevision = body.expectedRevision !== undefined ? validate.requireRevision(body.expectedRevision) : null;
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
       const outcome = db.transaction(() => {
         const existing = db.prepare('SELECT * FROM outages WHERE id = ? AND organization_id = ?')
           .get(req.params.id, req.user.organization_id);
@@ -327,7 +338,7 @@ function registerOutageRoutes(app, ctx) {
         if (existing.incident_id) {
           return { status: 409, body: { error: 'Restore addresses on incident-linked outages through the incident workspace.' } };
         }
-        if (expectedRevision !== null && Number(existing.revision) !== expectedRevision) {
+        if (Number(existing.revision) !== expectedRevision) {
           return {
             status: 409,
             body: {
@@ -353,14 +364,20 @@ function registerOutageRoutes(app, ctx) {
         }
         const remaining = db.prepare('SELECT COUNT(*) AS count FROM outage_addresses WHERE outage_id = ? AND restored_at IS NULL')
           .get(existing.id).count;
-        db.prepare(`
+        const outageUpdate = db.prepare(`
           UPDATE outages SET updated_at = ?,
             actual_start_at = CASE WHEN actual_start_at = '' THEN ? ELSE actual_start_at END,
             status = CASE WHEN ? > 0 THEN 'active' ELSE 'resolved' END,
             actual_restore_at = CASE WHEN ? > 0 THEN actual_restore_at ELSE ? END
-          WHERE id = ? AND organization_id = ? AND status <> 'cancelled'
-        `).run(now, now, remaining, remaining, now, existing.id, req.user.organization_id);
-        writeAudit('outage', existing.id, req.user.id, 'address_restored', { addressId: address.id, address: address.address, remaining });
+          WHERE id = ? AND organization_id = ? AND revision = ? AND status <> 'cancelled'
+        `).run(now, now, remaining, remaining, now, existing.id, req.user.organization_id, expectedRevision);
+        if (outageUpdate.changes !== 1) {
+          const conflictErr = new Error('REVISION_CONFLICT');
+          conflictErr.isRevisionConflict = true;
+          conflictErr.outageId = existing.id;
+          throw conflictErr;
+        }
+        writeAudit('outage', existing.id, req.user.id, 'address_restored', { addressId: address.id, address: address.address, remaining, expectedRevision });
         return { status: 200, existing, remaining };
       }).immediate();
       if (outcome.status !== 200) return res.status(outcome.status).json(outcome.body);
@@ -369,6 +386,13 @@ function registerOutageRoutes(app, ctx) {
       }
       res.json(fetchOutageWithDetails(outcome.existing.id, req.user.organization_id));
     } catch (error) {
+      if (error?.isRevisionConflict) {
+        return res.status(409).json({
+          error: 'Another operator updated this outage. Refresh before restoring.',
+          code: 'REVISION_CONFLICT',
+          current: fetchOutageWithDetails(error.outageId, req.user.organization_id)
+        });
+      }
       next(error);
     }
   });
