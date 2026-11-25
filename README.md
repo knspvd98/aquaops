@@ -12,7 +12,7 @@ The repository is intentionally generic: branding, service area, map center, API
 
 ## What is included
 
-The Rudny district address importer and geocoder are part of the dispatcher workspace. Dispatchers can choose an address and its coordinates when recording a work order, an outage or an asset. [Import and dispatcher guide](docs/rudny-workflows.md)
+Dispatchers can select an address from their utility’s own catalog when recording a work order, outage or asset. The selected address supplies the map coordinates. [Address import guide](docs/address-import.md)
 
 - **Dispatcher desktop:** dense work-order triage, separate dispatcher and crew routing, a live crew dispatch board with location freshness and direct assignment, server-paginated service-account search, account/meter/report detail, asset registry and maintenance history, report and general-support conversations, protected attachments, unread counts, outage coordination, operational analytics, archive, map layers, filters, and status tracking.
 - **Resident mobile experience:** organization-scoped account registration, issue reporting with photos and optional location, offline outbox and automatic retry, outage notices, push and in-app notifications, report status tracking, report conversation, and general support chat.
@@ -52,7 +52,7 @@ Field and dispatcher positions are opt-in. Residents never receive employee coor
 
 ## Browser acceptance test
 
-With dependencies installed, run `npx playwright install chromium` and `npm run test:desk`. The test starts a disposable API on loopback port 8787, signs in a dispatcher, selects an imported address, assigns a crew and reloads the page to check persistence. It uses a temporary database. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to test with an installed Chrome binary.
+With dependencies installed, run `npx playwright install chromium` and `npm run test:desk`. The tests exercise intake, address selection, crew assignment, repeat calls and chat on port 8787. A separate workspace on port 18791 verifies organization setup and a server restart. Each test uses its own temporary database. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to test with an installed Chrome binary.
 
 ## Requirements
 
@@ -70,9 +70,11 @@ cp .env.example .env
 npm run dispatch
 ```
 
-The development command starts the local API, web interface, and desktop shell together. The dispatch command opens the signed-in API workspace. Use `npm run dev` with `VITE_ENABLE_DEMO=true` for the local sample workspace. The packaged desktop is a client: for shared use, deploy the API separately and build the client with its HTTPS address.
+Open `http://127.0.0.1:8790` and choose **Create organization workspace**. The first account administers that utility. Register your field crews under **Administration**. Newly created organizations start with an empty roster and queue.
 
-To create a real dispatcher account in the local SQLite database:
+This command serves the built client and its API from one local address. Data persists in `~/.aquaops/dispatch.sqlite` and attachments in `~/.aquaops/attachments`. Use `AQUAOPS_WORKSPACE_DIR` to select a different data directory and `AQUAOPS_WORKSPACE_PORT` to change the port. Stop the service with Ctrl+C. The optional Electron development client and its separate API start with `npm run dev`.
+
+For the separate development API, create a dispatcher account in its SQLite database:
 
 ```bash
 npm run user:create -- dispatcher@example.com dispatcher "Operations Dispatcher"

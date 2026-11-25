@@ -5,7 +5,7 @@ The API accepts JSON and returns JSON. Authenticated calls use `Authorization: B
 ## Authentication
 
 - `GET /api/organizations/:slug` — resolve a public organization name for resident onboarding.
-- `POST /api/onboarding/organizations` — create an isolated organization, first administrator, and starter crews when organization signup is enabled.
+- `POST /api/onboarding/organizations` — create an isolated organization, and its first administrator when organization signup is enabled.
 - `POST /api/auth/register` — create a resident account.
 - `POST /api/auth/login` — create a 12-hour session.
 - `GET /api/auth/me` — return the current user.
