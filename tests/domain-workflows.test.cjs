@@ -356,10 +356,11 @@ test('persistent drafts, checklists, outage cancellation, and filtered analytics
     assert.equal(items.response.status, 200);
     assert.equal(items.body.length, 2);
     const toggled = await json(baseUrl, `/api/work-orders/${wo.body.id}/checklist/${items.body[0].id}`, {
-      method: 'PATCH', headers: crew1H, body: JSON.stringify({ completed: true })
+      method: 'PATCH', headers: crew1H, body: JSON.stringify({ completed: true, expectedRevision: wo.body.revision })
     });
     assert.equal(toggled.response.status, 200);
     assert.equal(toggled.body.completed, true);
+    assert.equal(toggled.body.workOrderRevision, wo.body.revision + 1);
     const otherCrewBlocked = await json(baseUrl, `/api/work-orders/${wo.body.id}/checklist`, { headers: crew2H });
     assert.equal(otherCrewBlocked.response.status, 403);
 
@@ -510,11 +511,11 @@ test('forward-only migrations v11 to v14 preserve existing incidents, outages, a
     legacy.prepare("INSERT INTO outage_addresses (outage_id, address, address_key, district, restored_at, restored_by) VALUES ('out-1', 'Abaya 12', 'abaya 12', 'Central', NULL, NULL)").run();
     legacy.close();
 
-    // Run forward-only upgrade v11 -> v14
+    // Run forward-only upgrade v11 -> v16
     const upgraded = openDatabase(databasePath);
     try {
       const maxVer = upgraded.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-      assert.equal(maxVer, 15);
+      assert.equal(maxVer, 16);
       const fkViolations = upgraded.prepare('PRAGMA foreign_key_check').all();
       assert.equal(fkViolations.length, 0);
 

@@ -4,10 +4,10 @@ All endpoints accept and return JSON unless noted (`multipart/form-data` for att
 
 ## Concurrency & Idempotency Contract
 
-- **Optimistic concurrency (mandatory)**: mutating work orders (`PATCH /api/work-orders/:id`, `POST .../assign-crew`, `POST .../auto-assign`, `POST .../auto-route`), incidents (`POST /api/incidents/:id`), and outages (`PATCH /api/outages/:id`, `POST /api/outages/:id/cancel`) requires `expectedRevision` (or `revision` on incident actions).
+- **Optimistic concurrency (mandatory)**: mutating work orders (`PATCH /api/work-orders/:id`, `POST .../assign-crew`, `POST .../auto-assign`, `POST .../auto-route`), work-order checklists (`POST /api/work-orders/:id/checklist`, `PATCH /api/work-orders/:id/checklist/:itemId`, `DELETE /api/work-orders/:id/checklist/:itemId`), incidents (`POST /api/incidents/:id`), and outages (`PATCH /api/outages/:id`, `POST /api/outages/:id/addresses`, `POST /api/outages/:id/addresses/:addressId/restore`, `POST /api/outages/:id/cancel`) requires `expectedRevision` (or `revision` on incident actions).
   - Missing or invalid revision → HTTP `400` (`REVISION_REQUIRED`).
-  - Stale revision → HTTP `409` (`REVISION_CONFLICT`) returning `{ error, code: "REVISION_CONFLICT", current }` with the latest authoritative server record so clients can reload or reconcile without silent overwrites.
-- **Idempotency**: `POST /api/work-orders` and `POST /api/work-orders/:id/reports` support `Idempotency-Key` (8–120 safe characters) to safely retry mobile/offline submissions without duplicating records.
+  - Stale revision → HTTP `409` (`REVISION_CONFLICT`) returning `{ error, code: "REVISION_CONFLICT", current }` (plus `checklist` on checklist conflicts) with the latest authoritative server record so clients can reload or reconcile without silent overwrites.
+- **Idempotency**: `POST /api/work-orders`, `POST /api/work-orders/:id/reports`, `POST /api/work-orders/:id/messages`, and `POST /api/work-orders/:id/attachments` support `Idempotency-Key` (8–120 safe characters) to safely retry mobile/offline submissions without duplicating records, files, or notifications (`Idempotent-Replay: true` header on replay).
 
 ## Authentication & Onboarding
 
@@ -37,9 +37,9 @@ All endpoints accept and return JSON unless noted (`multipart/form-data` for att
 - `PATCH /api/work-orders/:id` — update work order (**requires `expectedRevision`**). Supports `status`, `priority`, `assignedCrewId`, `assignedDispatcherId`, `assetId`, `resolutionNotes`, `materialsUsed`, `dueAt`, `district`. Crews may update only their assigned jobs following the ordered field workflow (`assigned → en_route → on_site → resolved`).
 - `GET /api/work-orders/address-history?address=&district=&category=&lat=&lng=&assetId=` — staff-only history at normalized address plus multi-signal `candidates[]` for related/duplicate active incidents with transparent `score` and `reasons[]`.
 - `GET /api/work-orders/:id/checklist` — list checklist items for a work order (staff or assigned crew).
-- `POST /api/work-orders/:id/checklist` — add a checklist item (staff).
-- `PATCH /api/work-orders/:id/checklist/:itemId` — toggle completion or update label (staff or assigned crew).
-- `DELETE /api/work-orders/:id/checklist/:itemId` — delete a checklist item (staff).
+- `POST /api/work-orders/:id/checklist` — add a checklist item (staff or assigned crew; **requires `expectedRevision`**; increments parent work-order revision and writes `checklist_added` audit event).
+- `PATCH /api/work-orders/:id/checklist/:itemId` — toggle completion or update label (staff or assigned crew; **requires `expectedRevision`**; validates `completed` strictly as a JSON boolean `true`/`false`; increments work-order revision).
+- `DELETE /api/work-orders/:id/checklist/:itemId` — delete a checklist item (staff; **requires `expectedRevision`** in JSON body or query; increments work-order revision and writes `checklist_deleted` audit event).
 - `GET /api/work-orders/:id/reports` & `POST /api/work-orders/:id/reports` — view or aggregate additional resident calls onto an existing work order (`Idempotency-Key` supported).
 - `GET /api/work-orders/:id/dispatcher-suggestion` & `POST /api/work-orders/:id/auto-route` (requires `expectedRevision`).
 - `GET /api/work-orders/:id/assignment-suggestion` & `POST /api/work-orders/:id/auto-assign` (requires `expectedRevision`).
@@ -66,7 +66,8 @@ All endpoints accept and return JSON unless noted (`multipart/form-data` for att
 - `GET /api/outages` — list organization outages with `addresses[]`, `restoredAddresses`, `totalAddresses`, `partialRestoration`, and `notifications[]`.
 - `POST /api/outages` — publish emergency or planned outage (`outageType`: `emergency` | `planned`, `status`: `scheduled` | `active`, `addresses[]`, `affectedDistricts[]`, `scheduledStartAt`, `estimatedRestoreAt`, `linkedWorkOrderId`).
 - `PATCH /api/outages/:id` — update outage (**requires `expectedRevision`**); blocks resolving while unrestored addresses exist (`409`).
-- `POST /api/outages/:id/addresses/:addressId/restore` — restore water service to a specific address point.
+- `POST /api/outages/:id/addresses` — add affected addresses or districts to a standalone outage (**requires `expectedRevision`**).
+- `POST /api/outages/:id/addresses/:addressId/restore` — restore water service to a specific address point (**requires `expectedRevision`**).
 - `POST /api/outages/:id/cancel` — cancel an active or scheduled outage with `reason` (**requires `expectedRevision`**) and log notification history.
 
 ## Crews, Assets, Service Accounts & GIS

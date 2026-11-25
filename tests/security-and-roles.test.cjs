@@ -237,9 +237,12 @@ test('security hardening: resident allowlist, crew NULL fail-closed, cross-tenan
       headers: { Authorization: crewOk.Authorization }
     });
     const chkToggle = await json(baseUrl, `/api/work-orders/${assignedWo.body.id}/checklist/${cl.body[0].id}`, {
-      method: 'PATCH', headers: { Authorization: crewOk.Authorization }, body: JSON.stringify({ completed: true })
+      method: 'PATCH',
+      headers: { Authorization: crewOk.Authorization },
+      body: JSON.stringify({ completed: true, expectedRevision: assignedWo.body.revision })
     });
     assert.equal(chkToggle.response.status, 200);
+    assert.equal(chkToggle.body.workOrderRevision, assignedWo.body.revision + 1);
     // Upload valid minimal PNG
     const pngBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52]);
     const form = new FormData();
@@ -255,8 +258,8 @@ test('security hardening: resident allowlist, crew NULL fail-closed, cross-tenan
     });
     assert.equal(crossAtt.status, 404);
     assert.equal((await crossAtt.json()).error, 'Attachment not found.');
-    // Crew step progression assigned -> en_route -> on_site -> resolved
-    let cur = assignedWo.body;
+    // Crew step progression assigned -> en_route -> on_site -> resolved (revision bumped by checklist toggle!)
+    let cur = { ...assignedWo.body, revision: chkToggle.body.workOrderRevision };
     for (const nextStatus of ['en_route', 'on_site', 'resolved']) {
       const step = await json(baseUrl, `/api/work-orders/${cur.id}`, {
         method: 'PATCH', headers: { Authorization: crewOk.Authorization },
