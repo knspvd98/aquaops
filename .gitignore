@@ -24,3 +24,7 @@ server/backups/
 .DS_Store
 .eslintcache
 coverage/
+
+# Offline GIS importer
+__pycache__/
+*.pyc

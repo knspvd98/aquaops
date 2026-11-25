@@ -1,4 +1,5 @@
 import './app.css';
+import { attachAddressPicker } from './address-picker.js';
 import {
   DEPLOYMENT_PRESETS,
   appConfig,
@@ -2519,6 +2520,7 @@ function updateLocationSharingControl() {
 function applySession(session) {
   state.session = session;
   const connected = session.mode === 'api' && Boolean(session.user);
+  document.querySelectorAll('[data-address-picker]').forEach(panel => { panel.hidden = !connected; });
   const requiresSignIn = session.mode === 'api' && !session.user;
   document.querySelector('.app-shell').hidden = requiresSignIn;
   document.querySelector('#auth-gate').hidden = !requiresSignIn;
@@ -2594,6 +2596,9 @@ function applySession(session) {
 
 async function start() {
   mountShell();
+  for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
+    attachAddressPicker(document.getElementById(id));
+  }
   configureStaticContent();
   setupControls();
   await observeSession((session) => applySession(session));

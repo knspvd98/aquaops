@@ -543,3 +543,40 @@ test('organizations are onboarded independently and operational data stays tenan
     assert.ok(secondUsers.body.every((user) => user.organizationId === second.body.organization.id));
   });
 });
+
+test('district import, forward and reverse lookup are scoped to dispatcher organization', async () => {
+  await withServer(async ({ app, baseUrl }) => {
+    const db = app.locals.db;
+    const stamp = new Date().toISOString();
+    const { execFileSync } = require('node:child_process');
+    const importFile = (file) => execFileSync('python3', [
+      path.join(__dirname, '../server/gis/import_addresses.py'),
+      db.name, 'demo-water', file, '--strict'
+    ], { stdio: 'pipe' });
+    const fixture = path.join(__dirname, 'fixtures/districts.csv');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal(JSON.parse(importFile(fixture)).stored, 4);
+    }
+    const bad = path.join(path.dirname(db.name), 'invalid.geojson');
+    fs.writeFileSync(bad, JSON.stringify({ type: 'FeatureCollection', features: [] }));
+    assert.throws(() => importFile(bad));
+    db.prepare('INSERT INTO organizations VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      'org-other', 'Other utility', 'other-utility', 'active', 'trial', stamp, stamp);
+    db.prepare("INSERT INTO gis_addresses VALUES ('org-other','Other address','District','учебная улица 4','district',52.971,63.117)").run();
+    db.prepare(`INSERT INTO users (id,email,password_hash,display_name,role,created_at,updated_at)
+      VALUES (?, ?, ?, ?, 'dispatcher', ?, ?)`).run(randomUUID(), 'gis@example.test', hashPassword('Dispatcher-test-pass!'), 'GIS Dispatcher', stamp, stamp);
+    const login = await json(baseUrl, '/api/auth/login', { method: 'POST',
+      body: JSON.stringify({email:'gis@example.test', password:'Dispatcher-test-pass!'}) });
+    const headers = { Authorization: 'Bearer ' + login.body.token };
+    const search = '/api/gis/addresses?' + new URLSearchParams({q:'ул. Учебная 4'});
+    assert.equal((await json(baseUrl, search)).response.status, 401);
+    const result = await json(baseUrl, search, {headers});
+    assert.equal(result.response.status, 200);
+    assert.deepEqual(result.body.map(row => row.address), ['Учебная улица, 4']);
+    const nearest = await json(baseUrl, '/api/gis/nearest?lat=52.971&lng=63.117', {headers});
+    assert.equal(nearest.body.distanceMeters, 0);
+    assert.equal(nearest.body.address, 'Учебная улица, 4');
+    assert.equal((await json(baseUrl, '/api/gis/nearest?lat=0&lng=0', {headers})).body, null);
+    assert.equal((await json(baseUrl, '/api/gis/nearest?lat=&lng=0', {headers})).response.status, 400);
+  });
+});
