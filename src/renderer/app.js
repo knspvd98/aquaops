@@ -362,7 +362,7 @@ function mountShell() {
               <article class="panel admin-section service-area-admin">
                 <div class="admin-section__header"><div><h3>Service area</h3><p>Choose the territory once for the organization. Dispatchers do not need to manage map coordinates.</p></div><span class="admin-only-label">Administrator only</span></div>
                 <form id="deployment-form" class="deployment-form deployment-form--simple">
-                  <label><span>Area preset</span><select name="profile"><option value="custom">Custom service area</option><option value="seattle-demo">Seattle · public GIS demo</option><option value="astana">Astana · Kazakhstan</option><option value="almaty">Almaty · Kazakhstan</option><option value="shymkent">Shymkent · Kazakhstan</option></select></label>
+                  <label><span>Area preset</span><select name="profile"><option value="custom">Custom service area</option><option value="rudny">Rudny · Kazakhstan</option><option value="seattle-demo">Seattle · public GIS demo</option><option value="astana">Astana · Kazakhstan</option><option value="almaty">Almaty · Kazakhstan</option><option value="shymkent">Shymkent · Kazakhstan</option></select></label>
                   <label><span>City or service area</span><input name="name" required maxlength="80" /></label>
                   <label><span>Region / country</span><input name="region" maxlength="120" /></label>
                   <label><span>Billing currency</span><input name="currency" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="KZT" /></label>
@@ -406,7 +406,7 @@ function mountShell() {
     <dialog class="modal modal--compact" id="organization-dialog">
       <form method="dialog" id="organization-form">
         <header><div><span class="eyebrow">Organization onboarding</span><h2>Create a utility workspace</h2></div><button type="button" class="icon-button" data-close="organization-dialog" aria-label="Close">×</button></header>
-        <p class="login-copy">This creates an isolated organization, its first administrator, and starter field crews.</p>
+        <p class="login-copy">Create the administrator account for your utility. You can add field crews after signing in.</p>
         <div class="form-grid form-grid--single">
           <label class="field"><span>Organization name</span><input name="organizationName" required minlength="2" maxlength="120" placeholder="City Water Services" /></label>
           <label class="field"><span>Workspace ID</span><input name="organizationSlug" required minlength="3" maxlength="49" pattern="[a-z0-9][a-z0-9-]{2,48}" placeholder="city-water" /><small>Lowercase letters, numbers, and hyphens</small></label>

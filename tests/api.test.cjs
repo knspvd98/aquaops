@@ -387,9 +387,12 @@ test('organizations are onboarded independently and operational data stays tenan
 
     const firstCrews = await json(baseUrl, '/api/crews', { headers: firstHeaders });
     const secondCrews = await json(baseUrl, '/api/crews', { headers: secondHeaders });
-    assert.equal(firstCrews.body.length, 3);
-    assert.equal(secondCrews.body.length, 3);
-    assert.equal(firstCrews.body.some((crew) => secondCrews.body.some((other) => other.id === crew.id)), false);
+    assert.deepEqual(firstCrews.body, []);
+    assert.deepEqual(secondCrews.body, []);
+    const otherCrew = await json(baseUrl, '/api/admin/crews', {
+      method: 'POST', headers: secondHeaders, body: JSON.stringify({ name:'Second utility crew', members:2 })
+    });
+    assert.equal(otherCrew.response.status, 201);
 
     const addedCrew = await json(baseUrl, '/api/admin/crews', {
       method: 'POST', headers: firstHeaders,
@@ -407,7 +410,7 @@ test('organizations are onboarded independently and operational data stays tenan
     });
     assert.equal(crossTenantCrew.response.status, 404);
     const crossTenantDispatch = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/assign-crew`, {
-      method: 'POST', headers: firstHeaders, body: JSON.stringify({ crewId: secondCrews.body[0].id })
+      method: 'POST', headers: firstHeaders, body: JSON.stringify({ crewId: otherCrew.body.id })
     });
     assert.equal(crossTenantDispatch.response.status, 404);
 

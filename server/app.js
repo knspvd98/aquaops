@@ -578,7 +578,6 @@ function createApp(options = {}) {
           ) VALUES (?, ?, ?, ?, '', 'admin', ?, ?, ?)
         `).run(userId, email, passwordHash, displayName, organizationId, now, now);
       })();
-      seedCrews(db, organizationId);
       const user = db.prepare(`
         SELECT users.*, organizations.name AS organization_name,
           organizations.slug AS organization_slug, organizations.status AS organization_status,
