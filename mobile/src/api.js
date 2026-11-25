@@ -1,42 +1,96 @@
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createOfflineQueueManager } from './offline-queue';
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
 const TOKEN_KEY = 'aquaops.mobile.session';
+const PROFILE_KEY = 'aquaops.mobile.profile';
 const PUSH_TOKEN_KEY = 'aquaops.mobile.push-token';
 const REPORT_OUTBOX_KEY = 'aquaops.mobile.report-outbox';
 const CREW_OUTBOX_KEY = 'aquaops.mobile.crew-outbox';
 
 let token = '';
 
+async function readCachedProfile() {
+  try {
+    const raw = await SecureStore.getItemAsync(PROFILE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedProfile(profile) {
+  try {
+    if (!profile) {
+      await SecureStore.deleteItemAsync(PROFILE_KEY);
+      return;
+    }
+    await SecureStore.setItemAsync(PROFILE_KEY, JSON.stringify(profile), {
+      keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
+    });
+  } catch {
+    // Ignore SecureStore write errors on unsupported platforms
+  }
+}
+
 export async function restoreSession() {
   token = (await SecureStore.getItemAsync(TOKEN_KEY)) || '';
-  if (!token) return null;
+  const cached = await readCachedProfile();
+  if (!token) {
+    if (cached) {
+      const [rSum, cSum] = await Promise.all([queueManager.getReportSummary(), queueManager.getCrewSummary()]);
+      if (rSum.totalCount > 0 || cSum.totalCount > 0 || rSum.authSuspended || cSum.authSuspended) {
+        return { ...cached, sessionExpired: true };
+      }
+    }
+    return null;
+  }
   try {
     const { user, organization } = await request('/api/auth/me');
-    return { ...user, organization };
-  } catch {
-    await signOut();
+    const profile = { ...user, organization, sessionExpired: false };
+    await writeCachedProfile(profile);
+    return profile;
+  } catch (error) {
+    if (error?.status === 401 || error?.status === 403) {
+      // Suspend sync and clear expired token WITHOUT destroying unsynchronized offline queues
+      token = '';
+      await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
+      if (cached) return { ...cached, sessionExpired: true };
+      return null;
+    }
+    // Offline or transient 5xx on startup: preserve cached session & offline queues
+    if (cached) return { ...cached, offlineBoot: true, sessionExpired: false };
     return null;
   }
 }
 
 async function request(path, options = {}) {
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
-  const response = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...options.headers
-    }
-  });
+  let response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      ...options,
+      headers: {
+        ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...options.headers
+      }
+    });
+  } catch (networkErr) {
+    const err = new Error(networkErr?.message || 'Network request failed.');
+    err.status = 0;
+    err.isNetworkError = true;
+    throw err;
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const err = new Error(payload.error || `Request failed (${response.status}).`);
     err.status = response.status;
     err.code = payload.code || '';
     err.current = payload.current || null;
+    err.checklist = payload.checklist || null;
+    err.retryAfter = response.headers?.get?.('Retry-After') || payload.retryAfter || null;
     throw err;
   }
   return payload;
@@ -45,6 +99,7 @@ async function request(path, options = {}) {
 export const lookupOrganization = (slug) => request(`/api/organizations/${encodeURIComponent(String(slug || '').trim().toLowerCase())}`);
 
 export async function signIn(email, password) {
+  const previousProfile = await readCachedProfile();
   const payload = await request('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password })
@@ -53,7 +108,15 @@ export async function signIn(email, password) {
   await SecureStore.setItemAsync(TOKEN_KEY, token, {
     keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
   });
-  return { ...payload.user, organization: payload.organization };
+  const nextProfile = { ...payload.user, organization: payload.organization, sessionExpired: false };
+  // If switching to a different account or tenant, purge previous user's local queues to prevent cross-account leaks
+  if (previousProfile && (previousProfile.id !== nextProfile.id || previousProfile.organization?.id !== nextProfile.organization?.id)) {
+    await queueManager.purgeAll();
+  } else {
+    await queueManager.resumeAfterAuth();
+  }
+  await writeCachedProfile(nextProfile);
+  return nextProfile;
 }
 
 export async function registerResident(details) {
@@ -72,10 +135,11 @@ export async function signOut() {
     await request('/api/auth/logout', { method: 'POST' }).catch(() => {});
   }
   token = '';
-  await SecureStore.deleteItemAsync(TOKEN_KEY);
-  await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
-  // Purge local offline queues on sign-out so PII and pending mutations never leak across accounts/tenants
-  await AsyncStorage.multiRemove([REPORT_OUTBOX_KEY, CREW_OUTBOX_KEY]).catch(() => {});
+  await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
+  await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY).catch(() => {});
+  await SecureStore.deleteItemAsync(PROFILE_KEY).catch(() => {});
+  // Purge local offline queues on explicit sign-out so PII and pending mutations never leak across accounts/tenants
+  await queueManager.purgeAll().catch(() => {});
 }
 
 export const changePassword = (currentPassword, newPassword) => request('/api/auth/change-password', {
@@ -85,145 +149,103 @@ export const changePassword = (currentPassword, newPassword) => request('/api/au
 export const getWorkOrders = () => request('/api/work-orders');
 export const getOutages = () => request('/api/outages');
 export const getWorkspaceSettings = () => request('/api/workspace-settings');
-export const createWorkOrder = (payload) => request('/api/work-orders', {
-  method: 'POST',
-  body: JSON.stringify(payload),
-  headers: { 'Idempotency-Key': payload.clientRequestId || payload.reference }
-});
+
+export const createWorkOrder = (payload, idempotencyKey = '') => {
+  const key = idempotencyKey || payload.clientRequestId || payload.reference;
+  return request('/api/work-orders', {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, clientRequestId: payload.clientRequestId || key }),
+    headers: key ? { 'Idempotency-Key': key } : {}
+  });
+};
+
 export const updateWorkOrder = (id, payload) => request(`/api/work-orders/${encodeURIComponent(id)}`, {
   method: 'PATCH',
   body: JSON.stringify(payload)
 });
+
 export const getWorkOrderChecklist = (id) => request(`/api/work-orders/${encodeURIComponent(id)}/checklist`);
-export const toggleWorkOrderChecklist = (workOrderId, itemId, completed) => request(
+
+export const toggleWorkOrderChecklist = (workOrderId, itemId, completed, expectedRevision) => request(
   `/api/work-orders/${encodeURIComponent(workOrderId)}/checklist/${encodeURIComponent(itemId)}`,
-  { method: 'PATCH', body: JSON.stringify({ completed }) }
+  { method: 'PATCH', body: JSON.stringify({ completed: Boolean(completed), expectedRevision }) }
 );
+
 export const getMessages = (id) => request(`/api/work-orders/${encodeURIComponent(id)}/messages`);
-export const sendMessage = (id, body, visibility = 'shared') => request(`/api/work-orders/${encodeURIComponent(id)}/messages`, {
-  method: 'POST', body: JSON.stringify({ body, visibility })
+
+export const sendMessage = (id, body, visibility = 'shared', idempotencyKey = '') => request(`/api/work-orders/${encodeURIComponent(id)}/messages`, {
+  method: 'POST',
+  body: JSON.stringify({ body, visibility }),
+  headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}
 });
+
 export const markMessagesRead = (id) => request(`/api/work-orders/${encodeURIComponent(id)}/messages/read`, { method: 'POST' });
 export const getWorkOrderAttachments = (id) => request(`/api/work-orders/${encodeURIComponent(id)}/attachments`);
+
 export const attachmentImageSource = (id) => ({
   uri: `${API_URL}/api/attachments/${encodeURIComponent(id)}/content`,
   headers: token ? { Authorization: `Bearer ${token}` } : {}
 });
-export const uploadWorkOrderAttachment = (id, asset) => {
+
+export const uploadWorkOrderAttachment = (id, asset, idempotencyKey = '') => {
   const form = new FormData();
   form.append('file', {
     uri: asset.uri,
     name: asset.fileName || `report-${Date.now()}.jpg`,
     type: asset.mimeType || 'image/jpeg'
   });
-  return request(`/api/work-orders/${encodeURIComponent(id)}/attachments`, { method: 'POST', body: form });
+  return request(`/api/work-orders/${encodeURIComponent(id)}/attachments`, {
+    method: 'POST',
+    body: form,
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}
+  });
 };
 
-export async function queueOfflineReport(payload, attachment = null) {
-  const pending = JSON.parse(await AsyncStorage.getItem(REPORT_OUTBOX_KEY) || '[]');
-  const item = { id: `pending-${Date.now()}`, payload, attachment, queuedAt: new Date().toISOString() };
-  pending.push(item);
-  await AsyncStorage.setItem(REPORT_OUTBOX_KEY, JSON.stringify(pending.slice(-50)));
-  return item;
+async function verifyLocalAttachmentUri(uri) {
+  if (!uri) return false;
+  try {
+    const res = await fetch(uri);
+    return res.ok || res.status === 0;
+  } catch {
+    return false;
+  }
 }
 
-export async function flushOfflineReports() {
-  const pending = JSON.parse(await AsyncStorage.getItem(REPORT_OUTBOX_KEY) || '[]');
-  if (!pending.length) return { sent: 0, pending: 0, items: [] };
-  const remaining = [];
-  let sent = 0;
-  for (const item of pending) {
-    try {
-      let orderId = item.createdOrderId || '';
-      if (!orderId) {
-        const created = await createWorkOrder(item.payload);
-        orderId = created.id;
-      }
-      if (item.attachment) {
-        try {
-          await uploadWorkOrderAttachment(orderId, item.attachment);
-        } catch (attErr) {
-          // Do not re-create the report forever if only attachment upload failed permanently (4xx)
-          if (!attErr.status || attErr.status >= 500) {
-            remaining.push({ ...item, createdOrderId: orderId });
-            continue;
-          }
-        }
-      }
-      sent += 1;
-    } catch (error) {
-      // Drop permanent 4xx validation/permission failures instead of infinite retry
-      if (!error.status || error.status >= 500) {
-        remaining.push(item);
-      }
-    }
+const queueManager = createOfflineQueueManager({
+  storage: AsyncStorage,
+  reportKey: REPORT_OUTBOX_KEY,
+  crewKey: CREW_OUTBOX_KEY,
+  verifyAttachmentUri: verifyLocalAttachmentUri,
+  transport: {
+    createWorkOrder,
+    uploadWorkOrderAttachment,
+    updateWorkOrder,
+    toggleWorkOrderChecklist,
+    sendMessage
   }
-  if (remaining.length) await AsyncStorage.setItem(REPORT_OUTBOX_KEY, JSON.stringify(remaining));
-  else await AsyncStorage.removeItem(REPORT_OUTBOX_KEY);
-  return { sent, pending: remaining.length, items: remaining };
-}
+});
+
+export const queueOfflineReport = (payload, attachment = null) => queueManager.enqueueReport(payload, attachment);
+export const flushOfflineReports = (options) => queueManager.flushReports(options);
+export const getOfflineReportSummary = () => queueManager.getReportSummary();
+export const retryFailedOfflineReport = (itemId, overrides) => queueManager.retryFailedReport(itemId, overrides);
+export const discardFailedOfflineReport = (itemId) => queueManager.discardFailedReport(itemId);
 
 export async function queueOfflineCrewUpdate(entry) {
-  const pending = JSON.parse(await AsyncStorage.getItem(CREW_OUTBOX_KEY) || '[]');
-  const id = entry.id || `crew-op-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  let nextQueue = [...pending];
-  if (entry.kind === 'checklist_toggle') {
-    nextQueue = nextQueue.filter((op) => !(op.kind === 'checklist_toggle' && op.workOrderId === entry.workOrderId && op.itemId === entry.itemId));
-    nextQueue.push({ ...entry, id, queuedAt: new Date().toISOString() });
-  } else if (entry.kind === 'work_order_patch') {
-    const existingIdx = nextQueue.findIndex((op) => op.kind === 'work_order_patch' && op.workOrderId === entry.workOrderId);
-    if (existingIdx >= 0) {
-      // Merge notes/materials/status instead of erasing prior offline edits
-      const prev = nextQueue[existingIdx];
-      nextQueue[existingIdx] = {
-        ...prev,
-        payload: { ...prev.payload, ...entry.payload },
-        queuedAt: new Date().toISOString()
-      };
-    } else {
-      nextQueue.push({ ...entry, id, queuedAt: new Date().toISOString() });
-    }
-  } else {
-    // Never deduplicate messages or other append-only actions
-    nextQueue.push({ ...entry, id, queuedAt: new Date().toISOString() });
-  }
-  await AsyncStorage.setItem(CREW_OUTBOX_KEY, JSON.stringify(nextQueue.slice(-50)));
-  return nextQueue.length;
+  const { summary } = await queueManager.enqueueCrewUpdate(entry);
+  return summary;
 }
-
+export const flushOfflineCrewUpdates = (options) => queueManager.flushCrewUpdates(options);
+export const getOfflineCrewSummary = () => queueManager.getCrewSummary();
 export async function getOfflineCrewQueueCount() {
-  const pending = JSON.parse(await AsyncStorage.getItem(CREW_OUTBOX_KEY) || '[]');
-  return pending.length;
+  const summary = await queueManager.getCrewSummary();
+  return summary.totalCount;
 }
-
-export async function flushOfflineCrewUpdates() {
-  const pending = JSON.parse(await AsyncStorage.getItem(CREW_OUTBOX_KEY) || '[]');
-  if (!pending.length) return { sent: 0, pending: 0, conflicts: [] };
-  const remaining = [];
-  const conflicts = [];
-  let sent = 0;
-  for (const op of pending) {
-    try {
-      if (op.kind === 'work_order_patch') {
-        await updateWorkOrder(op.workOrderId, op.payload);
-      } else if (op.kind === 'checklist_toggle') {
-        await toggleWorkOrderChecklist(op.workOrderId, op.itemId, op.completed);
-      } else if (op.kind === 'message') {
-        await sendMessage(op.workOrderId, op.body, op.visibility || 'shared');
-      }
-      sent += 1;
-    } catch (error) {
-      if (error.status === 409) {
-        conflicts.push({ op, error: error.message, current: error.current });
-      } else if (!error.status || error.status >= 500) {
-        remaining.push(op);
-      }
-    }
-  }
-  if (remaining.length) await AsyncStorage.setItem(CREW_OUTBOX_KEY, JSON.stringify(remaining));
-  else await AsyncStorage.removeItem(CREW_OUTBOX_KEY);
-  return { sent, pending: remaining.length, conflicts };
-}
+export const retryOfflineConflict = (conflictId, overrides) => queueManager.retryConflict(conflictId, overrides);
+export const discardOfflineConflict = (conflictId) => queueManager.discardConflict(conflictId);
+export const retryFailedCrewOp = (itemId, overrides) => queueManager.retryFailedCrewOperation(itemId, overrides);
+export const discardFailedCrewOp = (itemId) => queueManager.discardFailedCrewOperation(itemId);
+export const resumeOfflineSyncAfterAuth = () => queueManager.resumeAfterAuth();
 
 export const getSupportThreads = () => request('/api/support/threads');
 export const createSupportThread = () => request('/api/support/threads', { method: 'POST' });

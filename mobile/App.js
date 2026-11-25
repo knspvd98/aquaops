@@ -29,11 +29,15 @@ import {
   changePassword,
   createSupportThread,
   createWorkOrder,
+  discardFailedCrewOp,
+  discardFailedOfflineReport,
+  discardOfflineConflict,
   flushOfflineCrewUpdates,
   flushOfflineReports,
   getMessages,
   getNotifications,
-  getOfflineCrewQueueCount,
+  getOfflineCrewSummary,
+  getOfflineReportSummary,
   getOutages,
   getSupportMessages,
   getSupportThreads,
@@ -51,6 +55,9 @@ import {
   registerPushSubscription,
   registerResident,
   restoreSession,
+  retryFailedCrewOp,
+  retryFailedOfflineReport,
+  retryOfflineConflict,
   sendMessage,
   sendSupportMessage,
   shareOperationalLocation,
@@ -136,7 +143,11 @@ const statusLabels = {
 };
 
 function isNetworkFailure(error) {
-  return /network request failed|failed to fetch|network error|load failed/i.test(String(error?.message || ''));
+  return Boolean(
+    error?.isNetworkError ||
+    error?.status === 0 ||
+    /network request failed|failed to fetch|network error|load failed/i.test(String(error?.message || ''))
+  );
 }
 
 function Brand({ compact = false }) {
@@ -467,13 +478,31 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: nextCompleted } : c));
     if (demo) return;
     try {
-      await toggleWorkOrderChecklist(item.id, checkItem.id, nextCompleted);
+      await toggleWorkOrderChecklist(item.id, checkItem.id, nextCompleted, item.revision ?? 1);
       await onUpdated?.();
     } catch (error) {
-      if (isNetworkFailure(error)) {
-        const count = await queueOfflineCrewUpdate({ kind: 'checklist_toggle', workOrderId: item.id, itemId: checkItem.id, completed: nextCompleted });
-        onQueued?.(count);
-        Alert.alert('Saved offline', 'Checklist change will synchronize when connection returns.');
+      if (error.status === 409 && error.current) {
+        setConflictRecord(error.current);
+        if (Array.isArray(error.checklist)) setChecklist(error.checklist);
+        Alert.alert('Work order updated', 'Another operator updated this job. Review the refreshed checklist and try again.');
+        await onUpdated?.();
+      } else if (isNetworkFailure(error)) {
+        try {
+          const summary = await queueOfflineCrewUpdate({
+            kind: 'checklist_toggle',
+            workOrderId: item.id,
+            workOrderReference: item.reference,
+            itemId: checkItem.id,
+            itemLabel: checkItem.label,
+            completed: nextCompleted,
+            expectedRevision: item.revision ?? 1
+          });
+          onQueued?.(summary);
+          Alert.alert('Saved offline', 'Checklist change will synchronize when connection returns.');
+        } catch (queueErr) {
+          setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: checkItem.completed } : c));
+          Alert.alert('Queue limit reached', queueErr.message);
+        }
       } else {
         setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: checkItem.completed } : c));
         Alert.alert('Update failed', error.message);
@@ -494,9 +523,24 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
       }
       if (demo) return Alert.alert('Demo mode', 'Photo evidence attaches when connected to the server.');
       setBusy(true);
-      await uploadWorkOrderAttachment(item.id, asset);
-      Alert.alert('Photo uploaded', 'Evidence attached to this work order.');
-      await onUpdated?.();
+      try {
+        await uploadWorkOrderAttachment(item.id, asset);
+        Alert.alert('Photo uploaded', 'Evidence attached to this work order.');
+        await onUpdated?.();
+      } catch (uploadErr) {
+        if (isNetworkFailure(uploadErr)) {
+          const summary = await queueOfflineCrewUpdate({
+            kind: 'attachment',
+            workOrderId: item.id,
+            workOrderReference: item.reference,
+            attachment: asset
+          });
+          onQueued?.(summary);
+          Alert.alert('Photo queued offline', 'Site photo is queued and will upload when connection returns.');
+        } else {
+          Alert.alert('Upload failed', uploadErr.message);
+        }
+      }
     } catch (error) {
       Alert.alert('Upload failed', error.message);
     } finally { setBusy(false); }
@@ -527,10 +571,19 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
         setConflictRecord(error.current);
         setConflictIntendedStatus(targetStatus === item.status ? error.current.status : targetStatus);
       } else if (isNetworkFailure(error)) {
-        const count = await queueOfflineCrewUpdate({ kind: 'work_order_patch', workOrderId: item.id, payload });
-        onQueued?.(count);
-        Alert.alert('Saved offline', 'Your field update is queued safely and will sync when online.');
-        onClose();
+        try {
+          const summary = await queueOfflineCrewUpdate({
+            kind: 'work_order_patch',
+            workOrderId: item.id,
+            workOrderReference: item.reference,
+            payload
+          });
+          onQueued?.(summary);
+          Alert.alert('Saved offline', 'Your field update is queued safely and will sync when online.');
+          onClose();
+        } catch (queueErr) {
+          Alert.alert('Queue limit reached', queueErr.message);
+        }
       } else {
         Alert.alert('Could not update job', error.message);
       }
@@ -619,13 +672,344 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
   );
 }
 
-function ResidentHome({ user, orders, outages, onReport, onMessage, onOpenOutages, refreshing, onRefresh }) {
+function SyncStatusBanner({ summary, sessionExpired, onOpenQueue, onReauth }) {
+  if (!summary && !sessionExpired) return null;
+  const hasIssues = Boolean(
+    sessionExpired ||
+    summary?.authSuspended ||
+    summary?.totalCount > 0 ||
+    summary?.nearCapacity ||
+    summary?.atCapacity
+  );
+  if (!hasIssues) return null;
+  const urgent = Boolean(sessionExpired || summary?.authSuspended || summary?.conflictCount > 0 || summary?.failedCount > 0 || summary?.atCapacity);
+  const parts = [];
+  if (summary?.pendingCount > 0) parts.push(`${summary.pendingCount} pending`);
+  if (summary?.conflictCount > 0) parts.push(`${summary.conflictCount} conflict${summary.conflictCount === 1 ? '' : 's'}`);
+  if (summary?.failedCount > 0) parts.push(`${summary.failedCount} failed`);
+  return (
+    <Pressable
+      onPress={sessionExpired || summary?.authSuspended ? onReauth : onOpenQueue}
+      style={[styles.offlineBanner, urgent && styles.offlineBannerUrgent]}
+    >
+      <View style={styles.offlineBannerRow}>
+        <Text style={[styles.offlineBannerTitle, urgent && { color: colors.critical }]}>
+          {sessionExpired || summary?.authSuspended
+            ? 'Sync paused — sign in to resume'
+            : summary?.atCapacity
+              ? `Offline queue full (${summary.totalCount}/${summary.maxCapacity})`
+              : summary?.conflictCount > 0
+                ? 'Sync conflicts require review'
+                : summary?.failedCount > 0
+                  ? 'Failed offline operations need review'
+                  : 'Offline queue waiting to sync'}
+        </Text>
+        <Text style={[styles.linkAction, urgent && { color: colors.critical }]}>
+          {sessionExpired || summary?.authSuspended ? 'Sign in' : 'Review →'}
+        </Text>
+      </View>
+      <Text style={styles.offlineBannerText}>
+        {parts.length ? `${parts.join(' · ')} (${summary.totalCount}/${summary.maxCapacity})` : 'All queued work is preserved on this device.'}
+        {summary?.nearCapacity ? ' · Approaching offline storage limit.' : ''}
+      </Text>
+    </Pressable>
+  );
+}
+
+function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose, onReauth, onSyncNow, onRefreshSummary }) {
+  const [busyId, setBusyId] = useState('');
+  const [notesDrafts, setNotesDrafts] = useState({});
+  const [materialsDrafts, setMaterialsDrafts] = useState({});
+
+  if (!visible) return null;
+  const conflicts = summary?.conflicts || [];
+  const failedItems = (summary?.items || []).filter((i) => i.status === 'failed');
+  const pendingItems = (summary?.items || []).filter((i) => i.status === 'pending');
+
+  async function handleRetryConflict(conflict) {
+    setBusyId(conflict.id);
+    try {
+      const mut = conflict.originalMutation;
+      const overrides = {};
+      if (mut.kind === 'work_order_patch') {
+        const latestRev = conflict.currentServerRecord?.revision ?? conflict.originalRevision;
+        overrides.expectedRevision = latestRev;
+        overrides.payload = {
+          status: mut.payload?.status || conflict.currentServerRecord?.status,
+          resolutionNotes: notesDrafts[conflict.id] ?? mut.payload?.resolutionNotes ?? '',
+          materialsUsed: materialsDrafts[conflict.id] ?? mut.payload?.materialsUsed ?? ''
+        };
+      } else if (mut.kind === 'checklist_toggle') {
+        overrides.expectedRevision = conflict.currentServerRecord?.revision ?? conflict.originalRevision;
+      }
+      await retryOfflineConflict(conflict.id, overrides);
+      await onSyncNow?.();
+      await onRefreshSummary?.();
+    } catch (err) {
+      Alert.alert('Retry failed', err.message);
+    } finally { setBusyId(''); }
+  }
+
+  function handleDiscardConflict(conflict) {
+    Alert.alert(
+      'Discard unsynced update?',
+      'This will permanently discard your queued offline change and keep the server version.',
+      [
+        { text: 'Keep', style: 'cancel' },
+        {
+          text: 'Discard',
+          style: 'destructive',
+          onPress: async () => {
+            setBusyId(conflict.id);
+            try {
+              await discardOfflineConflict(conflict.id);
+              await onRefreshSummary?.();
+            } finally { setBusyId(''); }
+          }
+        }
+      ]
+    );
+  }
+
+  async function handleReattachPhoto(item) {
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
+    if (result.canceled || !result.assets?.[0]) return;
+    const asset = result.assets[0];
+    if (asset.fileSize && asset.fileSize > 8 * 1024 * 1024) {
+      return Alert.alert('Photo is too large', 'Choose an image smaller than 8 MB.');
+    }
+    setBusyId(item.id);
+    try {
+      if (isResident) await retryFailedOfflineReport(item.id, { attachment: asset });
+      else await retryFailedCrewOp(item.id, { attachment: asset });
+      await onSyncNow?.();
+      await onRefreshSummary?.();
+    } catch (err) {
+      Alert.alert('Retry failed', err.message);
+    } finally { setBusyId(''); }
+  }
+
+  async function handleRetryFailed(item, overrides = {}) {
+    setBusyId(item.id);
+    try {
+      if (isResident) await retryFailedOfflineReport(item.id, overrides);
+      else await retryFailedCrewOp(item.id, overrides);
+      await onSyncNow?.();
+      await onRefreshSummary?.();
+    } catch (err) {
+      Alert.alert('Retry failed', err.message);
+    } finally { setBusyId(''); }
+  }
+
+  function handleDiscardFailed(item) {
+    Alert.alert(
+      'Discard failed operation?',
+      'This removes the failed offline item from this device permanently.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Discard',
+          style: 'destructive',
+          onPress: async () => {
+            setBusyId(item.id);
+            try {
+              if (isResident) await discardFailedOfflineReport(item.id);
+              else await discardFailedCrewOp(item.id);
+              await onRefreshSummary?.();
+            } finally { setBusyId(''); }
+          }
+        }
+      ]
+    );
+  }
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={styles.reportScreen}>
+        <View style={styles.reportHeader}>
+          <Pressable onPress={onClose}><Text style={styles.cancelText}>Close</Text></Pressable>
+          <Text style={styles.reportHeaderTitle}>Offline Sync & Conflicts</Text>
+          <Pressable onPress={() => onSyncNow?.()}><Text style={styles.linkAction}>Sync now</Text></Pressable>
+        </View>
+        <ScrollView contentContainerStyle={styles.reportForm}>
+          <View style={styles.accountPanel}>
+            <AccountRow label="Queue capacity" value={`${summary?.totalCount || 0} / ${summary?.maxCapacity || 50}`} />
+            <AccountRow label="Pending sync" value={String(summary?.pendingCount || 0)} />
+            <AccountRow label="Conflicts requiring action" value={String(summary?.conflictCount || 0)} />
+            <AccountRow label="Failed operations" value={String(summary?.failedCount || 0)} />
+          </View>
+
+          {(sessionExpired || summary?.authSuspended) && (
+            <View style={styles.conflictBox}>
+              <Text style={styles.conflictTitle}>Synchronization suspended (401)</Text>
+              <Text style={styles.conflictBody}>
+                {summary?.authSuspendedReason || 'Your session expired. Queued operations are preserved safely on this device.'}
+              </Text>
+              <PrimaryButton title="Sign in to resume sync" onPress={onReauth} />
+            </View>
+          )}
+
+          {conflicts.length > 0 && (
+            <>
+              <Text style={styles.reportStep}>CONFLICTS REQUIRING RECONCILIATION ({conflicts.length})</Text>
+              {conflicts.map((conflict) => {
+                const mut = conflict.originalMutation || {};
+                const srv = conflict.currentServerRecord;
+                return (
+                  <View key={conflict.id} style={styles.conflictBox}>
+                    <View style={styles.orderCardTop}>
+                      <Text style={styles.conflictTitle}>{conflict.workOrderReference || conflict.workOrderId}</Text>
+                      <Text style={styles.fieldHint}>orig rev {conflict.originalRevision ?? '—'} → server rev {srv?.revision ?? '—'}</Text>
+                    </View>
+                    <Text style={styles.conflictBody}>{conflict.conflictReason}</Text>
+                    <Text style={styles.fieldHint}>
+                      Intended: {mut.kind === 'work_order_patch'
+                        ? `status "${statusLabels[mut.payload?.status] || mut.payload?.status || 'unchanged'}"`
+                        : mut.kind === 'checklist_toggle'
+                          ? `checklist "${mut.itemLabel || mut.itemId}" → ${mut.completed ? 'completed' : 'open'}`
+                          : mut.kind}
+                    </Text>
+                    {srv && (
+                      <Text style={styles.fieldHint}>
+                        Current on server: status "{statusLabels[srv.status] || srv.status}" · rev {srv.revision}
+                      </Text>
+                    )}
+                    {mut.kind === 'work_order_patch' && (
+                      <>
+                        <Field
+                          label="Reconciled materials used"
+                          value={materialsDrafts[conflict.id] ?? mut.payload?.materialsUsed ?? ''}
+                          onChangeText={(val) => setMaterialsDrafts((cur) => ({ ...cur, [conflict.id]: val }))}
+                        />
+                        <Field
+                          label="Reconciled resolution notes"
+                          value={notesDrafts[conflict.id] ?? mut.payload?.resolutionNotes ?? ''}
+                          onChangeText={(val) => setNotesDrafts((cur) => ({ ...cur, [conflict.id]: val }))}
+                          multiline
+                          numberOfLines={3}
+                        />
+                      </>
+                    )}
+                    <View style={styles.queueActionRow}>
+                      <PrimaryButton
+                        title={`Retry on rev ${srv?.revision ?? conflict.originalRevision ?? 1}`}
+                        onPress={() => handleRetryConflict(conflict)}
+                        disabled={busyId === conflict.id}
+                        style={{ flex: 1 }}
+                      />
+                      <PrimaryButton
+                        title="Discard"
+                        tone="ghost"
+                        onPress={() => handleDiscardConflict(conflict)}
+                        disabled={busyId === conflict.id}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </>
+          )}
+
+          {failedItems.length > 0 && (
+            <>
+              <Text style={styles.reportStep}>FAILED OPERATIONS ({failedItems.length})</Text>
+              {failedItems.map((item) => (
+                <View key={item.id} style={styles.failedBox}>
+                  <View style={styles.orderCardTop}>
+                    <Text style={[styles.conflictTitle, { color: colors.critical }]}>
+                      {item.createdOrderReference || item.workOrderReference || item.payload?.reference || item.kind}
+                    </Text>
+                    <Text style={styles.fieldHint}>{item.errorCategory}{item.errorStatus ? ` (${item.errorStatus})` : ''}</Text>
+                  </View>
+                  <Text style={styles.conflictBody}>{item.errorMessage || 'Operation rejected by server.'}</Text>
+                  {item.createdOrderId ? (
+                    <Text style={styles.fieldHint}>
+                      Report already created on server; only the photo attachment needs action.
+                    </Text>
+                  ) : null}
+                  <View style={styles.queueActionRow}>
+                    {(item.stage === 'upload_attachment' || item.kind === 'attachment') && (
+                      <PrimaryButton
+                        title="Pick photo"
+                        tone="ghost"
+                        onPress={() => handleReattachPhoto(item)}
+                        disabled={busyId === item.id}
+                      />
+                    )}
+                    {item.createdOrderId && item.stage === 'upload_attachment' && (
+                      <PrimaryButton
+                        title="Finish w/o photo"
+                        tone="ghost"
+                        onPress={() => handleRetryFailed(item, { dropAttachment: true })}
+                        disabled={busyId === item.id}
+                      />
+                    )}
+                    <PrimaryButton
+                      title="Retry"
+                      onPress={() => handleRetryFailed(item)}
+                      disabled={busyId === item.id}
+                      style={{ flex: 1 }}
+                    />
+                    <PrimaryButton
+                      title="Discard"
+                      tone="ghost"
+                      onPress={() => handleDiscardFailed(item)}
+                      disabled={busyId === item.id}
+                    />
+                  </View>
+                </View>
+              ))}
+            </>
+          )}
+
+          {pendingItems.length > 0 && (
+            <>
+              <Text style={styles.reportStep}>PENDING QUEUE ({pendingItems.length})</Text>
+              {pendingItems.map((item) => (
+                <View key={item.id} style={styles.orderCard}>
+                  <View style={styles.orderCardTop}>
+                    <Text style={styles.reference}>{item.workOrderReference || item.payload?.reference || item.kind}</Text>
+                    <Text style={styles.fieldHint}>Attempts: {item.attemptCount || 0}</Text>
+                  </View>
+                  <Text style={styles.orderDescription}>
+                    {item.kind === 'resident_report'
+                      ? `${item.payload?.category || 'Report'} · ${item.payload?.address || ''}${item.createdOrderId ? ' (uploading photo)' : ''}`
+                      : item.kind === 'work_order_patch'
+                        ? `Update status → ${statusLabels[item.payload?.status] || item.payload?.status}`
+                        : item.kind === 'checklist_toggle'
+                          ? `Checklist: ${item.itemLabel || item.itemId}`
+                          : item.kind === 'attachment'
+                            ? `Upload photo: ${item.attachment?.fileName || 'image'}`
+                            : `Message: ${item.body || ''}`}
+                  </Text>
+                  {item.nextRetryAt && (
+                    <Text style={styles.fieldHint}>
+                      Next retry: {new Date(item.nextRetryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      {item.errorCategory === 'rate_limited' ? ' (rate-limited 429)' : ''}
+                    </Text>
+                  )}
+                </View>
+              ))}
+            </>
+          )}
+
+          {!conflicts.length && !failedItems.length && !pendingItems.length && !(sessionExpired || summary?.authSuspended) && (
+            <EmptyState title="All synchronized" text="No pending operations, conflicts, or failures on this device." />
+          )}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+function ResidentHome({ user, orders, outages, syncSummary, sessionExpired, onOpenQueue, onReauth, onReport, onMessage, onOpenOutages, refreshing, onRefresh }) {
   const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
   const activeOutages = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <Text style={styles.greeting}>Hello, {user.displayName?.split(' ')[0] || 'resident'}.</Text>
       <Text style={styles.screenLead}>Water service dashboard</Text>
+      <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
       <Pressable style={styles.reportHero} onPress={onReport}>
         <View style={styles.reportIcon}><Text style={styles.reportIconText}>+</Text></View>
         <View style={styles.reportCopy}>
@@ -653,7 +1037,7 @@ function ResidentHome({ user, orders, outages, onReport, onMessage, onOpenOutage
   );
 }
 
-function CrewJobs({ orders, pendingSyncCount, onOpenJob, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
+function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, onOpenJob, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
   const critical = orders.filter((item) => item.priority === 'critical').length;
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
@@ -667,13 +1051,7 @@ function CrewJobs({ orders, pendingSyncCount, onOpenJob, onStatus, onMessage, on
           <Text style={styles.shiftLiveText}>{locationSharing ? 'GPS Active' : 'GPS Off'}</Text>
         </Pressable>
       </View>
-      {pendingSyncCount > 0 && (
-        <View style={styles.offlineBanner}>
-          <Text style={styles.offlineBannerText}>
-            {pendingSyncCount} field update{pendingSyncCount === 1 ? '' : 's'} queued offline · will sync automatically
-          </Text>
-        </View>
-      )}
+      <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
       {critical > 0 && (
         <View style={styles.priorityBanner}>
           <Text style={styles.priorityBannerTitle}>{critical} critical assignment{critical > 1 ? 's' : ''}</Text>
@@ -804,7 +1182,7 @@ function ReportModal({ visible, onClose, onSubmit }) {
   );
 }
 
-function MessageModal({ item, user, demo, onClose }) {
+function MessageModal({ item, user, demo, onClose, onQueued }) {
   const [messages, setMessages] = useState([]);
   const [attachments, setAttachments] = useState([]);
   const [body, setBody] = useState('');
@@ -849,9 +1227,20 @@ function MessageModal({ item, user, demo, onClose }) {
       setBody('');
     } catch (error) {
       if (user.role !== 'resident' && isNetworkFailure(error)) {
-        await queueOfflineCrewUpdate({ kind: 'message', workOrderId: item.id, body: text, visibility });
-        setBody('');
-        Alert.alert('Queued offline', 'Message will send automatically when online.');
+        try {
+          const summary = await queueOfflineCrewUpdate({
+            kind: 'message',
+            workOrderId: item.id,
+            workOrderReference: item.reference,
+            body: text,
+            visibility
+          });
+          onQueued?.(summary);
+          setBody('');
+          Alert.alert('Queued offline', 'Message will send automatically when online.');
+        } catch (queueErr) {
+          Alert.alert('Queue limit reached', queueErr.message);
+        }
       } else {
         Alert.alert('Message not sent', error.message);
       }
@@ -1047,16 +1436,19 @@ function BottomNav({ role, active, onChange, unread = 0 }) {
   );
 }
 
-function MainApp({ user, demo, onExit }) {
+function MainApp({ user, demo, onExit, onReauthenticated }) {
   const [tab, setTab] = useState(user.role === 'resident' ? 'home' : 'jobs');
   const [orders, setOrders] = useState(demo ? (user.role === 'resident' ? demoResidentOrders : demoCrewOrders) : []);
   const [outages, setOutages] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [reporting, setReporting] = useState(false);
+  const [queueModalOpen, setQueueModalOpen] = useState(false);
+  const [reauthOpen, setReauthOpen] = useState(Boolean(user.sessionExpired));
+  const [sessionExpired, setSessionExpired] = useState(Boolean(user.sessionExpired));
   const [selectedJobId, setSelectedJobId] = useState(null);
   const [messageItem, setMessageItem] = useState(null);
   const [locationSharing, setLocationSharing] = useState(false);
-  const [pendingCrewCount, setPendingCrewCount] = useState(0);
+  const [syncSummary, setSyncSummary] = useState(null);
   const selectedJob = orders.find((o) => o.id === selectedJobId) || null;
   const [notifications, setNotifications] = useState(demo ? [{
     id: 'demo-alert', kind: 'report', title: 'Crew assigned', body: 'A field crew has been assigned to your latest report.',
@@ -1066,6 +1458,14 @@ function MainApp({ user, demo, onExit }) {
   const [serviceArea, setServiceArea] = useState(CITY_NAME);
   const isResident = user.role === 'resident';
 
+  const refreshQueueSummary = useCallback(async () => {
+    if (demo) return null;
+    const summary = isResident ? await getOfflineReportSummary() : await getOfflineCrewSummary();
+    setSyncSummary(summary);
+    if (summary.authSuspended) setSessionExpired(true);
+    return summary;
+  }, [demo, isResident]);
+
   useEffect(() => {
     if (isResident || demo) return;
     Location.hasStartedLocationUpdatesAsync(FIELD_LOCATION_TASK)
@@ -1073,46 +1473,54 @@ function MainApp({ user, demo, onExit }) {
       .catch(() => setLocationSharing(false));
   }, [demo, isResident]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ forceFlush = false } = {}) => {
     if (demo) return;
-    const outbox = isResident ? await flushOfflineReports() : { items: [] };
-    if (!isResident) {
-      const crewFlush = await flushOfflineCrewUpdates();
-      setPendingCrewCount(crewFlush.pending);
-      if (crewFlush.conflicts.length) {
-        Alert.alert('Sync conflict detected', `${crewFlush.conflicts.length} queued field update conflicted with a newer dispatch change. Review the refreshed job status.`);
-      }
+    if (sessionExpired) {
+      await refreshQueueSummary();
+      return;
+    }
+    const outbox = isResident
+      ? await flushOfflineReports({ force: forceFlush })
+      : await flushOfflineCrewUpdates({ force: forceFlush });
+    setSyncSummary(outbox);
+    if (outbox.suspended || outbox.authSuspended) {
+      setSessionExpired(true);
+      return;
     }
     const [nextOrders, nextOutages, nextNotifications, workspaceSettings] = await Promise.all([
       getWorkOrders(), getOutages(), getNotifications(), getWorkspaceSettings()
     ]);
-    const queuedOrders = outbox.items.map((item) => ({
-      ...item.payload, id: item.id, status: 'pending_sync', createdAt: item.queuedAt,
-      updatedAt: item.queuedAt, attachmentCount: item.attachment ? 1 : 0
-    }));
+    const queuedOrders = isResident
+      ? (outbox.items || []).filter((i) => !i.createdOrderId).map((item) => ({
+          ...item.payload, id: item.id, status: 'pending_sync', createdAt: item.queuedAt,
+          updatedAt: item.queuedAt, attachmentCount: item.attachment ? 1 : 0
+        }))
+      : [];
     setOrders([...queuedOrders, ...nextOrders]);
     setOutages(nextOutages);
     setNotifications(nextNotifications);
     if (workspaceSettings?.name) setServiceArea(workspaceSettings.name);
-  }, [demo, isResident]);
+  }, [demo, isResident, refreshQueueSummary, sessionExpired]);
 
   useEffect(() => {
     load().catch((error) => {
       if (error?.status === 401) {
-        Alert.alert('Session expired', 'Please sign in again.');
-        onExit();
+        // Suspend sync WITHOUT signing out or wiping queued work
+        setSessionExpired(true);
+        refreshQueueSummary().catch(() => {});
         return;
       }
-      Alert.alert('Sync failed', error.message);
+      refreshQueueSummary().catch(() => {});
+      if (!isNetworkFailure(error)) Alert.alert('Sync failed', error.message);
     });
-  }, [load, onExit]);
+  }, [load, refreshQueueSummary]);
   useEffect(() => {
     if (demo) return undefined;
     const timer = setInterval(() => load().catch((error) => {
-      if (error?.status === 401) onExit();
+      if (error?.status === 401) setSessionExpired(true);
     }), 10_000);
     return () => clearInterval(timer);
-  }, [demo, load, onExit]);
+  }, [demo, load]);
   useEffect(() => {
     if (demo) return undefined;
     let active = true;
@@ -1132,7 +1540,12 @@ function MainApp({ user, demo, onExit }) {
     return () => { active = false; receivedSubscription.remove(); responseSubscription.remove(); };
   }, [demo, isResident, load]);
 
-  async function refresh() { setRefreshing(true); try { await load(); } finally { setRefreshing(false); } }
+  async function refresh() {
+    setRefreshing(true);
+    try { await load({ forceFlush: true }); } catch (error) {
+      if (error?.status === 401) setSessionExpired(true);
+    } finally { setRefreshing(false); }
+  }
 
   async function submitReport(details) {
     const { attachment, ...reportDetails } = details;
@@ -1141,18 +1554,31 @@ function MainApp({ user, demo, onExit }) {
     if (demo) {
       setOrders((current) => [{ ...payload, attachmentCount: attachment ? 1 : 0, id: `demo-${Date.now()}`, revision: 1, createdAt: new Date().toISOString() }, ...current]);
     } else {
+      let created = null;
       try {
-        const created = await createWorkOrder(payload);
-        if (attachment) await uploadWorkOrderAttachment(created.id, attachment);
+        created = await createWorkOrder(payload, clientRequestId);
+        if (attachment) {
+          const attKey = `att-${clientRequestId}`;
+          await uploadWorkOrderAttachment(created.id, attachment, attKey);
+        }
         await load();
       } catch (error) {
-        if (!isNetworkFailure(error)) throw error;
+        if (!isNetworkFailure(error) && error?.status !== 401 && error?.status !== 429 && (!error?.status || error.status < 500)) {
+          throw error;
+        }
         const queued = await queueOfflineReport(payload, attachment);
-        setOrders((current) => [{
-          ...payload, id: queued.id, status: 'pending_sync', createdAt: queued.queuedAt,
-          updatedAt: queued.queuedAt, attachmentCount: attachment ? 1 : 0
-        }, ...current]);
-        Alert.alert('Saved offline', 'This report is stored securely and will be sent automatically when connection returns.');
+        if (created?.id) {
+          // Work order already succeeded; immediately flush or record attachment stage cleanly
+          await flushOfflineReports({ force: true }).catch(() => {});
+        }
+        await refreshQueueSummary();
+        if (!created?.id) {
+          setOrders((current) => [{
+            ...payload, id: queued.id, status: 'pending_sync', createdAt: queued.queuedAt,
+            updatedAt: queued.queuedAt, attachmentCount: attachment ? 1 : 0
+          }, ...current]);
+        }
+        Alert.alert('Saved offline', 'This report is stored safely and will synchronize automatically when connection returns.');
       }
     }
   }
@@ -1176,13 +1602,37 @@ function MainApp({ user, demo, onExit }) {
         );
         await load();
       } else if (isNetworkFailure(error)) {
-        const count = await queueOfflineCrewUpdate({ kind: 'work_order_patch', workOrderId: item.id, payload });
-        setPendingCrewCount(count);
-        Alert.alert('Queued offline', 'Status change saved locally and will sync when connection returns.');
+        try {
+          const summary = await queueOfflineCrewUpdate({
+            kind: 'work_order_patch',
+            workOrderId: item.id,
+            workOrderReference: item.reference,
+            payload
+          });
+          setSyncSummary(summary);
+          Alert.alert('Queued offline', 'Status change saved locally and will sync when connection returns.');
+        } catch (queueErr) {
+          Alert.alert('Queue limit reached', queueErr.message);
+        }
       } else {
         Alert.alert('Could not update status', error.message);
       }
     }
+  }
+
+  function confirmSignOut() {
+    if (!demo && (syncSummary?.totalCount || 0) > 0) {
+      Alert.alert(
+        'Unsynchronized work on device',
+        `You have ${syncSummary.totalCount} unsynchronized item${syncSummary.totalCount === 1 ? '' : 's'}. Signing out clears local offline queues on this device.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Sign out anyway', style: 'destructive', onPress: () => onExit() }
+        ]
+      );
+      return;
+    }
+    onExit();
   }
 
   async function toggleLocationSharing() {
@@ -1244,8 +1694,8 @@ function MainApp({ user, demo, onExit }) {
   }
 
   useEffect(() => {
-    if (!isResident && !demo) getOfflineCrewQueueCount().then(setPendingCrewCount).catch(() => {});
-  }, [demo, isResident]);
+    if (!demo) refreshQueueSummary().catch(() => {});
+  }, [demo, refreshQueueSummary]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -1263,6 +1713,10 @@ function MainApp({ user, demo, onExit }) {
             user={user}
             orders={orders}
             outages={outages}
+            syncSummary={syncSummary}
+            sessionExpired={sessionExpired}
+            onOpenQueue={() => setQueueModalOpen(true)}
+            onReauth={() => setReauthOpen(true)}
             onReport={() => setReporting(true)}
             onMessage={setMessageItem}
             onOpenOutages={() => setTab('outages')}
@@ -1274,6 +1728,7 @@ function MainApp({ user, demo, onExit }) {
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
             <Text style={styles.pageTitle}>My reports</Text>
             <Text style={styles.pageCopy}>Status updates and dispatch messages for your service reports.</Text>
+            <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={() => setQueueModalOpen(true)} onReauth={() => setReauthOpen(true)} />
             {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title="No reports yet" text="Tap Report on the Home tab to submit an issue." />}
           </ScrollView>
         )}
@@ -1288,7 +1743,10 @@ function MainApp({ user, demo, onExit }) {
         {!isResident && tab === 'jobs' && (
           <CrewJobs
             orders={orders}
-            pendingSyncCount={pendingCrewCount}
+            syncSummary={syncSummary}
+            sessionExpired={sessionExpired}
+            onOpenQueue={() => setQueueModalOpen(true)}
+            onReauth={() => setReauthOpen(true)}
             onOpenJob={(job) => setSelectedJobId(job.id)}
             onStatus={advance}
             onMessage={setMessageItem}
@@ -1299,7 +1757,7 @@ function MainApp({ user, demo, onExit }) {
           />
         )}
         {tab === 'alerts' && <NotificationsScreen notifications={notifications} onOpen={openNotification} onReadAll={readAllNotifications} />}
-        {tab === 'account' && <Account user={user} demo={demo} onSignOut={onExit} />}
+        {tab === 'account' && <Account user={user} demo={demo} onSignOut={confirmSignOut} />}
       </View>
       <BottomNav role={user.role} active={tab} onChange={setTab} unread={notifications.filter((item) => !item.read).length} />
       <ReportModal visible={reporting} onClose={() => setReporting(false)} onSubmit={submitReport} />
@@ -1307,7 +1765,7 @@ function MainApp({ user, demo, onExit }) {
         item={selectedJob}
         demo={demo}
         onClose={() => setSelectedJobId(null)}
-        onQueued={setPendingCrewCount}
+        onQueued={setSyncSummary}
         onUpdated={(updated) => {
           if (demo && updated) setOrders((cur) => cur.map((o) => o.id === updated.id ? updated : o));
           else return load();
@@ -1317,7 +1775,27 @@ function MainApp({ user, demo, onExit }) {
           setTimeout(() => setMessageItem(item), 250);
         }}
       />
-      <MessageModal item={messageItem} user={user} demo={demo} onClose={() => setMessageItem(null)} />
+      <SyncQueueModal
+        visible={queueModalOpen}
+        isResident={isResident}
+        summary={syncSummary}
+        sessionExpired={sessionExpired}
+        onClose={() => setQueueModalOpen(false)}
+        onReauth={() => { setQueueModalOpen(false); setReauthOpen(true); }}
+        onSyncNow={() => load({ forceFlush: true })}
+        onRefreshSummary={refreshQueueSummary}
+      />
+      <AuthModal
+        visible={reauthOpen}
+        onClose={() => setReauthOpen(false)}
+        onAuthenticated={(authenticated) => {
+          setSessionExpired(false);
+          setReauthOpen(false);
+          onReauthenticated?.(authenticated);
+          load({ forceFlush: true }).catch(() => {});
+        }}
+      />
+      <MessageModal item={messageItem} user={user} demo={demo} onClose={() => setMessageItem(null)} onQueued={setSyncSummary} />
     </SafeAreaView>
   );
 }
@@ -1352,7 +1830,7 @@ export default function App() {
       ) : user ? (
         user.mustChangePassword && !demo
           ? <RequiredPasswordChange user={user} onComplete={setUser} onSignOut={handleExit} />
-          : <MainApp user={user} demo={demo} onExit={handleExit} />
+          : <MainApp user={user} demo={demo} onExit={handleExit} onReauthenticated={setUser} />
       ) : (
         <>
           <Welcome onConnect={() => setAuthOpen(true)} onDemo={(role) => {
@@ -1469,8 +1947,13 @@ const styles = StyleSheet.create({
   shiftTitle: { fontSize: 18, fontWeight: '700', color: colors.text, marginTop: 2 },
   shiftLive: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panelSoft },
   shiftLiveText: { fontSize: 12, fontWeight: '600', color: colors.text },
-  offlineBanner: { backgroundColor: colors.warningSoft, borderColor: colors.warning, borderWidth: 1, borderRadius: 8, padding: 10 },
-  offlineBannerText: { fontSize: 12, fontWeight: '600', color: colors.warning },
+  offlineBanner: { backgroundColor: colors.warningSoft, borderColor: colors.warning, borderWidth: 1, borderRadius: 8, padding: 11, gap: 4 },
+  offlineBannerUrgent: { backgroundColor: colors.criticalSoft, borderColor: colors.critical },
+  offlineBannerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  offlineBannerTitle: { fontSize: 13, fontWeight: '700', color: colors.warning, flex: 1 },
+  offlineBannerText: { fontSize: 12, fontWeight: '500', color: colors.text },
+  failedBox: { backgroundColor: colors.criticalSoft, borderColor: colors.critical, borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
+  queueActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   priorityBanner: { backgroundColor: colors.criticalSoft, borderColor: colors.critical, borderWidth: 1, borderRadius: 8, padding: 12, gap: 2 },
   priorityBannerTitle: { fontSize: 13, fontWeight: '700', color: colors.critical },
   priorityBannerText: { fontSize: 12, color: colors.text },
