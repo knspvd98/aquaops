@@ -48,22 +48,22 @@ export const DEPLOYMENT_PRESETS = Object.freeze({
 });
 
 const environmentNetworkUrl = import.meta.env.VITE_WATER_NETWORK_URL === undefined
-  ? DEPLOYMENT_PRESETS['seattle-demo'].networkUrl
+  ? networkDefaults.networkUrl
   : String(import.meta.env.VITE_WATER_NETWORK_URL || '').trim();
 const environmentNetworkSourceUrl = import.meta.env.VITE_WATER_NETWORK_SOURCE_URL === undefined
-  ? DEPLOYMENT_PRESETS['seattle-demo'].networkSourceUrl
+  ? networkDefaults.networkSourceUrl
   : String(import.meta.env.VITE_WATER_NETWORK_SOURCE_URL || '').trim();
 
 const environmentDeployment = {
   profile: 'environment',
-  name: import.meta.env.VITE_CITY_NAME || 'Seattle',
-  region: import.meta.env.VITE_CITY_REGION || 'Washington, USA',
+  name: import.meta.env.VITE_CITY_NAME || DEPLOYMENT_PRESETS.rudny.name,
+  region: import.meta.env.VITE_CITY_REGION || DEPLOYMENT_PRESETS.rudny.region,
   center: [
-    numberFromEnv(import.meta.env.VITE_MAP_CENTER_LAT, 47.6062),
-    numberFromEnv(import.meta.env.VITE_MAP_CENTER_LNG, -122.3321)
+    numberFromEnv(import.meta.env.VITE_MAP_CENTER_LAT, DEPLOYMENT_PRESETS.rudny.center[0]),
+    numberFromEnv(import.meta.env.VITE_MAP_CENTER_LNG, DEPLOYMENT_PRESETS.rudny.center[1])
   ],
   zoom: numberFromEnv(import.meta.env.VITE_MAP_ZOOM, 13),
-  currency: String(import.meta.env.VITE_CURRENCY || 'USD').toUpperCase(),
+  currency: String(import.meta.env.VITE_CURRENCY || DEPLOYMENT_PRESETS.rudny.currency).toUpperCase(),
   networkUrl: environmentNetworkUrl,
   networkSourceName: import.meta.env.VITE_WATER_NETWORK_SOURCE_NAME || (environmentNetworkUrl ? 'Utility network' : 'No utility network configured'),
   networkSourceUrl: environmentNetworkSourceUrl
@@ -84,7 +84,7 @@ function normalizeDeployment(value) {
   const latitude = Number(value.center?.[0] ?? value.latitude);
   const longitude = Number(value.center?.[1] ?? value.longitude);
   const zoom = Number(value.zoom);
-  const inferredCurrency = /kazakhstan/i.test(region) ? 'KZT' : (import.meta.env.VITE_CURRENCY || 'USD');
+  const inferredCurrency = /kazakhstan/i.test(region) ? 'KZT' : (import.meta.env.VITE_CURRENCY || DEPLOYMENT_PRESETS.rudny.currency);
   const currency = String(value.currency || inferredCurrency).trim().toUpperCase();
   if (!name) throw new Error('City or service area name is required.');
   if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) throw new Error('Latitude must be between -90 and 90.');

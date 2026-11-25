@@ -1,0 +1,73 @@
+:root {
+  --bg: #f4f5f6;
+  --accent: #19597b;
+  --accent-hover: #124761;
+  --accent-soft: #e8f1f6;
+}
+.sidebar {background:#192d38;color:#eff4f5;border-right:0}
+.brand,.sidebar__footer {border-color:#344852}
+.brand {gap:12px}
+.brand strong {font-size:17px;letter-spacing:-.4px}
+.brand small,.sidebar__footer small {color:#a9b9be}
+.brand__mark {background:#357895;border-radius:4px}
+.nav-item {color:#d3dcdf;border-radius:3px}
+.nav-group {color:#a7b6bd;font-size:10px;margin-top:20px}
+.nav-icon {color:#9db0ba}
+.nav-item:hover,.profile-button:hover {color:white;background:#2b424f}
+.nav-item.is-active {background:#344d5b;color:white;box-shadow:inset 3px 0 #9bd3ed}
+.nav-item.is-active .nav-icon {color:#c8e7f2}
+.nav-item b {background:#35505e;color:#e6eff4}
+.sync-card i {background:#8cc4ad}
+.profile-button {color:inherit}
+.topbar__context > span {font-size:12px;color:var(--muted-strong)}
+.topbar h1 {font-size:19px;letter-spacing:-.5px}
+.topbar p:empty {display:none}
+.content:has([data-section="desk"].is-active) {padding:0}
+.desk-layout {display:grid;grid-template-columns:minmax(295px,.78fr) minmax(325px,1.22fr);min-height:calc(100vh - 58px);background:#fff}
+.desk-inbox {min-width:0;border-right:1px solid #c7d2d8}
+.desk-queue-head {display:flex;align-items:baseline;gap:10px;padding:26px 22px 14px}
+.desk-queue-head h2,.desk-file h2 {margin:0;font-weight:620;letter-spacing:-.65px}
+.desk-queue-head h2 {font-size:25px}
+.desk-queue-head output {font-size:16px;color:var(--muted)}
+#desk-search {display:block;width:calc(100% - 44px);height:38px;margin:0 22px 12px;padding:0 11px;border:1px solid #b9c5cb;border-radius:4px;background:#fff}
+.desk-filters {display:flex;gap:6px;padding:0 22px 15px}
+.desk-filters button {padding:5px 8px;border:1px solid transparent;border-radius:3px;background:transparent;color:#52616a;cursor:pointer;font-size:12px}
+.desk-filters button[aria-pressed="true"] {background:#e5eef4;border-color:#c4d7e3;color:#144a68}
+.desk-list {border-top:1px solid #c7d2d8}
+.desk-row {display:grid;width:100%;gap:3px;text-align:left;background:white;border:0;border-bottom:1px solid #dce2e5;padding:16px 22px;cursor:pointer}
+.desk-row:hover {background:#f4f7f9}
+.desk-row[aria-pressed="true"] {background:#edf4f8;box-shadow:inset 4px 0 #245f82}
+.desk-row-meta,.desk-file-meta {display:flex;align-items:baseline;justify-content:space-between;gap:9px;color:#5d6e78;font-size:11px;font-variant-numeric:tabular-nums}
+.desk-row-meta > :first-child,.desk-file-meta > :first-child {font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.desk-priority {font-size:11px;text-transform:capitalize}
+.desk-priority.critical {color:#a13525;font-weight:700}
+.desk-priority.high {color:#8e5911;font-weight:650}
+.desk-row strong {font-size:16px;color:#193442}
+.desk-row-address {font-size:13px;color:#334955}
+.desk-row small {margin-top:3px;color:#566875}
+.desk-empty {padding:0 22px}
+.desk-detail {min-width:0;background:#fff}
+.desk-map {position:relative;isolation:isolate;height:clamp(235px,38vh,440px);background:#e7edee}
+.desk-file {padding:23px clamp(18px,2.4vw,40px);max-width:900px}
+.desk-file h2 {font-size:27px;color:#162e3b;margin:11px 0 2px}
+.desk-address {color:#384e5c;font-size:16px;margin:0}
+#desk-description {font-size:15px;line-height:1.5;margin:18px 0;color:#253d48;overflow-wrap:anywhere}
+.desk-assignment {display:flex;align-items:end;gap:10px;padding:16px 0;border-block:1px solid #d7dfe2}
+.desk-assignment > div {flex:1;min-width:0}
+.desk-assignment label {display:block;font-size:12px;font-weight:600;margin-bottom:5px}
+.desk-assignment select {width:100%;min-height:36px;border:1px solid #b9c5cb;border-radius:4px;background:white;padding:4px 7px}
+.desk-assignment button {min-height:36px}
+.desk-links {display:flex;gap:18px;padding-top:12px}
+@media(min-width:1000px) {
+  .desk-inbox {display:flex;flex-direction:column;height:calc(100vh - 58px)}
+  .desk-list {min-height:0;overflow-y:auto}
+}
+@media(max-width:760px) {
+  .desk-layout {grid-template-columns:1fr}
+  .desk-inbox {border-right:0}
+  .desk-list {max-height:270px;overflow-y:auto}
+  .desk-detail {border-top:2px solid #b7c6cf}
+  .desk-map {height:210px}
+  .topbar .topbar__actions {flex-wrap:wrap}
+  .desk-queue-head {padding-top:16px}
+}
