@@ -8,7 +8,7 @@ export function getSessionToken() {
   return sessionToken;
 }
 
-async function apiRequest(path, options = {}) {
+export async function apiRequest(path, options = {}) {
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const response = await fetch(`${appConfig.apiUrl}${path}`, {
     ...options,

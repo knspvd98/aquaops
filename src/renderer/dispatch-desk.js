@@ -1,4 +1,5 @@
 import L from 'leaflet';
+import { mountIncidentRegister } from './incident-register.ts';
 import { appConfig } from './config.js';
 import { mountReportLog, reportLogMarkup } from './report-log.js';
 import { PRIORITIES, STATUS_LABELS, formatRelativeTime } from './domain.js';
@@ -6,7 +7,7 @@ import { PRIORITIES, STATUS_LABELS, formatRelativeTime } from './domain.js';
 export const deskMarkup = `
   <div class="desk-layout">
     <section class="desk-inbox">
-      <header class="desk-queue-head"><h2>Open work</h2><output id="desk-count"></output></header>
+      <header class="desk-queue-head"><h2>Open work</h2><button id="incident-register" type="button" class="text-button" hidden>Incidents</button><output id="desk-count"></output></header>
       <input id="desk-search" type="search" aria-label="Search open work" placeholder="Search address, report or reference">
       <div class="desk-filters" aria-label="Queue filter">
         <button type="button" data-scope="all" aria-pressed="true">All</button>
@@ -16,7 +17,7 @@ export const deskMarkup = `
       <div class="desk-list" id="desk-list"></div>
     </section>
     <section class="desk-detail" aria-label="Selected work order">
-      <div class="desk-map" id="desk-map" aria-label="Map of open work orders"></div>
+      <button class="desk-map-expand text-button" type="button" id="desk-expand">Expand map</button><div class="desk-map" id="desk-map" aria-label="Map of open work orders"></div>
       <div class="desk-file" id="desk-file">
         <div class="desk-file-meta"><span id="desk-ref"></span><span id="desk-status"></span></div>
         <h2 id="desk-title"></h2><p class="desk-address" id="desk-address"></p>
@@ -44,6 +45,25 @@ export function mountDispatchDesk(section, { assign, edit, thread }) {
   let orders = [], crews = [], selected = '', scope = 'all', pending = false;
   let map, pins, mapSignature = '', lastFocus = '', detailKey = '', listKey = '';
 
+  const updateRegister = mountIncidentRegister(section, () => orders, () => selected);
+  const expand = find('expand');
+  expand.onclick = () => {
+    const active = section.classList.toggle('desk-map-expanded');
+    expand.textContent = active ? 'Back to queue' : 'Expand map';
+    map?.invalidateSize();
+  };
+  document.addEventListener('keydown', event => {
+    if (!section.classList.contains('is-active') || document.querySelector('dialog[open]') ||
+        event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input,textarea,select,[contenteditable]')) return;
+    if (event.key === '/') { event.preventDefault(); search.focus(); }
+    if (event.key === 'Escape' && section.classList.contains('desk-map-expanded')) expand.click();
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const rows = [...list.querySelectorAll('[data-order]')];
+      const current = rows.findIndex(row => row.dataset.order === selected);
+      const next = rows[current + (event.key === 'ArrowDown' ? 1 : -1)];
+      if (next) { event.preventDefault(); choose(next.dataset.order); list.querySelector('[data-order="'+selected+'"]')?.focus(); }
+    }
+  });
   function choose(id) {
     selected = id;
     draw();
@@ -60,6 +80,7 @@ export function mountDispatchDesk(section, { assign, edit, thread }) {
       a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const item = queue.find(row => row.id === selected) || queue[0];
     selected = item?.id || '';
+    updateRegister();
     selectReportLog(item);
     find('count').textContent = String(queue.length);
     const rowsKey = JSON.stringify([selected, queue.map(r => [r.id,r.address,r.category,r.reference,r.priority,r.status,r.assignedCrewId,r.updatedAt]),crews.map(c => [c.id,c.name])]);

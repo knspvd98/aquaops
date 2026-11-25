@@ -794,6 +794,7 @@ function createApp(options = {}) {
   });
 
   require('./gis/routes').registerAddressRoutes(app, db, authenticate, requireStaff);
+  require('./incidents/routes').registerIncidents(app, db, authenticate, requireStaff, writeAudit);
   require('./report-log').registerReportLog(app, db, authenticate, requireStaff, writeAudit);
 
   app.get('/api/crews', authenticate, (req, res) => {
@@ -2266,6 +2267,10 @@ function createApp(options = {}) {
         SELECT * FROM outages WHERE id = ? AND organization_id = ?
       `).get(req.params.id, req.user.organization_id);
       if (!existing) return res.status(404).json({ error: 'Outage not found.' });
+      if (existing.incident_id && (req.body.status !== undefined && req.body.status !== existing.status ||
+          req.body.address !== undefined && req.body.address !== existing.address)) {
+        return res.status(409).json({error: 'Manage restoration and affected addresses in the incident register.'});
+      }
       const item = validate.outage({ ...serialize.outage(existing), ...req.body });
       const now = new Date().toISOString();
       db.prepare(`
