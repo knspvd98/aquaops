@@ -7,6 +7,7 @@ The PyQt dispatcher maintained household reports, district-wide outages, chat an
 | Register a report, assign a crew, change status | Work-order form and protected work-order routes | API tests cover resident intake, dispatcher assignment and crew access |
 | Search a city address and use its coordinates | District import, address and nearest-point routes, pickers on work orders, assets and outages | GIS API integration test imports the fictional district twice and checks search, distance and tenant scope |
 | Inspect records on the map | Configurable service area and operational map | Rudny preset available. Address points carry no pipe topology |
+| Record several calls about one repair | Related resident reports on the dispatch desk | Repeated submissions are idempotent and audited. The browser test logs a second caller against the original work order and verifies only one crew job exists |
 | Manage a multi-address outage | Outage records with a location and impact count | Need zone membership, linked incidents and per-address restoration history |
 | Review conversations and send updates | Report threads, general support and mobile notifications | Telegram transport from the original dispatcher still needs integration |
 | Review history and hand over work | Archive filters, audit events and operational analytics | Shift handover export and staffing calendar remain open |

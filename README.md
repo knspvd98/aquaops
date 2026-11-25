@@ -4,7 +4,7 @@ AquaOps is an open, vendor-neutral operations workspace for water utilities. It 
 
 ![Dispatch desk with a work queue, service map and crew assignment](docs/assets/dispatch-desk.png)
 
-The dispatch desk opens with active reports ordered by urgency. Choose a report or map point to inspect its location, assign an available field crew, or open its conversation. New installations start with Rudny as the service area. Operators can configure another city, organization and approved GIS layers.
+The dispatch desk opens with active reports ordered by urgency. Choose a report or map point to inspect its location, assign an available field crew, or open its conversation. When another resident calls about the same repair, log their address and report on the existing work order. Reports are timestamped and audited. New installations start with Rudny as the service area. Operators can configure another city, organization and approved GIS layers.
 
 The repository is intentionally generic: branding, service area, map center, API address, and utility network source are configuration values rather than hard-coded organization details. It can operate in any country; an approved pipe-network layer is useful but not required.
 

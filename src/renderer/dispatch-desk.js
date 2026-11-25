@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import { appConfig } from './config.js';
+import { mountReportLog, reportLogMarkup } from './report-log.js';
 import { PRIORITIES, STATUS_LABELS, formatRelativeTime } from './domain.js';
 
 export const deskMarkup = `
@@ -24,6 +25,7 @@ export const deskMarkup = `
         <select id="desk-crew"></select></div><button class="button button--primary" id="desk-assign" type="button">Assign crew</button></div>
         <div class="desk-links"><button class="text-button" id="desk-edit">Open full record</button>
         <button class="text-button" id="desk-thread">Open conversation</button></div>
+        ${reportLogMarkup}
       </div>
     </section>
   </div>`;
@@ -38,6 +40,7 @@ function label(tag, text, className) {
 export function mountDispatchDesk(section, { assign, edit, thread }) {
   const find = id => section.querySelector('#desk-' + id);
   const list = find('list'), crew = find('crew'), search = find('search');
+  const selectReportLog = mountReportLog(section.querySelector('.report-log'));
   let orders = [], crews = [], selected = '', scope = 'all', pending = false;
   let map, pins, mapSignature = '', lastFocus = '', detailKey = '', listKey = '';
 
@@ -57,6 +60,7 @@ export function mountDispatchDesk(section, { assign, edit, thread }) {
       a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const item = queue.find(row => row.id === selected) || queue[0];
     selected = item?.id || '';
+    selectReportLog(item);
     find('count').textContent = String(queue.length);
     const rowsKey = JSON.stringify([selected, queue.map(r => [r.id,r.address,r.category,r.reference,r.priority,r.status,r.assignedCrewId,r.updatedAt]),crews.map(c => [c.id,c.name])]);
     if (rowsKey !== listKey) {

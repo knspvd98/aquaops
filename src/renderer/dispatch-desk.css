@@ -71,3 +71,13 @@
   .topbar .topbar__actions {flex-wrap:wrap}
   .desk-queue-head {padding-top:16px}
 }
+.report-log {margin-top:14px;padding-top:12px;border-top:1px solid #d7dfe2}
+.report-log summary {width:fit-content;cursor:pointer;color:var(--accent);font-weight:600}
+.report-log form,.report-log label {display:grid;gap:5px}
+.report-log form {gap:11px}
+.report-log form button {justify-self:start}
+.report-log input,.report-log textarea {width:100%;padding:6px 8px;border:1px solid #b9c5cb;border-radius:4px}
+.report-log ol {padding-left:18px}
+.report-log li {padding-block:6px;overflow-wrap:anywhere}
+.report-log li p {margin:2px 0}
+.report-log-feedback {color:var(--muted-strong)}

@@ -309,6 +309,20 @@ function applyVersionedMigrations(db) {
       db.prepare('INSERT INTO schema_migrations VALUES (8, ?, ?)').run('district address catalog', now);
     })();
   }
+  if (version < 9) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE resident_reports (
+          id TEXT PRIMARY KEY, work_order_id TEXT NOT NULL REFERENCES work_orders(id),
+          actor_id TEXT NOT NULL REFERENCES users(id), submission_key TEXT NOT NULL,
+          address TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL,
+          UNIQUE(actor_id, submission_key)
+        );
+        CREATE INDEX resident_reports_by_order ON resident_reports(work_order_id, created_at DESC);
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (9, ?, ?)').run('related resident reports', now);
+    })();
+  }
 }
 
 function migrate(db) {
