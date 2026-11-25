@@ -81,3 +81,37 @@
 .report-log li {padding-block:6px;overflow-wrap:anywhere}
 .report-log li p {margin:2px 0}
 .report-log-feedback {color:var(--muted-strong)}
+.desk-detail {position:relative}
+.desk-map-expand {position:absolute;right:12px;top:12px;z-index:500;background:white;padding:6px 12px;border:1px solid #aab9bf;border-radius:3px}
+.desk-map-expanded .desk-inbox,.desk-map-expanded .desk-file {display:none}
+.desk-map-expanded .desk-layout {display:block}
+.desk-map-expanded .desk-map {height:calc(100vh - 148px);min-height:400px}
+.incident-register {width:min(900px,94vw);max-height:90vh;color:#20343e;border:1px solid #718491;padding:0;border-radius:5px}
+.incident-register::backdrop {background:#142b3880}
+.incident-register header,.incident-register footer {display:flex;align-items:center;justify-content:space-between;padding:12px 20px;background:#edf3f5;gap:1em}
+.incident-register h2,.incident-register h3 {margin:0}
+.incident-register button,.incident-register select,.incident-register input,.incident-register textarea {font:inherit;padding:6px 8px;border:1px solid #a4b6c0;border-radius:3px;background:white;color:inherit}
+.incident-register button {cursor:pointer}
+.incident-layout {display:grid;grid-template-columns:minmax(180px,30%) 1fr}
+.incident-layout aside,.incident-layout article {padding:18px;min-width:0}
+.incident-layout aside {background:#f5f7f8;border-right:1px solid #cfdbdf}
+.incident-register form,.incident-register label {display:grid;gap:5px;margin:8px 0;min-width:0}
+.incident-register [hidden] {display:none}
+.incident-register details {border-top:1px solid #d4dbdf;padding:8px 0}
+.incident-register summary {cursor:pointer;font-weight:600}
+.incident-register article p {margin:6px 0}
+.incident-register article p button {margin-inline-start:8px}
+@media(max-width:640px){.incident-layout{grid-template-columns:1fr}.incident-register{width:96vw}.incident-layout aside{border:0}}
+
+.incident-register[open] {display:flex;flex-direction:column;width:min(1000px,95vw);overflow:hidden;box-shadow:0 14px 55px #17334238}
+.incident-register > header {flex:none;position:static;min-height:48px;background:#183d4b;color:white}
+.incident-register > header button {color:white;background:transparent;border-color:#73909b;line-height:1.1}
+.incident-register > footer {flex:none;border-top:1px solid #cbd7db}
+.incident-layout {overflow:auto;min-height:0;grid-template-columns:minmax(180px,26%) 1fr}
+.incident-register [data-count] {color:#45616b;margin:5px 0 15px}
+.incident-register [data-work] {border-left:3px solid #578995;padding-left:9px;margin-bottom:18px}
+.incident-register summary {padding:4px 0}
+.incident-register form button {justify-self:start;background:#edf3f4;border-color:#849ea7}
+.incident-register [data-action=new] button {background:#245667;color:white;border-color:#245667}
+.incident-register [data-close-incident] {margin-top:14px}
+@media(max-width:640px){.incident-layout{grid-template-columns:1fr}.incident-register select[size]{height:65px}}

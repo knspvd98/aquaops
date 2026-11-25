@@ -323,6 +323,12 @@ function applyVersionedMigrations(db) {
       db.prepare('INSERT INTO schema_migrations VALUES (9, ?, ?)').run('related resident reports', now);
     })();
   }
+  if (version < 10) {
+    db.transaction(() => {
+      db.exec(fs.readFileSync(path.join(__dirname, 'incidents/schema.sql'), 'utf8'));
+      db.prepare('INSERT INTO schema_migrations VALUES (10, ?, ?)').run('incidents and restoration register', now);
+    })();
+  }
 }
 
 function migrate(db) {

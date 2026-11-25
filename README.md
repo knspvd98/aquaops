@@ -10,6 +10,10 @@ The repository is intentionally generic: branding, service area, map center, API
 
 > **Current status:** production-oriented pilot build. Tenant isolation, versioned migrations, mobile push delivery, background field location, and offline report queuing are implemented and tested. Internet-facing operation still requires managed infrastructure, signing, monitoring, backups, and a deployment-specific security review. See [release readiness](docs/RELEASE_READINESS.md).
 
+## Incident coordination
+
+In the signed-in dispatch desk, select a work order and open **Incidents**. The register suggests active incidents sharing its address. Staff can group multiple work orders, inspect the calls associated with them, and record an interruption by address or imported district. Each address has its own restoration timestamp. Service stays interrupted until every address is restored. Dispatchers can leave a handover note for another staff member to acknowledge. A revision check prevents concurrent operators from silently overwriting each other.
+
 ## What is included
 
 Dispatchers can select an address from their utility’s own catalog when recording a work order, outage or asset. The selected address supplies the map coordinates. [Address import guide](docs/address-import.md)
