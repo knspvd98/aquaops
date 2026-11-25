@@ -1,7 +1,33 @@
 const { app, BrowserWindow, session, shell } = require('electron');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
+const distIndexPath = path.join(__dirname, '../../dist/index.html');
+const distIndexUrl = pathToFileURL(distIndexPath).href;
+
+function isTrustedAppUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (isDevelopment) {
+      const devUrl = new URL(process.env.VITE_DEV_SERVER_URL);
+      return parsed.origin === devUrl.origin;
+    }
+    return parsed.protocol === 'file:' && parsed.href.split('#')[0].split('?')[0] === distIndexUrl;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeExternalHttpsUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Creates the dispatcher window with the renderer isolated from Node.js.
@@ -30,29 +56,27 @@ function createWindow() {
 
   // Keep arbitrary pages outside the privileged Electron window.
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) shell.openExternal(url);
+    if (isSafeExternalHttpsUrl(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
 
   window.webContents.on('will-navigate', (event, url) => {
-    const allowedOrigin = isDevelopment
-      ? new URL(process.env.VITE_DEV_SERVER_URL).origin
-      : 'file://';
-    if (!url.startsWith(allowedOrigin)) event.preventDefault();
+    if (!isTrustedAppUrl(url)) event.preventDefault();
+  });
+
+  window.webContents.on('will-redirect', (event, url) => {
+    if (!isTrustedAppUrl(url)) event.preventDefault();
   });
 
   if (isDevelopment) {
     window.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    window.loadFile(path.join(__dirname, '../../dist/index.html'));
+    window.loadFile(distIndexPath);
   }
 }
 
 app.whenReady().then(() => {
-  const trustedRenderer = (webContents) => {
-    const url = webContents?.getURL() || '';
-    return isDevelopment ? url.startsWith(process.env.VITE_DEV_SERVER_URL) : url.startsWith('file://');
-  };
+  const trustedRenderer = (webContents) => isTrustedAppUrl(webContents?.getURL() || '');
   session.defaultSession.setPermissionCheckHandler((webContents, permission) =>
     permission === 'geolocation' && trustedRenderer(webContents));
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) =>

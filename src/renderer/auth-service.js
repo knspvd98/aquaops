@@ -19,8 +19,26 @@ export async function apiRequest(path, options = {}) {
     }
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || `Request failed (${response.status}).`);
+  if (!response.ok) {
+    const err = new Error(payload.error || `Request failed (${response.status}).`);
+    err.status = response.status;
+    err.code = payload.code || '';
+    err.current = payload.current || null;
+    throw err;
+  }
   return payload;
+}
+
+function clearClientSensitiveStorage() {
+  try {
+    const toRemove = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('aquaops.intake.')) toRemove.push(k);
+    }
+    toRemove.forEach((k) => sessionStorage.removeItem(k));
+    localStorage.removeItem('aquaops.deployment.v1');
+  } catch { /* ignore storage restrictions */ }
 }
 
 export async function observeSession(callback) {
@@ -45,6 +63,7 @@ export async function observeSession(callback) {
   } catch (error) {
     sessionToken = '';
     sessionStorage.removeItem(TOKEN_KEY);
+    clearClientSensitiveStorage();
     callback({ mode: 'api', user: null, profile: null, error });
   }
   return () => {};
@@ -81,6 +100,7 @@ export async function signOut() {
   }
   sessionToken = '';
   sessionStorage.removeItem(TOKEN_KEY);
+  clearClientSensitiveStorage();
 }
 
 export async function changePassword(currentPassword, newPassword) {

@@ -1,168 +1,686 @@
 import L from 'leaflet';
-import { mountIncidentRegister } from './incident-register.ts';
 import { appConfig } from './config.js';
 import { mountReportLog, reportLogMarkup } from './report-log.js';
-import { PRIORITIES, STATUS_LABELS, formatRelativeTime } from './domain.js';
+import {
+  PRIORITIES,
+  PRIORITY_LABELS,
+  STATUS_LABELS,
+  formatRelativeTime
+} from './domain.js';
+import {
+  addWorkOrderChecklistItem,
+  getAddressHistory,
+  getIncidentDetail,
+  getWorkOrderAudit,
+  getWorkOrderChecklist,
+  mutateIncident,
+  toggleWorkOrderChecklistItem
+} from './data-store.js';
+
+const SLA_MINUTES = { critical: 60, high: 240, normal: 1440, low: 2880 };
 
 export const deskMarkup = `
-  <div class="desk-layout">
-    <section class="desk-inbox">
-      <header class="desk-queue-head"><h2>Open work</h2><button id="incident-register" type="button" class="text-button" hidden>Incidents</button><output id="desk-count"></output></header>
-      <input id="desk-search" type="search" aria-label="Search open work" placeholder="Search address, report or reference">
-      <div class="desk-filters" aria-label="Queue filter">
+  <div class="desk-layout" id="desk-layout">
+    <section class="desk-inbox" aria-label="Work order queue">
+      <header class="desk-queue-head">
+        <div class="desk-queue-head__left">
+          <h2>Open work</h2>
+          <output id="desk-count">0</output>
+        </div>
+        <button id="incident-register" type="button" class="text-button">Incidents</button>
+      </header>
+      <div class="desk-search-wrap">
+        <input id="desk-search" type="search" aria-label="Search open work" placeholder="Search address, ref, or caller (/)" />
+      </div>
+      <div class="desk-filters" role="group" aria-label="Queue filter">
         <button type="button" data-scope="all" aria-pressed="true">All</button>
         <button type="button" data-scope="waiting" aria-pressed="false">Unassigned</button>
         <button type="button" data-scope="urgent" aria-pressed="false">High priority</button>
+        <button type="button" data-scope="overdue" aria-pressed="false">Overdue</button>
+        <button type="button" data-scope="mine" aria-pressed="false">My queue</button>
       </div>
       <div class="desk-list" id="desk-list"></div>
     </section>
-    <section class="desk-detail" aria-label="Selected work order">
-      <button class="desk-map-expand text-button" type="button" id="desk-expand">Expand map</button><div class="desk-map" id="desk-map" aria-label="Map of open work orders"></div>
+
+    <div class="desk-resizer" data-resize="queue" role="separator" aria-orientation="vertical" aria-label="Resize queue panel"></div>
+
+    <section class="desk-map-pane" aria-label="Operational service map">
+      <div class="desk-map-bar">
+        <div class="desk-map-layers" aria-label="Map layers">
+          <label><input type="checkbox" data-desk-layer="workOrders" checked />Orders</label>
+          <label><input type="checkbox" data-desk-layer="outages" checked />Outages</label>
+          <label><input type="checkbox" data-desk-layer="crews" checked />Crews</label>
+          <label><input type="checkbox" data-desk-layer="assets" />Assets</label>
+        </div>
+        <div class="inline-actions">
+          <select id="desk-district-filter" class="desk-map-district" aria-label="Filter map by district">
+            <option value="">All districts</option>
+          </select>
+          <button class="desk-map-expand" type="button" id="desk-expand">Expand map</button>
+        </div>
+      </div>
+      <div class="desk-map" id="desk-map" aria-label="Map of open work orders"></div>
+    </section>
+
+    <div class="desk-resizer" data-resize="inspector" role="separator" aria-orientation="vertical" aria-label="Resize inspector panel"></div>
+
+    <section class="desk-detail" aria-label="Selected work order inspector">
+      <div class="desk-empty" id="desk-empty-inspector" hidden>Select a work order from the queue or map to inspect details.</div>
       <div class="desk-file" id="desk-file">
-        <div class="desk-file-meta"><span id="desk-ref"></span><span id="desk-status"></span></div>
-        <h2 id="desk-title"></h2><p class="desk-address" id="desk-address"></p>
+        <div>
+          <div class="desk-file-meta">
+            <span id="desk-ref" class="mono"></span>
+            <span id="desk-status"></span>
+          </div>
+          <h2 id="desk-title"></h2>
+          <p class="desk-address" id="desk-address"></p>
+          <div class="desk-coords" id="desk-coords"></div>
+        </div>
+
         <p id="desk-description"></p>
-        <div class="desk-assignment"><div><label for="desk-crew">Field crew</label>
-        <select id="desk-crew"></select></div><button class="button button--primary" id="desk-assign" type="button">Assign crew</button></div>
-        <div class="desk-links"><button class="text-button" id="desk-edit">Open full record</button>
-        <button class="text-button" id="desk-thread">Open conversation</button></div>
+
+        <div class="desk-assignment">
+          <div>
+            <label for="desk-crew">Field crew</label>
+            <select id="desk-crew"></select>
+          </div>
+          <button class="button button--primary" id="desk-assign" type="button">Assign crew</button>
+        </div>
+
+        <div class="desk-toolbar">
+          <button class="button button--secondary button--sm" id="desk-edit" type="button">Open full record</button>
+          <button class="button button--ghost button--sm" id="desk-thread" type="button">Conversation</button>
+          <button class="button button--ghost button--sm" id="desk-open-incident" type="button">Incident</button>
+        </div>
+
+        <div id="desk-duplicate-suggestions" hidden></div>
+
+        <div class="desk-section" id="desk-checklist-section">
+          <div class="desk-section__head">
+            <h3>Field checklist</h3>
+            <span id="desk-checklist-progress" class="mono" style="font-size:11px;color:var(--muted)">0/0</span>
+          </div>
+          <div class="checklist-items" id="desk-checklist-items"></div>
+          <form class="checklist-add" id="desk-checklist-form">
+            <input name="label" maxlength="200" placeholder="Add field task…" aria-label="Add checklist item" />
+            <button type="submit" class="button button--ghost button--sm">Add</button>
+          </form>
+        </div>
+
         ${reportLogMarkup}
+
+        <details class="report-log" id="desk-audit-details">
+          <summary>Activity timeline</summary>
+          <div class="timeline-list" id="desk-audit-list" style="margin-top:8px"></div>
+        </details>
       </div>
     </section>
   </div>`;
 
-function label(tag, text, className) {
+function el(tag, text, className) {
   const node = document.createElement(tag);
-  node.textContent = text;
+  if (text !== undefined) node.textContent = text;
   if (className) node.className = className;
   return node;
 }
 
-export function mountDispatchDesk(section, { assign, edit, thread }) {
-  const find = id => section.querySelector('#desk-' + id);
-  const list = find('list'), crew = find('crew'), search = find('search');
-  const selectReportLog = mountReportLog(section.querySelector('.report-log'));
-  let orders = [], crews = [], selected = '', scope = 'all', pending = false;
-  let map, pins, mapSignature = '', lastFocus = '', detailKey = '', listKey = '';
+function isOverdue(order) {
+  if (['resolved', 'closed'].includes(order.status)) return false;
+  const targetMin = SLA_MINUTES[order.priority] || 1440;
+  const deadline = order.dueAt
+    ? new Date(order.dueAt).getTime()
+    : new Date(order.createdAt).getTime() + targetMin * 60_000;
+  return Date.now() > deadline;
+}
 
-  const updateRegister = mountIncidentRegister(section, () => orders, () => selected);
+function escapeHtml(text) {
+  const node = document.createElement('span');
+  node.textContent = String(text || '');
+  return node.innerHTML;
+}
+
+export function mountDispatchDesk(section, { assign, edit, thread, openIncidents, onRefresh, getCurrentUserId }) {
+  const find = (id) => section.querySelector('#desk-' + id);
+  const layout = find('layout');
+  const list = find('list');
+  const crew = find('crew');
+  const search = find('search');
+  const districtFilter = find('district-filter');
+  const selectReportLog = mountReportLog(section.querySelector('.report-log'));
+
+  let orders = [];
+  let latestQueue = [];
+  let crews = [];
+  let outages = [];
+  let locations = [];
+  let assets = [];
+  let selected = '';
+  let scope = 'all';
+  let pending = false;
+  let map;
+  let orderLayer;
+  let outageLayer;
+  let crewLayer;
+  let assetLayer;
+  let mapSignature = '';
+  let lastFocus = '';
+  let detailKey = '';
+  let listKey = '';
+  let inspectorOrderId = '';
+  const layerState = { workOrders: true, outages: true, crews: true, assets: false };
+
+  // Resizable panels (Queue & Inspector)
+  section.querySelectorAll('.desk-resizer').forEach((handle) => {
+    handle.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      handle.classList.add('is-dragging');
+      const target = handle.dataset.resize;
+      const startX = event.clientX;
+      const currentVal = parseInt(
+        getComputedStyle(layout).getPropertyValue(target === 'queue' ? '--desk-queue-width' : '--desk-inspector-width') || (target === 'queue' ? '320' : '360'),
+        10
+      );
+      const onMove = (e) => {
+        const delta = e.clientX - startX;
+        const next = target === 'queue'
+          ? Math.max(250, Math.min(440, currentVal + delta))
+          : Math.max(280, Math.min(480, currentVal - delta));
+        layout.style.setProperty(target === 'queue' ? '--desk-queue-width' : '--desk-inspector-width', `${next}px`);
+        map?.invalidateSize();
+      };
+      const onUp = () => {
+        handle.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  });
+
   const expand = find('expand');
   expand.onclick = () => {
     const active = section.classList.toggle('desk-map-expanded');
-    expand.textContent = active ? 'Back to queue' : 'Expand map';
-    map?.invalidateSize();
+    expand.textContent = active ? 'Back to 3-pane' : 'Expand map';
+    setTimeout(() => map?.invalidateSize(), 60);
   };
-  document.addEventListener('keydown', event => {
+
+  section.querySelector('#incident-register').onclick = () => openIncidents?.(selected);
+  find('open-incident').onclick = () => {
+    const item = orders.find((r) => r.id === selected);
+    openIncidents?.(selected, item?.incidentId || '');
+  };
+
+  section.querySelectorAll('[data-desk-layer]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      layerState[cb.dataset.deskLayer] = cb.checked;
+      mapSignature = '';
+      draw();
+    });
+  });
+
+  districtFilter.addEventListener('change', () => {
+    mapSignature = '';
+    draw();
+  });
+
+  document.addEventListener('keydown', (event) => {
     if (!section.classList.contains('is-active') || document.querySelector('dialog[open]') ||
         event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input,textarea,select,[contenteditable]')) return;
     if (event.key === '/') { event.preventDefault(); search.focus(); }
     if (event.key === 'Escape' && section.classList.contains('desk-map-expanded')) expand.click();
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const rows = [...list.querySelectorAll('[data-order]')];
-      const current = rows.findIndex(row => row.dataset.order === selected);
+      const current = rows.findIndex((row) => row.dataset.order === selected);
       const next = rows[current + (event.key === 'ArrowDown' ? 1 : -1)];
-      if (next) { event.preventDefault(); choose(next.dataset.order); list.querySelector('[data-order="'+selected+'"]')?.focus(); }
+      if (next) {
+        event.preventDefault();
+        choose(next.dataset.order);
+        list.querySelector(`[data-order="${selected}"]`)?.focus();
+      }
     }
   });
+
   function choose(id) {
     selected = id;
     draw();
   }
+
+  async function loadInspectorExtras(order) {
+    const checklistWrap = find('checklist-items');
+    const progressEl = find('checklist-progress');
+    const dupWrap = find('duplicate-suggestions');
+    const auditWrap = find('audit-list');
+    if (!order) return;
+
+    // 1. Load Checklist
+    try {
+      const items = await getWorkOrderChecklist(order.id);
+      if (selected !== order.id) return;
+      const done = items.filter((c) => c.completed).length;
+      progressEl.textContent = `${done}/${items.length}`;
+      if (!items.length) {
+        checklistWrap.replaceChildren(el('p', 'No field tasks yet.', 'report-log-feedback'));
+      } else {
+        checklistWrap.replaceChildren(...items.map((item) => {
+          const row = el('label', undefined, `checklist-row${item.completed ? ' is-done' : ''}`);
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = item.completed;
+          cb.onchange = async () => {
+            const nextChecked = cb.checked;
+            cb.disabled = true;
+            try {
+              await toggleWorkOrderChecklistItem(order.id, item.id, nextChecked);
+              await loadInspectorExtras(order);
+            } catch (error) {
+              cb.checked = !nextChecked;
+              progressEl.textContent = error.message || 'Update failed';
+            } finally { cb.disabled = false; }
+          };
+          row.append(cb, el('span', item.label));
+          return row;
+        }));
+      }
+    } catch {
+      checklistWrap.replaceChildren(el('p', 'Checklist unavailable.', 'report-log-feedback'));
+    }
+
+    // 2. Smart Duplicate / Related Incident Suggestions (only if not already linked to an incident)
+    dupWrap.hidden = true;
+    dupWrap.replaceChildren();
+    if (!order.incidentId) {
+      try {
+        const history = await getAddressHistory({
+          address: order.address,
+          district: order.district,
+          category: order.category,
+          lat: order.location?.lat ?? '',
+          lng: order.location?.lng ?? '',
+          assetId: order.assetId || ''
+        });
+        if (selected !== order.id) return;
+        const candidates = history.candidates || [];
+        if (candidates.length) {
+          dupWrap.hidden = false;
+          const top = candidates[0];
+          const card = el('div', undefined, 'duplicate-card');
+          const head = el('div', undefined, 'duplicate-card__head');
+          head.append(
+            el('strong', `Possible related incident: ${top.reference}`),
+            el('span', `${top.score}% match`, 'mono')
+          );
+          const title = el('div', top.title);
+          const reasons = el('div', undefined, 'duplicate-reasons');
+          top.reasons.forEach((reason) => reasons.append(el('span', reason, 'duplicate-reason')));
+          const linkBtn = el('button', 'Link work order to incident', 'button button--secondary button--sm');
+          linkBtn.type = 'button';
+          linkBtn.onclick = async () => {
+            linkBtn.disabled = true;
+            try {
+              const incDetail = await getIncidentDetail(top.id);
+              await mutateIncident(top.id, { action: 'link', orderId: order.id, revision: incDetail.revision });
+              await onRefresh?.();
+              openIncidents?.(order.id, top.id);
+            } catch (error) {
+              linkBtn.disabled = false;
+              linkBtn.textContent = error.message;
+            }
+          };
+          card.append(head, title, reasons, linkBtn);
+          dupWrap.append(card);
+        }
+      } catch {
+        // Ignore offline/demo errors
+      }
+    }
+
+    // 3. Activity timeline
+    try {
+      const events = await getWorkOrderAudit(order.id);
+      if (selected !== order.id) return;
+      if (!events.length) {
+        auditWrap.replaceChildren(el('p', 'No activity events recorded.', 'report-log-feedback'));
+      } else {
+        auditWrap.replaceChildren(...events.slice(0, 10).map((ev) => {
+          const item = el('div', undefined, 'timeline-item');
+          item.append(
+            el('strong', `${ev.action.replaceAll('_', ' ')} · ${ev.actor?.displayName || 'System'}`),
+            el('small', new Date(ev.createdAt).toLocaleString())
+          );
+          return item;
+        }));
+      }
+    } catch {
+      auditWrap.replaceChildren();
+    }
+  }
+
+  find('checklist-form').onsubmit = async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const label = form.elements.label.value.trim();
+    const order = orders.find((r) => r.id === selected);
+    if (!label || !order) return;
+    form.elements.label.disabled = true;
+    try {
+      await addWorkOrderChecklistItem(order.id, label);
+      form.reset();
+      await loadInspectorExtras(order);
+    } catch (error) {
+      find('checklist-progress').textContent = error.message || 'Could not add task';
+    } finally {
+      form.elements.label.disabled = false;
+    }
+  };
+
+  function renderMapLayers(queue) {
+    if (!map) return;
+    orderLayer.clearLayers();
+    outageLayer.clearLayers();
+    crewLayer.clearLayers();
+    assetLayer.clearLayers();
+
+    const zoom = map.getZoom();
+
+    // 1. Work Orders (with simple grid clustering when zoomed out < 14 and > 4 items)
+    if (layerState.workOrders) {
+      const mappable = queue.filter((r) => r.location);
+      if (zoom < 14 && mappable.length > 4) {
+        const cellDeg = zoom < 11 ? 0.04 : 0.012;
+        const clusters = new Map();
+        for (const row of mappable) {
+          const key = `${Math.floor(row.location.lat / cellDeg)}:${Math.floor(row.location.lng / cellDeg)}`;
+          const bucket = clusters.get(key) || [];
+          bucket.push(row);
+          clusters.set(key, bucket);
+        }
+        for (const group of clusters.values()) {
+          if (group.length === 1) {
+            const row = group[0];
+            const active = row.id === selected;
+            L.circleMarker([row.location.lat, row.location.lng], {
+              radius: active ? 9 : 6,
+              color: '#FFFFFF',
+              weight: 2,
+              fillColor: active ? '#B42318' : row.priority === 'critical' ? '#B42318' : '#176B87',
+              fillOpacity: 1
+            }).bindTooltip(el('span', `${row.reference} · ${row.category}`))
+              .on('click', () => choose(row.id))
+              .addTo(orderLayer);
+          } else {
+            const avgLat = group.reduce((s, r) => s + r.location.lat, 0) / group.length;
+            const avgLng = group.reduce((s, r) => s + r.location.lng, 0) / group.length;
+            const icon = L.divIcon({
+              className: 'map-cluster',
+              html: `<span>${group.length}</span>`,
+              iconSize: [30, 30],
+              iconAnchor: [15, 15]
+            });
+            L.marker([avgLat, avgLng], { icon })
+              .bindTooltip(el('span', `${group.length} work orders — click to zoom`))
+              .on('click', () => map.setView([avgLat, avgLng], Math.min(16, zoom + 2)))
+              .addTo(orderLayer);
+          }
+        }
+      } else {
+        for (const row of mappable) {
+          const active = row.id === selected;
+          L.circleMarker([row.location.lat, row.location.lng], {
+            radius: active ? 10 : 7,
+            color: '#FFFFFF',
+            weight: 2,
+            fillColor: active ? '#B42318' : row.priority === 'critical' ? '#B42318' : row.priority === 'high' ? '#A66321' : '#176B87',
+            fillOpacity: 1
+          }).bindTooltip(el('span', `${row.reference} · ${row.category} · ${row.address}`))
+            .on('click', () => choose(row.id))
+            .addTo(orderLayer);
+        }
+      }
+    }
+
+    // 2. Active Outages
+    if (layerState.outages) {
+      outages.filter((o) => o.location && !['resolved', 'cancelled'].includes(o.status)).forEach((o) => {
+        L.circleMarker([o.location.lat, o.location.lng], {
+          radius: 12,
+          color: '#B42318',
+          weight: 2,
+          fillColor: '#B42318',
+          fillOpacity: 0.22
+        }).bindPopup(`<strong>${escapeHtml(o.title)}</strong><br>${escapeHtml(o.address)}<br>${o.outageType === 'planned' ? 'Planned' : 'Emergency'} · ${o.impactedCustomers} customers`)
+          .addTo(outageLayer);
+      });
+    }
+
+    // 3. Field Crews (with staleness & accuracy transparency)
+    if (layerState.crews) {
+      locations.filter((loc) => loc.location && loc.crewId).forEach((loc) => {
+        const ageMin = Math.round((Date.now() - new Date(loc.recordedAt).getTime()) / 60_000);
+        const stale = ageMin > 240;
+        const label = (loc.crewName || loc.displayName || 'CR').split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase();
+        const icon = L.divIcon({
+          className: `map-marker ${stale ? 'map-marker--crew-stale' : 'map-marker--crew'}`,
+          html: `<span>${escapeHtml(label)}</span>`,
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+        L.marker([loc.location.lat, loc.location.lng], { icon })
+          .bindPopup(
+            `<strong>${escapeHtml(loc.crewName || loc.displayName)}</strong><br>` +
+            `${escapeHtml(loc.crewStatus || 'active')} · ${Number(loc.activeAssignments || 0)} open<br>` +
+            `GPS ${stale ? 'STALE' : 'Updated'} ${ageMin}m ago${loc.accuracy ? ` (±${Math.round(loc.accuracy)}m)` : ''}`
+          )
+          .addTo(crewLayer);
+      });
+    }
+
+    // 4. Network Assets
+    if (layerState.assets) {
+      assets.filter((a) => a.location).forEach((a) => {
+        const icon = L.divIcon({
+          className: 'map-marker map-marker--asset',
+          html: `<span>${escapeHtml(a.type.slice(0, 1).toUpperCase())}</span>`,
+          iconSize: [20, 20],
+          iconAnchor: [10, 10]
+        });
+        L.marker([a.location.lat, a.location.lng], { icon })
+          .bindPopup(`<strong>${escapeHtml(a.code)}</strong><br>${escapeHtml(a.name)}<br>Condition: ${escapeHtml(a.condition)}`)
+          .addTo(assetLayer);
+      });
+    }
+  }
+
   function draw() {
     if (!section.classList.contains('is-active')) return;
-    const open = orders.filter(item => !['resolved', 'closed'].includes(item.status));
+    const open = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
+
+    // Populate district filter choices dynamically (compare actual values, not just count)
+    const districts = [...new Set(open.map((o) => o.district).filter(Boolean))].sort();
+    const currentDistrict = districtFilter.value;
+    const existingDistrictValues = [...districtFilter.options].slice(1).map((o) => o.value).join('\0');
+    if (existingDistrictValues !== districts.join('\0')) {
+      const districtOptions = [new Option('All districts', ''), ...districts.map((d) => new Option(d, d))];
+      districtFilter.replaceChildren(...districtOptions);
+      districtFilter.value = districts.includes(currentDistrict) ? currentDistrict : '';
+    }
+
     const query = search.value.trim().toLowerCase();
-    const queue = open.filter(item =>
+    const uid = getCurrentUserId?.() || '';
+    const queue = open.filter((item) =>
       (scope !== 'waiting' || !item.assignedCrewId) &&
       (scope !== 'urgent' || ['high', 'critical'].includes(item.priority)) &&
-      [item.address, item.category, item.reference, item.description].join(' ').toLowerCase().includes(query)
-    ).sort((a, b) => PRIORITIES.indexOf(b.priority) - PRIORITIES.indexOf(a.priority) ||
-      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    const item = queue.find(row => row.id === selected) || queue[0];
+      (scope !== 'overdue' || isOverdue(item)) &&
+      (scope !== 'mine' || item.assignedDispatcherId === uid) &&
+      (!districtFilter.value || item.district === districtFilter.value) &&
+      [item.address, item.district, item.category, item.reference, item.description, item.reporterName]
+        .filter(Boolean).join(' ').toLowerCase().includes(query)
+    ).sort((a, b) =>
+      PRIORITIES.indexOf(b.priority) - PRIORITIES.indexOf(a.priority) ||
+      a.createdAt.localeCompare(b.createdAt) ||
+      a.id.localeCompare(b.id)
+    );
+
+    const item = queue.find((row) => row.id === selected) || queue[0];
     selected = item?.id || '';
-    updateRegister();
     selectReportLog(item);
     find('count').textContent = String(queue.length);
-    const rowsKey = JSON.stringify([selected, queue.map(r => [r.id,r.address,r.category,r.reference,r.priority,r.status,r.assignedCrewId,r.updatedAt]),crews.map(c => [c.id,c.name])]);
+
+    const rowsKey = JSON.stringify([
+      selected,
+      queue.map((r) => [r.id, r.address, r.category, r.reference, r.priority, r.status, r.assignedCrewId, r.updatedAt, r.checklistCompleted, r.checklistTotal]),
+      crews.map((c) => [c.id, c.name])
+    ]);
     if (rowsKey !== listKey) {
       const focusedId = document.activeElement?.dataset.order;
       listKey = rowsKey;
-      const rows = queue.map(row => {
+      const rows = queue.map((row) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'desk-row';
         button.dataset.order = row.id;
+        button.dataset.priority = row.priority;
         button.setAttribute('aria-pressed', String(row.id === selected));
-        const meta = label('span', '', 'desk-row-meta');
-        meta.append(label('span', row.reference), label('span', row.priority, 'desk-priority ' + row.priority));
-        button.append(meta, label('strong', row.category), label('span', row.address, 'desk-row-address'),
-          label('small', [STATUS_LABELS[row.status], crews.find(c => c.id === row.assignedCrewId)?.name || 'Unassigned'].join(' · ')));
+
+        const meta = el('span', '', 'desk-row-meta');
+        meta.append(
+          el('span', row.reference, 'desk-row-ref'),
+          el('span', PRIORITY_LABELS[row.priority] || row.priority, `desk-priority ${row.priority}`)
+        );
+        const foot = el('span', '', 'desk-row-foot');
+        const crewName = crews.find((c) => c.id === row.assignedCrewId)?.name || 'Unassigned';
+        foot.append(
+          el('span', `${STATUS_LABELS[row.status] || row.status} · ${crewName}`),
+          isOverdue(row) ? el('span', 'Overdue', 'desk-row-overdue') : el('span', formatRelativeTime(row.updatedAt))
+        );
+        button.append(
+          meta,
+          el('strong', row.category),
+          el('span', [row.address, row.district].filter(Boolean).join(' · '), 'desk-row-address'),
+          foot
+        );
         button.onclick = () => choose(row.id);
         return button;
       });
       list.replaceChildren(...rows);
-      if (focusedId) rows.find(row => row.dataset.order === focusedId)?.focus({preventScroll:true});
-      if (!queue.length) list.append(label('p', open.length ? 'No matching work orders.' : 'No open work orders.', 'desk-empty'));
+      if (focusedId) rows.find((row) => row.dataset.order === focusedId)?.focus({ preventScroll: true });
+      if (!queue.length) {
+        list.append(el('p', open.length ? 'No matching work orders.' : 'No open work orders.', 'desk-empty'));
+      }
     }
+
     find('file').hidden = !item;
+    find('empty-inspector').hidden = Boolean(item);
+
+    latestQueue = queue;
     if (!map) {
-      map = L.map(find('map'), {scrollWheelZoom:false}).setView(appConfig.city.center, appConfig.city.zoom);
-      L.tileLayer(appConfig.map.tileUrl, {maxZoom:19, attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(map);
-      pins = L.layerGroup().addTo(map);
+      map = L.map(find('map'), { scrollWheelZoom: true, zoomControl: false }).setView(appConfig.city.center, appConfig.city.zoom);
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+      L.tileLayer(appConfig.map.tileUrl, {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+      }).addTo(map);
+      outageLayer = L.layerGroup().addTo(map);
+      assetLayer = L.layerGroup().addTo(map);
+      orderLayer = L.layerGroup().addTo(map);
+      crewLayer = L.layerGroup().addTo(map);
+      map.on('zoomend', () => renderMapLayers(latestQueue));
     }
     requestAnimationFrame(() => map.invalidateSize());
-    const spatialKey = JSON.stringify([selected, queue.map(r => [r.id,r.location,r.reference])]);
+
+    const spatialKey = JSON.stringify([
+      selected,
+      layerState,
+      districtFilter.value,
+      queue.map((r) => [r.id, r.location, r.priority, r.reference]),
+      outages.map((o) => [o.id, o.status, o.location]),
+      assets.map((a) => [a.id, a.condition, a.location]),
+      locations.map((l) => [l.userId, l.recordedAt])
+    ]);
     if (spatialKey !== mapSignature) {
       mapSignature = spatialKey;
-      pins.clearLayers();
-      for (const row of queue.filter(r => r.location)) {
-        const active = row.id === selected;
-        const marker = L.circleMarker([row.location.lat, row.location.lng], {
-          radius:active ? 9 : 6, color:'#fff', weight:2, fillColor:active ? '#a63219' : '#174d70', fillOpacity:1
-        }).addTo(pins);
-        marker.bindTooltip(label('span', row.reference));
-        marker.on('click', () => choose(row.id));
-      }
-      const focus = JSON.stringify([selected,item?.location]);
+      renderMapLayers(queue);
+      const focus = JSON.stringify([selected, item?.location]);
       if (focus !== lastFocus) {
         lastFocus = focus;
-        if (item?.location) map.setView([item.location.lat,item.location.lng], 15, {animate:false});
-        else map.setView(appConfig.city.center, appConfig.city.zoom, {animate:false});
+        if (item?.location) map.setView([item.location.lat, item.location.lng], 15, { animate: false });
+        else map.setView(appConfig.city.center, appConfig.city.zoom, { animate: false });
       }
     }
-    if (!item) { detailKey = ''; return; }
-    find('ref').textContent = item.reference;
-    find('status').textContent = STATUS_LABELS[item.status] + ' · ' + formatRelativeTime(item.updatedAt);
+
+    if (!item) {
+      detailKey = '';
+      inspectorOrderId = '';
+      return;
+    }
+
+    find('ref').textContent = `${item.reference} · rev ${item.revision || 1}`;
+    find('status').textContent = `${STATUS_LABELS[item.status] || item.status} · ${formatRelativeTime(item.updatedAt)}`;
     find('title').textContent = item.category;
-    find('address').textContent = item.address + (item.location ? '' : ' · Coordinates pending');
+    find('address').textContent = [item.address, item.district].filter(Boolean).join(' · ');
+    find('coords').textContent = item.location
+      ? `${item.location.lat.toFixed(5)}, ${item.location.lng.toFixed(5)} · Verified GIS point`
+      : 'Coordinates pending — open full record to geocode';
     find('description').textContent = item.description;
-    const key = JSON.stringify([item.id,item.assignedCrewId,crews.map(c => [c.id,c.name,c.status])]);
+    find('open-incident').textContent = item.incidentId ? 'Open linked incident' : 'Coordinate incident';
+
+    const key = JSON.stringify([item.id, item.assignedCrewId, item.revision, crews.map((c) => [c.id, c.name, c.status])]);
     if (key !== detailKey) {
       detailKey = key;
-      crew.replaceChildren(new Option('Select a crew', ''));
-      for (const c of crews.filter(c => c.status !== 'offline' || c.id === item.assignedCrewId)) {
-        const option = new Option(c.name + ' · ' + c.status.replaceAll('_',' '), c.id);
+      crew.replaceChildren(new Option('Select a field crew', ''));
+      for (const c of crews.filter((c) => c.status !== 'offline' || c.id === item.assignedCrewId)) {
+        const option = new Option(`${c.name} · ${c.status.replaceAll('_', ' ')}`, c.id);
         option.disabled = c.status === 'offline';
         crew.add(option);
       }
       crew.value = item.assignedCrewId || '';
     }
     find('assign').disabled = pending || !crew.value || crew.value === item.assignedCrewId;
+
+    if (inspectorOrderId !== item.id) {
+      inspectorOrderId = item.id;
+      loadInspectorExtras(item);
+    }
   }
 
   search.addEventListener('input', draw);
-  section.querySelectorAll('[data-scope]').forEach(button => button.onclick = () => {
-    scope = button.dataset.scope;
-    section.querySelectorAll('[data-scope]').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
-    draw();
+  section.querySelectorAll('[data-scope]').forEach((button) => {
+    button.onclick = () => {
+      scope = button.dataset.scope;
+      section.querySelectorAll('[data-scope]').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
+      draw();
+    };
   });
   crew.onchange = draw;
-  find('edit').onclick = () => { const item = orders.find(r => r.id === selected); if (item) edit(item); };
-  find('thread').onclick = () => thread(selected);
-  find('assign').onclick = async event => {
-    pending = true;
-    try { await assign(selected, crew.value, event.currentTarget); }
-    finally { pending = false; draw(); }
+  find('edit').onclick = () => {
+    const item = orders.find((r) => r.id === selected);
+    if (item) edit(item);
   };
-  return (newOrders, newCrews) => { orders = newOrders; crews = newCrews; draw(); };
+  find('thread').onclick = () => thread(selected);
+  find('assign').onclick = async (event) => {
+    const item = orders.find((r) => r.id === selected);
+    if (!item) return;
+    pending = true;
+    try {
+      await assign(selected, crew.value, event.currentTarget, item.revision);
+    } finally {
+      pending = false;
+      draw();
+    }
+  };
+
+  return {
+    update(snapshot) {
+      orders = snapshot.workOrders || [];
+      crews = snapshot.crews || [];
+      outages = snapshot.outages || [];
+      locations = snapshot.locations || [];
+      assets = snapshot.assets || [];
+      draw();
+    },
+    selectOrder(id) {
+      selected = id;
+      draw();
+    }
+  };
 }

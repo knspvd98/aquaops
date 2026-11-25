@@ -7,6 +7,7 @@ let networkLayer;
 let workOrderLayer;
 let outageLayer;
 let operationalLocationLayer;
+let assetLayer;
 let currentAbortController;
 let moveTimer;
 let crewDispatchMap;
@@ -15,6 +16,7 @@ let crewDispatchJobLayer;
 let crewDispatchRouteLayer;
 let crewDispatchHasFit = false;
 let lastFocusedCrewId = '';
+let cachedMapData = { workOrders: [], outages: [], operationalLocations: [], assets: [] };
 
 function markerIcon(kind, label = '') {
   const safeLabel = String(label).replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase();
@@ -52,7 +54,7 @@ function arcGisQueryUrl(bounds) {
 async function refreshNetwork(onStatus) {
   if (!appConfig.map.networkUrl) {
     networkLayer?.clearLayers();
-    onStatus?.('idle', 'No utility network configured — operational markers remain available');
+    onStatus?.('idle', 'No public utility pipe layer configured — operational layers remain active');
     return;
   }
   if (!map || !map.hasLayer(networkLayer)) return;
@@ -81,13 +83,14 @@ export function initializeOperationsMap(element, onStatus) {
   L.control.zoom({ position: 'bottomright' }).addTo(map);
   L.tileLayer(appConfig.map.tileUrl, {
     maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors'
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
   }).addTo(map);
 
   networkLayer = L.geoJSON(null, {
-    style: { color: '#176b87', weight: 2.25, opacity: 0.72 }
+    style: { color: '#176B87', weight: 2.25, opacity: 0.72 }
   });
   if (appConfig.map.networkUrl) networkLayer.addTo(map);
+  assetLayer = L.layerGroup().addTo(map);
   workOrderLayer = L.layerGroup().addTo(map);
   outageLayer = L.layerGroup().addTo(map);
   operationalLocationLayer = L.layerGroup().addTo(map);
@@ -95,6 +98,14 @@ export function initializeOperationsMap(element, onStatus) {
   map.on('moveend', () => {
     clearTimeout(moveTimer);
     moveTimer = setTimeout(() => refreshNetwork(onStatus), 280);
+  });
+  map.on('zoomend', () => {
+    renderMapData(
+      cachedMapData.workOrders,
+      cachedMapData.outages,
+      cachedMapData.operationalLocations,
+      cachedMapData.assets
+    );
   });
   refreshNetwork(onStatus);
   return map;
@@ -104,37 +115,87 @@ export function resizeOperationsMap() {
   setTimeout(() => map?.invalidateSize(), 80);
 }
 
-export function renderMapData(workOrders, outages, operationalLocations = []) {
+export function renderMapData(workOrders, outages, operationalLocations = [], assets = []) {
+  cachedMapData = { workOrders, outages, operationalLocations, assets };
   if (!map) return;
   workOrderLayer.clearLayers();
   outageLayer.clearLayers();
   operationalLocationLayer.clearLayers();
+  assetLayer.clearLayers();
 
-  workOrders.filter((item) => item.location).forEach((item) => {
-    L.marker([item.location.lat, item.location.lng], { icon: markerIcon('work-order') })
-      .bindPopup(`<strong>${escapeText(item.reference)}</strong><br>${escapeText(item.address)}<br>${escapeText(item.status)}`)
-      .addTo(workOrderLayer);
-  });
+  const zoom = map.getZoom();
+  const mappableOrders = workOrders.filter((item) => item.location);
+  if (zoom < 14 && mappableOrders.length > 5) {
+    const cellDeg = zoom < 11 ? 0.04 : 0.012;
+    const clusters = new Map();
+    mappableOrders.forEach((item) => {
+      const key = `${Math.floor(item.location.lat / cellDeg)}:${Math.floor(item.location.lng / cellDeg)}`;
+      const bucket = clusters.get(key) || [];
+      bucket.push(item);
+      clusters.set(key, bucket);
+    });
+    for (const group of clusters.values()) {
+      if (group.length === 1) {
+        const item = group[0];
+        L.marker([item.location.lat, item.location.lng], { icon: markerIcon('work-order') })
+          .bindPopup(`<strong>${escapeText(item.reference)}</strong><br>${escapeText(item.address)}<br>${escapeText(item.status)}`)
+          .addTo(workOrderLayer);
+      } else {
+        const avgLat = group.reduce((s, r) => s + r.location.lat, 0) / group.length;
+        const avgLng = group.reduce((s, r) => s + r.location.lng, 0) / group.length;
+        const icon = L.divIcon({ className: 'map-cluster', html: `<span>${group.length}</span>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+        L.marker([avgLat, avgLng], { icon })
+          .on('click', () => map.setView([avgLat, avgLng], Math.min(16, zoom + 2)))
+          .addTo(workOrderLayer);
+      }
+    }
+  } else {
+    mappableOrders.forEach((item) => {
+      L.marker([item.location.lat, item.location.lng], { icon: markerIcon('work-order') })
+        .bindPopup(`<strong>${escapeText(item.reference)}</strong><br>${escapeText(item.address)}<br>${escapeText(item.status)}`)
+        .addTo(workOrderLayer);
+    });
+  }
 
-  outages.filter((item) => item.location && item.status !== 'resolved').forEach((item) => {
-    L.marker([item.location.lat, item.location.lng], { icon: markerIcon('outage') })
-      .bindPopup(`<strong>${escapeText(item.title)}</strong><br>${escapeText(item.address)}`)
+  outages.filter((item) => item.location && !['resolved', 'cancelled'].includes(item.status)).forEach((item) => {
+    const progress = item.restorationProgress;
+    const progText = progress?.total ? `<br>${progress.restored}/${progress.total} restored` : '';
+    L.marker([item.location.lat, item.location.lng], { icon: markerIcon('outage', '!') })
+      .bindPopup(`<strong>${escapeText(item.title)}</strong><br>${escapeText(item.address)}${progText}`)
       .addTo(outageLayer);
   });
 
   operationalLocations.filter((item) => item.location).forEach((item) => {
+    const ageMin = Math.round((Date.now() - new Date(item.recordedAt).getTime()) / 60_000);
+    const stale = ageMin > 240;
     const role = item.crewName || item.role === 'crew' ? 'Field responder' : 'Dispatcher';
     const details = item.crewName
       ? `${escapeText(item.crewName)} · ${escapeText(item.crewStatus || 'status unknown')} · ${Number(item.activeAssignments || 0)} active`
       : escapeText(item.role);
-    L.marker([item.location.lat, item.location.lng], { icon: markerIcon('staff') })
-      .bindPopup(`<strong>${escapeText(item.displayName)}</strong><br>${role}<br>${details}<br>Updated ${escapeText(new Date(item.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}`)
+    const accuracy = item.accuracy ? ` (±${Math.round(item.accuracy)} m)` : '';
+    L.marker([item.location.lat, item.location.lng], { icon: markerIcon(stale ? 'crew-stale' : 'staff') })
+      .bindPopup(
+        `<strong>${escapeText(item.displayName)}</strong><br>${role}<br>${details}<br>` +
+        `${stale ? 'Stale position · ' : ''}Updated ${ageMin}m ago${accuracy}`
+      )
       .addTo(operationalLocationLayer);
+  });
+
+  assets.filter((item) => item.location).forEach((item) => {
+    L.marker([item.location.lat, item.location.lng], { icon: markerIcon('asset', item.type.slice(0, 1)) })
+      .bindPopup(`<strong>${escapeText(item.code)}</strong><br>${escapeText(item.name)}<br>${escapeText(item.condition)} · ${escapeText(item.status)}`)
+      .addTo(assetLayer);
   });
 }
 
 export function setMapLayerVisibility(layerName, visible, onStatus) {
-  const layer = { network: networkLayer, workOrders: workOrderLayer, outages: outageLayer, staffLocations: operationalLocationLayer }[layerName];
+  const layer = {
+    network: networkLayer,
+    workOrders: workOrderLayer,
+    outages: outageLayer,
+    staffLocations: operationalLocationLayer,
+    assets: assetLayer
+  }[layerName];
   if (!map || !layer) return;
   if (visible) layer.addTo(map);
   else map.removeLayer(layer);
@@ -147,7 +208,7 @@ export function initializeCrewDispatchMap(element) {
   L.control.zoom({ position: 'bottomright' }).addTo(crewDispatchMap);
   L.tileLayer(appConfig.map.tileUrl, {
     maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors'
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
   }).addTo(crewDispatchMap);
   crewDispatchJobLayer = L.layerGroup().addTo(crewDispatchMap);
   crewDispatchRouteLayer = L.layerGroup().addTo(crewDispatchMap);
@@ -175,13 +236,16 @@ export function renderCrewDispatchMap(crews, locations, workOrders, selectedCrew
     if (!location) return;
     const active = workOrders.filter((item) => item.assignedCrewId === crew.id && !['resolved', 'closed'].includes(item.status)).length;
     const selected = crew.id === selectedCrewId;
+    const ageMin = Math.round((Date.now() - new Date(location.recordedAt).getTime()) / 60_000);
+    const stale = ageMin > 240;
     const initials = crew.name.split(/\s+/).map((part) => part[0]).join('');
     const marker = L.marker([location.location.lat, location.location.lng], {
-      icon: markerIcon(selected ? 'crew-selected' : 'crew', initials),
+      icon: markerIcon(selected ? 'crew-selected' : stale ? 'crew-stale' : 'crew', initials),
       title: `${crew.name} field crew`,
       alt: `${crew.name} field crew location`
     }).bindPopup(
-      `<strong>${escapeText(crew.name)}</strong><br>${escapeText(crew.lead || 'Crew lead not assigned')} · ${escapeText(crew.vehicle || 'No vehicle')}<br>${active} active assignment${active === 1 ? '' : 's'}<br>Updated ${escapeText(new Date(location.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}`
+      `<strong>${escapeText(crew.name)}</strong><br>${escapeText(crew.lead || 'Crew lead not assigned')} · ${escapeText(crew.vehicle || 'No vehicle')}<br>` +
+      `${active} active assignment${active === 1 ? '' : 's'}<br>${stale ? 'STALE · ' : ''}Updated ${ageMin}m ago`
     );
     marker.addTo(crewDispatchLocationLayer);
     visibleCoordinates.push([location.location.lat, location.location.lng]);
@@ -204,7 +268,7 @@ export function renderCrewDispatchMap(crews, locations, workOrders, selectedCrew
     L.polyline([
       [selectedLocation.lat, selectedLocation.lng],
       [previewLocation.lat, previewLocation.lng]
-    ], { color: '#087e72', weight: 2, opacity: 0.8, dashArray: '6 6' }).addTo(crewDispatchRouteLayer);
+    ], { color: '#176B87', weight: 2, opacity: 0.85, dashArray: '6 6' }).addTo(crewDispatchRouteLayer);
   }
   if (!crewDispatchHasFit && visibleCoordinates.length) {
     crewDispatchMap.fitBounds(visibleCoordinates, { padding: [24, 24], maxZoom: 14 });

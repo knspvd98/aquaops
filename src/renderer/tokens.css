@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Core Operational Control Palette */
+  --bg: #F4F6F8;
+  --surface: #FFFFFF;
+  --surface-subtle: #F8FAFB;
+  --surface-hover: #F1F5F8;
+  --nav-bg: #172B36;
+  --nav-border: #243C4A;
+  --nav-hover: #213A48;
+  --nav-active: #274758;
+  --nav-text: #D3DFE6;
+  --nav-muted: #8FA4B0;
+  --nav-accent: #7CC6DF;
+
+  --text: #16232C;
+  --muted-strong: #435561;
+  --muted: #647580;
+  --border: #DCE3E8;
+  --border-strong: #C3CFD7;
+
+  --accent: #176B87;
+  --accent-hover: #11556C;
+  --accent-soft: #E8F3F7;
+  --accent-border: #B6D6E2;
+
+  --danger: #B42318;
+  --danger-soft: #FEF3F2;
+  --danger-border: #F5C2BE;
+
+  --warning: #A66321;
+  --warning-soft: #FEF6E7;
+  --warning-border: #EED19F;
+
+  --success: #287D65;
+  --success-soft: #ECF8F4;
+  --success-border: #B7DFD2;
+
+  --info: #2C5D8A;
+  --info-soft: #EDF4FB;
+  --info-border: #C2D8EC;
+
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+
+  --shadow-sm: 0 1px 2px rgba(22, 35, 44, 0.06);
+  --shadow-md: 0 6px 20px rgba(22, 35, 44, 0.1);
+  --shadow-lg: 0 18px 48px rgba(22, 35, 44, 0.22);
+
+  --rail-width: 200px;
+  --topbar-height: 54px;
+}
+
+.app-shell.is-rail-collapsed {
+  --rail-width: 64px;
+}

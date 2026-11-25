@@ -8,6 +8,30 @@ export const WORK_ORDER_STATUSES = Object.freeze([
   'closed'
 ]);
 
+export const INCIDENT_STATUSES = Object.freeze([
+  'reported',
+  'verified',
+  'assigned',
+  'in_progress',
+  'awaiting_resources',
+  'resolved',
+  'closed',
+  'reopened',
+  'cancelled'
+]);
+
+export const INCIDENT_STATUS_LABELS = Object.freeze({
+  reported: 'Reported',
+  verified: 'Verified',
+  assigned: 'Assigned',
+  in_progress: 'In progress',
+  awaiting_resources: 'Awaiting resources',
+  resolved: 'Resolved',
+  closed: 'Closed',
+  reopened: 'Reopened',
+  cancelled: 'Cancelled'
+});
+
 export const PRIORITIES = Object.freeze(['low', 'normal', 'high', 'critical']);
 export const WORK_ORDER_CATEGORIES = Object.freeze([
   'Leak',
@@ -34,6 +58,13 @@ export const PRIORITY_LABELS = Object.freeze({
   normal: 'Normal',
   high: 'High',
   critical: 'Critical'
+});
+
+export const OUTAGE_STATUS_LABELS = Object.freeze({
+  scheduled: 'Scheduled',
+  active: 'Active',
+  resolved: 'Restored',
+  cancelled: 'Cancelled'
 });
 
 export function createReference(date = new Date(), suffix = '') {
@@ -67,6 +98,7 @@ export function normalizeWorkOrder(input, now = new Date()) {
     category: WORK_ORDER_CATEGORIES.includes(input.category) ? input.category : 'Other',
     description: description.slice(0, 2000),
     address: address.slice(0, 240),
+    district: String(input.district || '').trim().slice(0, 120),
     reporterName: String(input.reporterName || '').trim().slice(0, 120),
     reporterPhone: String(input.reporterPhone || '').trim().slice(0, 40),
     priority,
@@ -75,6 +107,9 @@ export function normalizeWorkOrder(input, now = new Date()) {
     assignedDispatcherId: String(input.assignedDispatcherId || '').trim().slice(0, 80),
     assetId: String(input.assetId || '').trim().slice(0, 80),
     serviceAccountId: String(input.serviceAccountId || '').trim().slice(0, 80),
+    resolutionNotes: String(input.resolutionNotes || '').trim().slice(0, 2000),
+    materialsUsed: String(input.materialsUsed || '').trim().slice(0, 1000),
+    dueAt: String(input.dueAt || '').trim().slice(0, 40),
     source: ['mobile', 'phone', 'web', 'sensor'].includes(input.source) ? input.source : 'web',
     location: normalizeLocation(input.location),
     createdBy: String(input.createdBy || 'dispatcher').slice(0, 128),
@@ -94,10 +129,18 @@ export function normalizeOutage(input, now = new Date()) {
     title: title.slice(0, 160),
     address: address.slice(0, 240),
     reason: String(input.reason || '').trim().slice(0, 1000),
-    status: ['scheduled', 'active', 'resolved'].includes(input.status) ? input.status : 'active',
+    outageType: input.outageType === 'planned' ? 'planned' : 'emergency',
+    status: ['scheduled', 'active', 'resolved', 'cancelled'].includes(input.status) ? input.status : 'active',
     impactedCustomers: Math.max(0, Number(input.impactedCustomers) || 0),
     startAt: input.startAt || now.toISOString(),
+    scheduledStartAt: input.scheduledStartAt || '',
+    actualStartAt: input.actualStartAt || '',
     estimatedRestoreAt: input.estimatedRestoreAt || '',
+    revisedRestoreAt: input.revisedRestoreAt || '',
+    actualRestoreAt: input.actualRestoreAt || '',
+    affectedDistricts: Array.isArray(input.affectedDistricts) ? input.affectedDistricts : [],
+    incidentId: String(input.incidentId || '').trim().slice(0, 80) || '',
+    linkedWorkOrderId: String(input.linkedWorkOrderId || '').trim().slice(0, 80) || '',
     location: normalizeLocation(input.location),
     createdAt: input.createdAt || now.toISOString(),
     updatedAt: now.toISOString()

@@ -1,6 +1,9 @@
 import './app.css';
 import './dispatch-desk.css';
+import { iconSvg } from './icons.js';
+import { createDraftManager } from './draft-service.js';
 import { deskMarkup, mountDispatchDesk } from './dispatch-desk.js';
+import { incidentWorkspaceMarkup, mountIncidentWorkspace } from './incident-workspace.js';
 import { attachAddressPicker } from './address-picker.js';
 import {
   DEPLOYMENT_PRESETS,
@@ -9,6 +12,7 @@ import {
   saveDeploymentConfig
 } from './config.js';
 import {
+  OUTAGE_STATUS_LABELS,
   PRIORITIES,
   PRIORITY_LABELS,
   STATUS_LABELS,
@@ -22,14 +26,18 @@ import {
   assignWorkOrderToCrew,
   autoAssignWorkOrder,
   autoRouteWorkOrder,
+  cancelOutage,
   createAdminUser,
   deleteWorkOrderAttachment,
+  exportOperationsAnalytics,
+  getAddressHistory,
   getAdminUsers,
   getAssetEvents,
   getAssignmentSuggestion,
   getDispatcherSuggestion,
   getNotificationPreferences,
   getOperationsAnalytics,
+  getOutageDetails,
   getServiceAccountDetails,
   getSupportMessages,
   getWorkOrderAttachments,
@@ -42,6 +50,7 @@ import {
   removeOperationalLocation,
   resetAdminUserPassword,
   resetDemoData,
+  restoreOutageAddress,
   saveOutage,
   saveAdminCrew,
   saveAsset,
@@ -72,6 +81,7 @@ import {
 const state = {
   session: null,
   workOrders: [],
+  incidents: [],
   assets: [],
   outages: [],
   crews: [],
@@ -88,6 +98,8 @@ const state = {
   adminLoaded: false,
   analytics: null,
   analyticsDays: 30,
+  analyticsPriority: 'all',
+  analyticsCategory: 'all',
   activeConversationId: '',
   activeConversationType: 'work_order',
   activeMessages: [],
@@ -96,52 +108,68 @@ const state = {
   crewMapInitialized: false,
   selectedCrewId: '',
   dispatchPreviewWorkOrderId: '',
+  pendingWorkOrderConflict: null,
+  pendingOutageConflict: null,
+  activeOutageDetail: null,
   unsubscribe: null
 };
 
-let updateDesk;
+let deskController;
+let incidentController;
+const draftManager = createDraftManager({
+  getSession: () => state.session,
+  onStatusChange: (msg) => {
+    const label = document.querySelector('#intake-draft-status');
+    if (label) label.textContent = msg;
+  }
+});
 
 const viewMeta = {
   desk: ['Dispatch desk', ''],
-  dashboard: ['Operations overview', 'Monitor service health and today’s response'],
-  workOrders: ['Work orders', 'Triage, assign, and track customer reports'],
-  messages: ['Communications', 'Coordinate clients, dispatchers, and field crews'],
+  incidents: ['Incidents', ''],
+  dashboard: ['Operations overview', 'Service health, active incidents, and shift readiness'],
+  workOrders: ['Work orders', 'Triage, assign, and track service reports'],
+  messages: ['Communications', 'Coordinate residents, dispatchers, and field crews'],
   customers: ['Customer accounts', 'Search service locations, account holders, meters, and report history'],
-  outages: ['Outages', 'Coordinate planned and emergency interruptions'],
+  outages: ['Outages', 'Coordinate emergency and planned service interruptions'],
   network: ['Network map', `Live operations over ${appConfig.city.name} utility data`],
   assets: ['Asset registry', 'Inspect, maintain, and link water network infrastructure'],
-  crews: ['Field crews', 'Locate teams, review workload, and dispatch open work'],
-  analytics: ['Operational performance', 'Demand, service levels, and field capacity'],
-  archive: ['Operations archive', 'Search completed work and resolved interruptions'],
-  settings: ['Preferences', 'Your account, alerts, and workstation'],
-  admin: ['Administration', 'Service area, integrations, and access control']
+  crews: ['Field crews & scheduling', 'Shift capacity, GPS freshness, conflict checks, and dispatch'],
+  analytics: ['Operational reporting', 'Real-time metrics, repeated failures, SLA, and filtered exports'],
+  archive: ['Operations archive', 'Completed work orders and resolved interruptions'],
+  settings: ['Preferences', 'Account, alerts, and workstation security'],
+  admin: ['Administration', 'Service area, GIS integration, and access control']
 };
 
 function mountShell() {
   document.querySelector('#app').innerHTML = `
-    <div class="app-shell">
+    <div class="app-shell" id="app-shell">
       <aside class="sidebar">
         <div class="brand">
-          <span class="brand__mark" aria-hidden="true"><i></i><i></i></span>
-          <div><strong>AquaOps</strong><small>Water operations</small></div>
+          <div class="brand__identity">
+            <span class="brand__mark" aria-hidden="true"><i></i><i></i></span>
+            <div class="brand__text"><strong>AquaOps</strong><small>Water operations</small></div>
+          </div>
+          <button type="button" class="rail-toggle" id="rail-toggle" aria-label="Collapse navigation rail" title="Toggle navigation rail">${iconSvg('collapse', 15)}</button>
         </div>
         <nav class="navigation" aria-label="Main navigation">
           <span class="nav-group">Dispatch</span>
-          <button class="nav-item is-active" data-view="desk"><span class="nav-icon" aria-hidden="true">▤</span>Dispatch desk</button>
-          <button class="nav-item" data-view="dashboard"><span class="nav-icon" aria-hidden="true">⌂</span>Overview</button>
-          <button class="nav-item" data-view="workOrders"><span class="nav-icon" aria-hidden="true">≡</span>Work orders<b id="nav-open-count" aria-label="Open work orders">0</b></button>
-          <button class="nav-item" data-view="messages"><span class="nav-icon" aria-hidden="true">□</span>Messages<b id="nav-message-count" aria-label="Unread messages">0</b></button>
-          <button class="nav-item" data-view="customers"><span class="nav-icon" aria-hidden="true">○</span>Customers</button>
-          <button class="nav-item" data-view="outages"><span class="nav-icon" aria-hidden="true">!</span>Outages</button>
+          <button class="nav-item is-active" data-view="desk" title="Dispatch desk"><span class="nav-icon">${iconSvg('desk')}</span><span class="nav-label">Dispatch desk</span></button>
+          <button class="nav-item" data-view="incidents" title="Incidents"><span class="nav-icon">${iconSvg('incidents')}</span><span class="nav-label">Incidents</span><b id="nav-incident-count" aria-label="Active incidents">0</b></button>
+          <button class="nav-item" data-view="dashboard" title="Overview"><span class="nav-icon">${iconSvg('dashboard')}</span><span class="nav-label">Overview</span></button>
+          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label">Work orders</span><b id="nav-open-count" aria-label="Open work orders">0</b></button>
+          <button class="nav-item" data-view="messages" title="Messages"><span class="nav-icon">${iconSvg('messages')}</span><span class="nav-label">Messages</span><b id="nav-message-count" aria-label="Unread messages">0</b></button>
+          <button class="nav-item" data-view="customers" title="Customers"><span class="nav-icon">${iconSvg('customers')}</span><span class="nav-label">Customers</span></button>
+          <button class="nav-item" data-view="outages" title="Outages"><span class="nav-icon">${iconSvg('outages')}</span><span class="nav-label">Outages</span></button>
           <span class="nav-group">Infrastructure</span>
-          <button class="nav-item" data-view="network"><span class="nav-icon" aria-hidden="true">⌖</span>Network map</button>
-          <button class="nav-item" data-view="assets"><span class="nav-icon" aria-hidden="true">◇</span>Asset registry</button>
-          <button class="nav-item" data-view="crews"><span class="nav-icon" aria-hidden="true">↗</span>Field crews</button>
+          <button class="nav-item" data-view="network" title="Network map"><span class="nav-icon">${iconSvg('network')}</span><span class="nav-label">Network map</span></button>
+          <button class="nav-item" data-view="assets" title="Asset registry"><span class="nav-icon">${iconSvg('assets')}</span><span class="nav-label">Asset registry</span></button>
+          <button class="nav-item" data-view="crews" title="Field crews"><span class="nav-icon">${iconSvg('crews')}</span><span class="nav-label">Field crews</span></button>
           <span class="nav-group">Management</span>
-          <button class="nav-item" data-view="analytics"><span class="nav-icon" aria-hidden="true">⌁</span>Performance</button>
-          <button class="nav-item" data-view="archive"><span class="nav-icon" aria-hidden="true">◷</span>Archive</button>
-          <button class="nav-item" data-view="settings"><span class="nav-icon" aria-hidden="true">·</span>My preferences</button>
-          <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" hidden><span class="nav-icon" aria-hidden="true">⚙</span>Administration</button>
+          <button class="nav-item" data-view="analytics" title="Reporting"><span class="nav-icon">${iconSvg('analytics')}</span><span class="nav-label">Reporting</span></button>
+          <button class="nav-item" data-view="archive" title="Archive"><span class="nav-icon">${iconSvg('archive')}</span><span class="nav-label">Archive</span></button>
+          <button class="nav-item" data-view="settings" title="Preferences"><span class="nav-icon">${iconSvg('settings')}</span><span class="nav-label">Preferences</span></button>
+          <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" title="Administration" hidden><span class="nav-icon">${iconSvg('admin')}</span><span class="nav-label">Administration</span></button>
         </nav>
         <div class="sidebar__footer">
           <div class="sync-card"><i></i><div><strong id="connection-label">Demo workspace</strong><small id="connection-detail">Stored on this device</small></div></div>
@@ -154,17 +182,26 @@ function mountShell() {
 
       <div class="workspace">
         <header class="topbar">
-          <div class="topbar__context"><span id="workspace-context">Demo Water Utility</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
+          <div class="topbar__context"><span class="topbar__org" id="workspace-context">Demo Water Utility</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
+          <div class="command-search" id="command-search">
+            <div class="command-search__input-wrap">
+              ${iconSvg('search', 14)}
+              <input id="global-search-input" type="search" placeholder="Search orders, incidents, outages, assets…" aria-label="Global workspace search" autocomplete="off" />
+              <kbd>⌘K</kbd>
+            </div>
+            <div class="command-search__results" id="global-search-results" hidden></div>
+          </div>
           <div class="topbar__actions">
-            <span class="city-chip"><span id="city-label"></span></span>
-            <button class="button button--ghost" id="refresh-button">Refresh data</button>
+            <span class="city-chip">${iconSvg('location', 13)}<span id="city-label"></span></span>
+            <button class="button button--ghost" id="refresh-button">${iconSvg('refresh', 14)}Refresh</button>
             <button class="button button--secondary auth-action" id="auth-action">Sign in</button>
-            <button class="button button--primary" id="new-work-order">New work order</button>
+            <button class="button button--primary" id="new-work-order">${iconSvg('plus', 14)}New work order</button>
           </div>
         </header>
 
         <main class="content">
           <section class="view is-active" data-section="desk">${deskMarkup}</section>
+          <section class="view" data-section="incidents">${incidentWorkspaceMarkup}</section>
           <section class="view" data-section="dashboard">
             <div class="operations-banner">
               <div><strong>Operations summary</strong><span id="hero-summary">Your operation is loading.</span></div>
@@ -241,10 +278,10 @@ function mountShell() {
           </section>
 
           <section class="view" data-section="outages">
-            <div class="section-actions"><p>Keep interruption windows and restoration estimates current.</p><button class="button button--secondary" id="new-outage">New outage</button></div>
+            <div class="section-actions"><p>Track emergency and planned interruptions, partial address restoration, and resident notifications.</p><button class="button button--primary" id="new-outage">New outage</button></div>
             <article class="panel table-panel">
-              <div class="table-heading"><strong id="outage-result-count">0 outages</strong><span>Click a row to review or update</span></div>
-              <div class="table-scroll"><table class="outage-table"><thead><tr><th>Status</th><th>Incident</th><th>Affected area</th><th>Customers</th><th>Start time</th><th>Est. restoration</th><th>Last update</th></tr></thead><tbody id="outages-table"></tbody></table></div>
+              <div class="table-heading"><strong id="outage-result-count">0 outages</strong><span>Click a row to manage restoration, schedule, or cancel</span></div>
+              <div class="table-scroll"><table class="outage-table"><thead><tr><th>Status</th><th>Type</th><th>Interruption</th><th>Affected area</th><th>Restoration</th><th>Customers</th><th>Start</th><th>Est. / Revised ETA</th></tr></thead><tbody id="outages-table"></tbody></table></div>
               <div class="empty-state" id="outages-empty"><strong>No outages published</strong><p>Create an outage when customers need an interruption notice.</p></div>
             </article>
           </section>
@@ -257,6 +294,7 @@ function mountShell() {
                 <label><input type="checkbox" data-layer="workOrders" checked /><i class="dot-key dot-key--amber"></i>Work orders</label>
                 <label><input type="checkbox" data-layer="outages" checked /><i class="dot-key dot-key--red"></i>Outages</label>
                 <label><input type="checkbox" data-layer="staffLocations" checked /><i class="dot-key dot-key--staff"></i>Field staff</label>
+                <label><input type="checkbox" data-layer="assets" checked /><i class="dot-key dot-key--asset"></i>Assets</label>
                 <button class="map-location-button" id="share-location" type="button">Share my position</button>
               </div>
             </div>
@@ -302,25 +340,33 @@ function mountShell() {
 
           <section class="view" data-section="analytics">
             <div class="analytics-toolbar">
-              <div><strong>Service performance</strong><span id="analytics-range">Loading reporting period…</span></div>
-              <label><span>Period</span><select id="analytics-period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></label>
+              <div><strong>Operational reporting</strong><div style="font-size:11.5px;color:var(--muted)" id="analytics-range">Loading reporting period…</div></div>
+              <div class="analytics-toolbar__controls">
+                <label class="filter"><span>Period</span><select id="analytics-period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></label>
+                <label class="filter"><span>Priority</span><select id="analytics-priority"><option value="all">All priorities</option><option value="critical">Critical</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
+                <label class="filter"><span>Category</span><select id="analytics-category"><option value="all">All categories</option></select></label>
+                <button type="button" class="button button--secondary button--sm" id="export-analytics-csv">${iconSvg('download', 13)}Export CSV</button>
+                <button type="button" class="button button--ghost button--sm" id="export-analytics-json">JSON</button>
+              </div>
             </div>
             <div class="analytics-kpis" id="analytics-kpis" aria-live="polite"></div>
             <div class="analytics-layout">
               <article class="panel analytics-trend">
-                <div class="panel__header"><div><h3>Reports received and resolved</h3><p>Daily volume across the selected period</p></div><div class="chart-legend"><span><i class="chart-key chart-key--received"></i>Received</span><span><i class="chart-key chart-key--resolved"></i>Resolved</span></div></div>
+                <div class="panel__header"><div><h3>Reports received and resolved</h3><p>Daily operational volume across the selected filters</p></div><div class="chart-legend"><span><i class="chart-key chart-key--received"></i>Received</span><span><i class="chart-key chart-key--resolved"></i>Resolved</span></div></div>
                 <div class="volume-chart" id="volume-chart"></div>
               </article>
               <article class="panel analytics-backlog">
-                <div class="panel__header"><div><h3>Current backlog</h3><p>Open work requiring dispatch attention</p></div></div>
-                <div id="backlog-summary"></div>
+                <div class="panel__header"><div><h3>Backlog & asset maintenance</h3><p>Open work, overdue SLA breaches, and asset service status</p></div></div>
+                <div id="backlog-summary" style="padding:12px 14px"></div>
               </article>
               <article class="panel analytics-sla">
                 <div class="panel__header"><div><h3>Service-level performance</h3><p>Resolution targets by priority</p></div></div>
                 <div class="table-scroll"><table><thead><tr><th>Priority</th><th>Target</th><th>Received</th><th>Completed</th><th>Within target</th><th>Open breaches</th></tr></thead><tbody id="sla-table"></tbody></table></div>
               </article>
-              <article class="panel analytics-demand"><div class="panel__header"><div><h3>Demand by issue</h3><p>Report categories in this period</p></div></div><div class="breakdown" id="category-breakdown"></div></article>
-              <article class="panel analytics-workload"><div class="panel__header"><div><h3>Field capacity</h3><p>Active queue and completed work by crew</p></div></div><div class="table-scroll"><table><thead><tr><th>Crew</th><th>Status</th><th>Active</th><th>Resolved</th></tr></thead><tbody id="crew-workload-table"></tbody></table></div></article>
+              <article class="panel analytics-demand"><div class="panel__header"><div><h3>Demand by category</h3><p>Report categories in selected period</p></div></div><div class="breakdown" id="category-breakdown"></div></article>
+              <article class="panel analytics-workload"><div class="panel__header"><div><h3>Field crew workload</h3><p>Active queue and completed work by crew</p></div></div><div class="table-scroll"><table><thead><tr><th>Crew</th><th>Shift</th><th>Status</th><th>Active</th><th>Resolved</th></tr></thead><tbody id="crew-workload-table"></tbody></table></div></article>
+              <article class="panel"><div class="panel__header"><div><h3>Repeated failure locations</h3><p>Addresses with 2 or more reports in the period</p></div></div><div class="table-scroll"><table><thead><tr><th>Address</th><th>District</th><th>Reports</th><th>Categories</th></tr></thead><tbody id="repeated-failures-table"></tbody></table></div></article>
+              <article class="panel"><div class="panel__header"><div><h3>Geographic distribution</h3><p>Operational volume by service district</p></div></div><div class="table-scroll"><table><thead><tr><th>District</th><th>Total</th><th>Open</th><th>Critical</th></tr></thead><tbody id="district-distribution-table"></tbody></table></div></article>
             </div>
           </section>
 
@@ -423,7 +469,16 @@ function mountShell() {
       <form method="dialog" id="work-order-form">
         <input type="hidden" name="id" /><input type="hidden" name="reference" />
         <header><div><span class="eyebrow">Operations queue</span><h2 id="work-order-form-title">New work order</h2></div><button type="button" class="icon-button" data-close="work-order-dialog" aria-label="Close">×</button></header>
-        <div id="intake-draft" hidden><span role="status">Draft saved in this tab.</span> <button type="button" class="text-button" id="discard-intake">Discard draft</button></div>
+        <div id="intake-draft" class="draft-banner" hidden><span id="intake-draft-status" role="status">Draft saved securely.</span> <button type="button" class="text-button" id="discard-intake">Discard draft</button></div>
+        <div id="work-order-conflict" class="conflict-banner" hidden>
+          <strong>Concurrent edit detected</strong>
+          <span id="work-order-conflict-detail"></span>
+          <div class="conflict-banner__actions">
+            <button type="button" class="button button--primary button--sm" id="wo-conflict-apply">Apply my edits to latest revision</button>
+            <button type="button" class="button button--ghost button--sm" id="wo-conflict-reload">Discard & load latest</button>
+          </div>
+        </div>
+        <div id="intake-history-hint" class="draft-banner" style="background:var(--warning-soft);border-color:var(--warning-border);color:var(--warning)" hidden></div>
         <div class="form-grid">
           <label class="field field--wide"><span>Address or affected area</span><input name="address" required maxlength="240" placeholder="Street address, intersection, or service area" /></label>
           <label class="field"><span>Category</span><select name="category"></select></label>
@@ -431,12 +486,14 @@ function mountShell() {
           <label class="field"><span>Status</span><select name="status"></select></label>
           <label class="field"><span>Assigned crew</span><select name="assignedCrewId"><option value="">Unassigned</option></select></label>
           <label class="field"><span>Responsible dispatcher</span><select name="assignedDispatcherId"><option value="">Unassigned</option></select></label>
-          <label class="field field--wide"><span>Related network asset</span><select name="assetId"><option value="">No linked asset</option></select></label>
-          <label class="field field--wide"><span>Description</span><textarea name="description" required minlength="5" maxlength="2000" rows="4" placeholder="Describe the issue and any immediate risks"></textarea></label>
+          <label class="field"><span>Related network asset</span><select name="assetId"><option value="">No linked asset</option></select></label>
+          <label class="field field--wide"><span>Description</span><textarea name="description" required minlength="5" maxlength="2000" rows="3" placeholder="Describe the issue and any immediate risks"></textarea></label>
           <label class="field"><span>Reporter name</span><input name="reporterName" maxlength="120" /></label>
           <label class="field"><span>Reporter phone</span><input name="reporterPhone" maxlength="40" /></label>
           <label class="field"><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" /></label>
           <label class="field"><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" /></label>
+          <label class="field field--wide"><span>Materials used</span><input name="materialsUsed" maxlength="1000" placeholder="Pipes, clamps, valves, fittings used in repair" /></label>
+          <label class="field field--wide"><span>Field resolution notes</span><textarea name="resolutionNotes" rows="2" maxlength="2000" placeholder="Findings, pressure check, and completion summary"></textarea></label>
         </div>
         <section class="case-attachments" id="work-order-attachments" hidden>
           <div class="case-communication__header"><div><h3>Evidence and documents</h3><p>JPEG, PNG, WebP, or PDF · maximum 8 MB</p></div><label class="attachment-upload">Add file<input id="attachment-input" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" /></label></div>
@@ -487,12 +544,16 @@ function mountShell() {
       <form method="dialog" id="crew-form">
         <input type="hidden" name="id" />
         <header><div><span class="eyebrow">Field resources</span><h2 id="crew-form-title">Add field crew</h2></div><button type="button" class="icon-button" data-close="crew-dialog" aria-label="Close">×</button></header>
-        <div class="form-grid form-grid--single">
-          <label class="field"><span>Team name</span><input name="name" required minlength="2" maxlength="120" /></label>
+        <div class="form-grid">
+          <label class="field field--wide"><span>Team name</span><input name="name" required minlength="2" maxlength="120" /></label>
           <label class="field"><span>Status</span><select name="status"><option value="available">Available</option><option value="assigned">Assigned</option><option value="en_route">En route</option><option value="on_site">On site</option><option value="offline">Offline</option></select></label>
+          <label class="field"><span>Members</span><input name="members" type="number" min="0" max="100" value="2" /></label>
           <label class="field"><span>Crew lead</span><input name="lead" maxlength="120" /></label>
           <label class="field"><span>Vehicle</span><input name="vehicle" maxlength="80" /></label>
-          <label class="field"><span>Members</span><input name="members" type="number" min="0" max="100" value="2" /></label>
+          <label class="field"><span>Shift name</span><input name="shiftName" maxlength="80" placeholder="Day shift" /></label>
+          <label class="field"><span>Home district</span><input name="homeDistrict" maxlength="120" placeholder="Central" /></label>
+          <label class="field"><span>Shift start</span><input name="shiftStart" type="time" value="08:00" /></label>
+          <label class="field"><span>Shift end</span><input name="shiftEnd" type="time" value="20:00" /></label>
         </div>
         <footer><span></span><button type="submit" class="button button--primary">Save crew</button></footer>
       </form>
@@ -502,18 +563,48 @@ function mountShell() {
       <form method="dialog" id="outage-form">
         <input type="hidden" name="id" />
         <header><div><span class="eyebrow">Service interruption</span><h2 id="outage-form-title">New outage</h2></div><button type="button" class="icon-button" data-close="outage-dialog" aria-label="Close">×</button></header>
+        <div id="outage-conflict" class="conflict-banner" hidden>
+          <strong>Concurrent edit detected</strong>
+          <span id="outage-conflict-detail"></span>
+          <div class="conflict-banner__actions">
+            <button type="button" class="button button--primary button--sm" id="outage-conflict-reload">Reload latest outage</button>
+            <button type="button" class="button button--secondary button--sm" id="outage-conflict-retry">Overwrite on latest revision</button>
+          </div>
+        </div>
         <div class="form-grid">
           <label class="field field--wide"><span>Title</span><input name="title" required maxlength="160" placeholder="Short operational summary" /></label>
           <label class="field field--wide"><span>Affected area</span><input name="address" required maxlength="240" /></label>
-          <label class="field"><span>Status</span><select name="status"><option value="scheduled">Scheduled</option><option value="active">Active</option><option value="resolved">Resolved</option></select></label>
+          <label class="field"><span>Type</span><select name="outageType"><option value="emergency">Emergency</option><option value="planned">Planned</option></select></label>
+          <label class="field"><span>Status</span><select name="status"><option value="scheduled">Scheduled</option><option value="active">Active</option><option value="resolved">Restored</option></select></label>
           <label class="field"><span>Estimated customers</span><input name="impactedCustomers" type="number" min="0" max="10000000" value="0" /></label>
-          <label class="field"><span>Starts</span><input name="startAt" type="datetime-local" required /></label>
+          <label class="field"><span>Affected districts (comma separated)</span><input name="affectedDistricts" maxlength="240" placeholder="Central, North" /></label>
+          <label class="field"><span>Start / scheduled start</span><input name="startAt" type="datetime-local" required /></label>
           <label class="field"><span>Estimated restoration</span><input name="estimatedRestoreAt" type="datetime-local" /></label>
-          <label class="field field--wide"><span>Reason and customer guidance</span><textarea name="reason" maxlength="1000" rows="3"></textarea></label>
+          <label class="field"><span>Revised restoration (if delayed)</span><input name="revisedRestoreAt" type="datetime-local" /></label>
+          <label class="field"><span>Affected addresses (one per line, new)</span><textarea name="addresses" rows="2" placeholder="Optional specific service addresses"></textarea></label>
+          <label class="field field--wide"><span>Reason and customer guidance</span><textarea name="reason" maxlength="1000" rows="2"></textarea></label>
           <label class="field"><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" /></label>
           <label class="field"><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" /></label>
         </div>
-        <footer><span></span><button type="submit" class="button button--primary">Save outage</button></footer>
+        <section class="case-attachments" id="outage-addresses-panel" hidden>
+          <div class="case-communication__header"><div><h3>Per-address restoration</h3><p id="outage-progress-summary"></p></div></div>
+          <div id="outage-addresses-list"></div>
+        </section>
+        <section class="case-attachments" id="outage-notifications-panel" hidden>
+          <div class="case-communication__header"><div><h3>Notification history</h3><p>Resident outage alerts dispatched for this event</p></div></div>
+          <div id="outage-notifications-list"></div>
+        </section>
+        <section class="case-attachments" id="outage-cancel-panel" hidden>
+          <div class="case-communication__header"><div><h3>Cancel outage notice</h3><p>Provide a brief operational reason for residents and audit history.</p></div></div>
+          <div class="case-composer">
+            <input id="outage-cancel-reason" type="text" maxlength="500" placeholder="Reason for cancellation (e.g. Work rescheduled)" aria-label="Cancellation reason" />
+            <button type="button" class="button button--danger-soft button--sm" id="confirm-cancel-outage-btn">Confirm cancellation</button>
+          </div>
+        </section>
+        <footer>
+          <button type="button" class="button button--danger-soft" id="cancel-outage-btn" hidden>Cancel outage</button>
+          <button type="submit" class="button button--primary" id="save-outage-btn">Save outage</button>
+        </footer>
       </form>
     </dialog>
 
@@ -584,8 +675,7 @@ function priorityPill(priority) {
 }
 
 function outageState(status) {
-  const labels = { active: 'Active', scheduled: 'Scheduled', resolved: 'Resolved' };
-  return element('span', `outage-state outage-state--${status}`, labels[status] || status);
+  return element('span', `outage-state outage-state--${status}`, OUTAGE_STATUS_LABELS[status] || status);
 }
 
 const ASSET_TYPES = ['pipe', 'valve', 'hydrant', 'pump', 'reservoir', 'meter', 'sensor', 'other'];
@@ -655,6 +745,12 @@ function renderMetrics() {
     return card;
   }));
   document.querySelector('#nav-open-count').textContent = String(open.length);
+  const activeIncidents = (state.incidents || []).filter((i) => !['closed', 'cancelled'].includes(i.status)).length;
+  const incBadge = document.querySelector('#nav-incident-count');
+  if (incBadge) {
+    incBadge.textContent = String(activeIncidents);
+    incBadge.classList.toggle('is-alert', activeIncidents > 0);
+  }
   document.querySelector('#hero-summary').textContent = critical
     ? `${critical} critical report${critical === 1 ? '' : 's'} need attention. ${availableCrews} crew${availableCrews === 1 ? ' is' : 's are'} currently available.`
     : `No critical reports are waiting. ${availableCrews} crew${availableCrews === 1 ? ' is' : 's are'} currently available.`;
@@ -702,7 +798,7 @@ function briefRow(title, detail, value, tone = '') {
 }
 
 function renderDashboardBriefings() {
-  const outages = state.outages.filter((item) => item.status !== 'resolved').slice(0, 3);
+  const outages = state.outages.filter((item) => item.status === 'active' || item.status === 'scheduled').slice(0, 3);
   document.querySelector('#dashboard-outages').replaceChildren(...(outages.length
     ? outages.map((item) => briefRow(
       item.title,
@@ -934,20 +1030,37 @@ function scheduleCustomerSearch() {
 function renderOutages() {
   const body = document.querySelector('#outages-table');
   const items = [...state.outages].sort((a, b) => {
-    const rank = { active: 0, scheduled: 1, resolved: 2 };
-    return rank[a.status] - rank[b.status] || new Date(b.startAt) - new Date(a.startAt);
+    const rank = { active: 0, scheduled: 1, resolved: 2, cancelled: 3 };
+    return (rank[a.status] ?? 4) - (rank[b.status] ?? 4) || new Date(b.startAt) - new Date(a.startAt);
   });
   body.replaceChildren(...items.map((item) => {
     const row = document.createElement('tr');
+    row.className = 'is-clickable';
     const status = element('td'); status.append(outageState(item.status));
+    const type = element('td'); type.append(element('span', 'pill', item.outageType === 'planned' ? 'Planned' : 'Emergency'));
     const incident = element('td');
     incident.append(element('strong', '', item.title), element('small', '', item.reason || 'No customer guidance'));
     const address = element('td', 'table-address', item.address);
+    const progCell = element('td');
+    const prog = item.restorationProgress;
+    if (prog && prog.total > 0) {
+      const wrap = element('div', 'progress-bar');
+      const track = element('div', 'progress-bar__track');
+      const fill = element('div', 'progress-bar__fill');
+      fill.style.width = `${prog.percent}%`;
+      track.append(fill);
+      wrap.append(track, element('span', 'progress-bar__label', `${prog.restored}/${prog.total}${prog.partial ? ' partial' : ''}`));
+      progCell.append(wrap);
+    } else {
+      progCell.textContent = item.status === 'resolved' ? '100%' : item.status === 'cancelled' ? 'Cancelled' : 'Pending';
+    }
     const customers = element('td', 'table-number', Number(item.impactedCustomers || 0).toLocaleString());
-    const start = element('td', 'table-time', formatOperationalDate(item.startAt));
-    const restoration = element('td', 'table-time', formatOperationalDate(item.estimatedRestoreAt));
-    const updated = element('td', 'table-time', item.updatedAt ? formatRelativeTime(item.updatedAt) : '—');
-    row.append(status, incident, address, customers, start, restoration, updated);
+    const start = element('td', 'table-time', formatOperationalDate(item.actualStartAt || item.scheduledStartAt || item.startAt));
+    const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
+    const restoration = element('td', 'table-time', item.actualRestoreAt
+      ? `Restored ${formatOperationalDate(item.actualRestoreAt)}`
+      : eta ? `${item.revisedRestoreAt ? 'Rev ' : ''}${formatOperationalDate(eta)}` : 'Pending');
+    row.append(status, type, incident, address, progCell, customers, start, restoration);
     row.tabIndex = 0;
     row.addEventListener('click', () => openOutageDialog(item));
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openOutageDialog(item); });
@@ -1040,15 +1153,20 @@ function selectCrewForDispatch(crewId, { focus = false } = {}) {
   }
 }
 
-async function dispatchWorkOrder(workOrderId, crewId, button) {
+async function dispatchWorkOrder(workOrderId, crewId, button, revisionOverride = null) {
   button.disabled = true;
   try {
-    const result = await assignWorkOrderToCrew(workOrderId, crewId);
+    const order = state.workOrders.find((w) => w.id === workOrderId);
+    const rev = revisionOverride ?? order?.revision ?? 1;
+    const result = await assignWorkOrderToCrew(workOrderId, crewId, rev);
     state.selectedCrewId = crewId;
     state.dispatchPreviewWorkOrderId = '';
     setWorkspace(await loadWorkspaceOnce());
     toast(`${crewName(crewId)} dispatched to ${result.reference}.`);
   } catch (error) {
+    if (error.status === 409) {
+      setWorkspace(await loadWorkspaceOnce());
+    }
     toast(error.message, 'error');
   } finally {
     button.disabled = false;
@@ -1058,12 +1176,14 @@ async function dispatchWorkOrder(workOrderId, crewId, button) {
 async function autoDispatchWorkOrder(workOrderId, button) {
   button.disabled = true;
   try {
-    const result = await autoAssignWorkOrder(workOrderId);
+    const order = state.workOrders.find((w) => w.id === workOrderId);
+    const result = await autoAssignWorkOrder(workOrderId, order?.revision ?? 1);
     state.selectedCrewId = result.workOrder.assignedCrewId;
     state.dispatchPreviewWorkOrderId = '';
     setWorkspace(await loadWorkspaceOnce());
     toast(`${crewName(result.workOrder.assignedCrewId)} selected by workload and location.`);
   } catch (error) {
+    if (error.status === 409) setWorkspace(await loadWorkspaceOnce());
     toast(error.message, 'error');
   } finally {
     button.disabled = false;
@@ -1081,18 +1201,18 @@ function renderCrews() {
   }
   const selectedCrew = state.crews.find((crew) => crew.id === state.selectedCrewId);
   const crewsWithLocation = state.crews.filter((crew) => latestCrewLocation(crew.id));
-  const freshLocations = crewsWithLocation.filter((crew) => locationAgeMinutes(latestCrewLocation(crew.id)) <= 15);
+  const freshLocations = crewsWithLocation.filter((crew) => locationAgeMinutes(latestCrewLocation(crew.id)) <= 30);
   const responding = state.crews.filter((crew) => ['assigned', 'en_route', 'on_site'].includes(crew.status));
   const summary = document.querySelector('#crew-dispatch-summary');
   const summaryItems = [
-    ['Available now', state.crews.filter((crew) => crew.status === 'available').length],
-    ['Responding', responding.length],
-    ['Fresh locations', `${freshLocations.length} of ${state.crews.length}`],
-    ['Awaiting dispatch', unassigned.length]
+    ['Available crews', state.crews.filter((crew) => crew.status === 'available').length],
+    ['Active on jobs', responding.length],
+    ['Fresh GPS (<30m)', `${freshLocations.length} of ${state.crews.length}`],
+    ['Unassigned queue', unassigned.length]
   ];
   summary.replaceChildren(...summaryItems.map(([label, value]) => {
-    const item = element('div', 'crew-dispatch-stat');
-    item.append(element('span', '', label), element('strong', '', String(value)));
+    const item = element('div', 'summary-tile');
+    item.append(element('small', '', label), element('strong', '', String(value)));
     return item;
   }));
 
@@ -1100,88 +1220,129 @@ function renderCrews() {
   crewList.replaceChildren(...state.crews.map((crew) => {
     const location = latestCrewLocation(crew.id);
     const age = locationAgeMinutes(location);
+    const freshness = !location ? 'none' : age <= 30 ? 'fresh' : age <= 240 ? 'aging' : 'stale';
     const activeJobs = openOrders.filter((item) => item.assignedCrewId === crew.id);
-    const card = element('article', `crew-control-card${crew.id === state.selectedCrewId ? ' is-selected' : ''}`);
-    const select = element('button', 'crew-control-card__select');
-    select.type = 'button';
-    const identity = element('span');
-    identity.append(element('strong', '', crew.name), element('small', '', `${crew.vehicle || 'No vehicle'} · ${crew.members || 0} people`));
-    const status = element('span', 'crew-control-card__status');
-    status.append(element('span', `crew-state crew-state--${crew.status}`, crew.status.replace('_', ' ')), element('b', '', `${activeJobs.length} active`));
-    select.append(identity, status);
-    select.addEventListener('click', () => selectCrewForDispatch(crew.id));
-    const meta = element('div', 'crew-control-card__meta');
-    meta.append(
-      element('span', '', crew.lead || 'Crew lead not assigned'),
-      element('span', `crew-location-state${age > 15 ? ' is-stale' : ''}`, location ? `${age <= 1 ? 'Live now' : `${age} min ago`}` : 'Location off')
+    const conflicts = [];
+    if (crew.status === 'offline' && activeJobs.length > 0) conflicts.push('Offline with active assignment');
+    if (activeJobs.filter((w) => w.priority === 'critical').length > 1) conflicts.push('Multiple critical jobs');
+    if (activeJobs.length >= 4) conflicts.push('High workload (4+ jobs)');
+
+    const card = element('div', `crew-card${crew.id === state.selectedCrewId ? ' is-selected' : ''}`);
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-pressed', String(crew.id === state.selectedCrewId));
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      selectCrewForDispatch(crew.id);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.target !== card) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectCrewForDispatch(crew.id);
+      }
+    });
+    const top = element('div', 'crew-card__top');
+    const titleBox = element('div');
+    titleBox.append(
+      element('strong', '', crew.name),
+      element('small', '', `${crew.shiftName || 'Day shift'} (${crew.shiftStart || '08:00'}–${crew.shiftEnd || '20:00'})${crew.homeDistrict ? ` · ${crew.homeDistrict}` : ''}`)
     );
-    const actions = element('div', 'crew-control-card__actions');
-    const locate = element('button', 'text-button', 'Locate');
+    const statusBox = element('div', 'inline-actions');
+    statusBox.append(
+      element('span', `crew-state crew-state--${crew.status}`, crew.status.replace('_', ' ')),
+      element('span', 'mono', `${activeJobs.length} open`)
+    );
+    top.append(titleBox, statusBox);
+
+    const bar = element('div', `crew-workload-bar${activeJobs.length >= 4 ? ' is-heavy' : ''}`);
+    const fill = document.createElement('i');
+    fill.style.width = `${Math.min(100, activeJobs.length * 25)}%`;
+    bar.append(fill);
+
+    const meta = element('div', 'crew-card__meta');
+    meta.append(
+      element('span', '', `${crew.vehicle || 'No vehicle'} · ${crew.members || 0} staff · ${crew.lead || 'No lead'}`),
+      element('span', `crew-freshness crew-freshness--${freshness}`, location ? `GPS ${age <= 1 ? 'live' : `${age}m ago`}${freshness === 'stale' ? ' (stale)' : ''}` : 'GPS off')
+    );
+
+    const actions = element('div', 'inline-actions');
+    const locate = element('button', 'text-button', 'Locate on map');
     locate.type = 'button';
     locate.disabled = !location;
     locate.addEventListener('click', () => selectCrewForDispatch(crew.id, { focus: true }));
     actions.append(locate);
     if (state.session?.profile?.role === 'admin') {
-      const edit = element('button', 'text-button', 'Edit');
+      const edit = element('button', 'text-button', 'Edit shift & crew');
       edit.type = 'button';
       edit.addEventListener('click', () => openCrewDialog(crew));
       actions.append(edit);
     }
-    card.append(select, meta, actions);
+
+    card.append(top, bar, meta);
+    conflicts.forEach((c) => card.append(element('div', 'crew-conflict-tag', `Conflict: ${c}`)));
+    card.append(actions);
     return card;
   }));
 
   const activeWork = document.querySelector('#crew-active-work');
   const selectedJobs = selectedCrew ? openOrders.filter((item) => item.assignedCrewId === selectedCrew.id) : [];
-  const activeHeader = element('div', 'crew-active-work__header');
-  activeHeader.append(element('strong', '', selectedCrew ? `${selectedCrew.name} assignments` : 'Crew assignments'), element('span', '', String(selectedJobs.length)));
+  const activeHeader = element('div', 'desk-section__head');
+  activeHeader.append(element('h3', '', selectedCrew ? `${selectedCrew.name} schedule` : 'Crew assignments'), element('span', 'mono', String(selectedJobs.length)));
   activeWork.replaceChildren(activeHeader, ...selectedJobs.map((workOrder) => {
-    const button = element('button', 'crew-active-job');
-    button.type = 'button';
-    button.append(element('strong', '', workOrder.reference), element('span', '', workOrder.category), element('small', '', workOrder.address));
-    button.addEventListener('mouseenter', () => {
+    const row = element('div', 'incident-address-row');
+    const left = element('div');
+    left.append(element('strong', '', `${workOrder.reference} · ${workOrder.category}`), element('div', 'report-log-feedback', workOrder.address));
+    const openBtn = element('button', 'text-button', 'Open');
+    openBtn.type = 'button';
+    openBtn.onclick = () => openWorkOrderDialog(workOrder);
+    row.addEventListener('mouseenter', () => {
       state.dispatchPreviewWorkOrderId = workOrder.id;
       renderCrewDispatchMap(state.crews, state.locations, state.workOrders, state.selectedCrewId, workOrder.id);
     });
-    button.addEventListener('click', () => openWorkOrderDialog(workOrder));
-    return button;
+    row.append(left, statusPill(workOrder.status), openBtn);
+    return row;
   }));
-  if (!selectedJobs.length) activeWork.append(element('p', 'crew-active-work__empty', 'No active assignments for this crew.'));
+  if (!selectedJobs.length) activeWork.append(element('p', 'report-log-feedback', 'No active assignments for this crew.'));
 
   const queue = document.querySelector('#dispatch-queue');
   queue.replaceChildren(...unassigned.map((workOrder) => {
     const row = element('article', 'dispatch-queue-row');
-    const identity = element('button', 'dispatch-queue-row__identity');
-    identity.type = 'button';
-    identity.append(element('strong', '', workOrder.reference), element('span', '', `${workOrder.category} · ${workOrder.address}`), element('small', '', `${PRIORITY_LABELS[workOrder.priority]} priority · ${formatRelativeTime(workOrder.createdAt)}`));
+    const identity = element('div');
+    identity.style.cursor = 'pointer';
+    identity.append(
+      element('strong', 'mono', workOrder.reference),
+      element('div', '', `${workOrder.category} · ${workOrder.address}`),
+      element('small', 'report-log-feedback', `${PRIORITY_LABELS[workOrder.priority]} priority · ${formatRelativeTime(workOrder.createdAt)}`)
+    );
     identity.addEventListener('click', () => {
       state.dispatchPreviewWorkOrderId = workOrder.id;
       renderCrews();
     });
     const selectedLocation = selectedCrew ? latestCrewLocation(selectedCrew.id)?.location : null;
     const distance = distanceBetweenLocations(selectedLocation, workOrder.location);
-    const context = element('div', 'dispatch-queue-row__context');
+    const context = element('div', 'inline-actions');
     context.append(
       priorityPill(workOrder.priority),
-      element('span', '', distance === null ? 'Distance unavailable' : `${distance.toFixed(1)} km from selected crew`)
+      element('span', 'report-log-feedback', distance === null ? 'No GPS distance' : `${distance.toFixed(1)} km away`)
     );
-    const actions = element('div', 'dispatch-queue-row__actions');
-    const automatic = element('button', 'button button--secondary', 'Auto-dispatch');
+    const actions = element('div', 'inline-actions');
+    const automatic = element('button', 'button button--secondary button--sm', 'Auto-dispatch');
     automatic.type = 'button';
     automatic.addEventListener('click', () => autoDispatchWorkOrder(workOrder.id, automatic));
-    const assign = element('button', 'button button--primary', selectedCrew ? `Dispatch ${selectedCrew.name}` : 'Select a crew');
+    const assign = element('button', 'button button--primary button--sm', selectedCrew ? `Assign ${selectedCrew.name}` : 'Select crew');
     assign.type = 'button';
     assign.disabled = !selectedCrew || selectedCrew.status === 'offline';
-    assign.addEventListener('click', () => dispatchWorkOrder(workOrder.id, selectedCrew.id, assign));
+    assign.addEventListener('click', () => dispatchWorkOrder(workOrder.id, selectedCrew.id, assign, workOrder.revision));
     actions.append(automatic, assign);
     row.append(identity, context, actions);
     return row;
   }));
-  document.querySelector('#dispatch-queue-empty').classList.toggle('is-visible', unassigned.length === 0);
+  document.querySelector('#dispatch-queue-empty').hidden = unassigned.length > 0;
   document.querySelector('#dispatch-queue-count').textContent = `${unassigned.length} unassigned`;
-  document.querySelector('#crew-location-count').textContent = `${crewsWithLocation.length} positions retained`;
+  document.querySelector('#crew-location-count').textContent = `${crewsWithLocation.length} GPS positions`;
   document.querySelector('#crew-map-caption').textContent = selectedCrew
-    ? `${selectedCrew.name} selected · jobs without coordinates remain in the queue`
+    ? `${selectedCrew.name} (${selectedCrew.shiftStart || '08:00'}–${selectedCrew.shiftEnd || '20:00'}) · preview jobs below`
     : 'Latest opt-in field positions and active jobs';
   renderCrewDispatchMap(state.crews, state.locations, state.workOrders, state.selectedCrewId, state.dispatchPreviewWorkOrderId);
 }
@@ -1440,43 +1601,38 @@ function renderAnalytics() {
   const data = state.analytics;
   const kpis = document.querySelector('#analytics-kpis');
   if (!data) {
-    kpis.replaceChildren(...['Reports received', 'Median first response', 'SLA compliance', 'Resolved', 'Current backlog'].map((label) => {
-      const card = element('article', 'analytics-kpi analytics-kpi--loading');
-      card.append(element('span', '', label), element('strong', '', '—'));
+    kpis.replaceChildren(...['Active incidents', 'Open / Overdue', 'Median response', 'Median resolution', 'Outage restoration', 'SLA compliance'].map((label) => {
+      const card = element('article', 'summary-tile');
+      card.append(element('small', '', label), element('strong', '', '—'));
       return card;
     }));
     return;
   }
   const rangeStart = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(data.range.from));
   const rangeEnd = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(data.range.to));
-  document.querySelector('#analytics-range').textContent = `${rangeStart} – ${rangeEnd}`;
+  document.querySelector('#analytics-range').textContent = `${rangeStart} – ${rangeEnd} · ${data.summary.received} received / ${data.summary.resolved} resolved`;
   const figures = [
-    ['Reports received', data.summary.received, `${data.summary.unassigned} currently unassigned`],
-    ['Median first response', formatDuration(data.summary.medianResponseMinutes), 'First operational update'],
-    ['SLA compliance', data.summary.slaCompliance === null ? 'Not enough data' : `${data.summary.slaCompliance}%`, 'Completed cohort'],
-    ['Resolved', data.summary.resolved, 'Completed in period'],
-    ['Current backlog', data.summary.backlog, 'All open work orders']
+    ['Active incidents', data.summary.activeIncidents ?? 0, `${data.summary.activeOutages ?? 0} active outages`, (data.summary.activeIncidents ?? 0) > 0 ? 'warning' : ''],
+    ['Open / Overdue', `${data.summary.backlog} / ${data.summary.overdueWorkOrders ?? 0}`, `${data.summary.unassigned} unassigned`, (data.summary.overdueWorkOrders ?? 0) > 0 ? 'danger' : ''],
+    ['Median response', formatDuration(data.summary.medianResponseMinutes), 'First staff dispatch action', ''],
+    ['Median resolution', formatDuration(data.summary.medianResolutionMinutes), 'Work order completion', ''],
+    ['Outage restoration', formatDuration(data.summary.medianOutageRestorationMinutes), `${data.summary.cancelledOutages ?? 0} cancelled excluded`, ''],
+    ['SLA compliance', data.summary.slaCompliance === null ? 'No cohort' : `${data.summary.slaCompliance}%`, 'Resolved within target', data.summary.slaCompliance !== null && data.summary.slaCompliance >= 85 ? 'success' : '']
   ];
-  kpis.replaceChildren(...figures.map(([label, value, detail]) => {
-    const card = element('article', 'analytics-kpi');
-    card.append(element('span', '', label), element('strong', '', String(value)), element('small', '', detail));
+  kpis.replaceChildren(...figures.map(([label, value, detail, tone]) => {
+    const card = element('article', `summary-tile${tone ? ` summary-tile--${tone}` : ''}`);
+    card.append(element('small', '', label), element('strong', '', String(value)), element('span', '', detail));
     return card;
   }));
   renderVolumeChart(data.daily);
 
   const breached = data.priorities.reduce((sum, item) => sum + item.openBreaches, 0);
+  const maint = data.maintenance || { totalAssets: 0, criticalAssets: 0, poorAssets: 0, overdueServices: 0, eventsInPeriod: 0 };
   const backlogSummary = document.querySelector('#backlog-summary');
-  backlogSummary.replaceChildren();
-  const backlogFigures = element('div', 'backlog-figures');
-  [['Open', data.summary.backlog], ['Unassigned', data.summary.unassigned], ['Past target', breached]].forEach(([label, value]) => {
-    const item = element('div');
-    item.append(element('strong', value && label === 'Past target' ? 'backlog-risk' : '', String(value)), element('span', '', label));
-    backlogFigures.append(item);
-  });
-  const note = element('p', 'backlog-note', breached
-    ? `${breached} work order${breached === 1 ? ' is' : 's are'} beyond the configured priority target.`
-    : 'No open work orders are currently beyond their priority target.');
-  backlogSummary.append(backlogFigures, note);
+  backlogSummary.replaceChildren(
+    element('p', '', `Open work orders: ${data.summary.backlog} (${data.summary.unassigned} unassigned, ${breached} SLA breach${breached === 1 ? '' : 'es'}).`),
+    element('p', '', `Asset health: ${maint.totalAssets} total · ${maint.criticalAssets} critical · ${maint.poorAssets} poor · ${maint.overdueServices} overdue service · ${maint.eventsInPeriod} maintenance events in period.`)
+  );
 
   const slaBody = document.querySelector('#sla-table');
   slaBody.replaceChildren(...data.priorities.map((item) => {
@@ -1484,7 +1640,7 @@ function renderAnalytics() {
     const priority = element('td'); priority.append(priorityPill(item.priority));
     const compliance = item.compliance === null ? '—' : `${item.compliance}%`;
     const within = item.completed ? `${item.completedWithinTarget} (${compliance})` : '—';
-    const breaches = element('td', item.openBreaches ? 'table-risk' : '', String(item.openBreaches));
+    const breaches = element('td', item.openBreaches ? 'desk-row-overdue' : '', String(item.openBreaches));
     row.append(priority, element('td', '', formatDuration(item.targetMinutes)), element('td', '', String(item.received)), element('td', '', String(item.completed)), element('td', '', within), breaches);
     return row;
   }));
@@ -1492,19 +1648,58 @@ function renderAnalytics() {
   const crewBody = document.querySelector('#crew-workload-table');
   crewBody.replaceChildren(...data.crewWorkload.map((crew) => {
     const row = document.createElement('tr');
-    row.append(element('td', '', crew.name), element('td', '', STATUS_LABELS[crew.status] || crew.status.replaceAll('_', ' ')), element('td', crew.active >= 4 ? 'table-risk' : '', String(crew.active)), element('td', '', String(crew.resolved)));
+    row.append(
+      element('td', '', crew.name),
+      element('td', '', crew.shiftName || 'Day shift'),
+      element('td', '', STATUS_LABELS[crew.status] || crew.status.replaceAll('_', ' ')),
+      element('td', crew.active >= 4 ? 'desk-row-overdue' : '', String(crew.active)),
+      element('td', '', String(crew.resolved))
+    );
     return row;
   }));
+
+  const repeatedBody = document.querySelector('#repeated-failures-table');
+  const repeated = data.repeatedFailures || [];
+  repeatedBody.replaceChildren(...(repeated.length
+    ? repeated.map((r) => {
+        const row = document.createElement('tr');
+        row.append(
+          element('td', '', r.address),
+          element('td', '', r.district || '—'),
+          element('td', 'mono', String(r.count)),
+          element('td', '', (r.categories || []).join(', '))
+        );
+        return row;
+      })
+    : [(() => { const tr = document.createElement('tr'); const td = element('td', 'report-log-feedback', 'No repeated failure locations in this period.'); td.colSpan = 4; tr.append(td); return tr; })()]));
+
+  const distBody = document.querySelector('#district-distribution-table');
+  const geo = data.geographicDistribution || [];
+  distBody.replaceChildren(...(geo.length
+    ? geo.map((g) => {
+        const row = document.createElement('tr');
+        row.append(
+          element('td', '', g.district),
+          element('td', 'mono', String(g.workOrders)),
+          element('td', 'mono', String(g.open)),
+          element('td', g.critical ? 'desk-row-overdue mono' : 'mono', String(g.critical))
+        );
+        return row;
+      })
+    : [(() => { const tr = document.createElement('tr'); const td = element('td', 'report-log-feedback', 'No geographic data in this period.'); td.colSpan = 4; tr.append(td); return tr; })()]));
 }
 
 async function loadAnalytics() {
   state.analytics = null;
   renderAnalytics();
   try {
-    state.analytics = await getOperationsAnalytics(state.analyticsDays);
+    state.analytics = await getOperationsAnalytics(state.analyticsDays, {
+      priority: state.analyticsPriority,
+      category: state.analyticsCategory
+    });
     renderAnalytics();
   } catch (error) {
-    document.querySelector('#analytics-kpis').replaceChildren(element('div', 'analytics-error', error.message));
+    document.querySelector('#analytics-kpis').replaceChildren(element('div', 'form-error', error.message));
   }
 }
 
@@ -1627,7 +1822,14 @@ async function submitStaffUser(event) {
 }
 
 function renderAll() {
-  updateDesk(state.workOrders, state.crews);
+  deskController?.update({
+    workOrders: state.workOrders,
+    crews: state.crews,
+    outages: state.outages,
+    locations: state.locations,
+    assets: state.assets
+  });
+  incidentController?.refresh();
   renderMetrics();
   renderRecentWorkOrders();
   renderCrewSummary();
@@ -1640,11 +1842,12 @@ function renderAll() {
   renderConversations();
   renderAnalytics();
   renderArchive();
-  renderMapData(state.workOrders, state.outages, state.locations);
+  renderMapData(state.workOrders, state.outages, state.locations, state.assets);
 }
 
 function setWorkspace(snapshot) {
   state.workOrders = snapshot.workOrders || [];
+  state.incidents = snapshot.incidents || state.incidents || [];
   state.assets = snapshot.assets || [];
   state.outages = snapshot.outages || [];
   state.crews = snapshot.crews || [];
@@ -1668,16 +1871,33 @@ async function refreshWorkspace() {
 
 function showView(view) {
   state.activeView = view;
-  document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('is-active', item.dataset.view === view));
+  document.querySelectorAll('.nav-item').forEach((item) => {
+    const active = item.dataset.view === view;
+    item.classList.toggle('is-active', active);
+    if (active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
   document.querySelectorAll('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.section === view));
   document.querySelector('#view-title').textContent = viewMeta[view][0];
   document.querySelector('#view-subtitle').textContent = viewMeta[view][1];
-  if (view === 'desk') updateDesk(state.workOrders, state.crews);
+  if (view === 'settings') loadNotificationSettings();
+  if (view === 'desk') {
+    deskController?.update({
+      workOrders: state.workOrders,
+      crews: state.crews,
+      outages: state.outages,
+      locations: state.locations,
+      assets: state.assets
+    });
+  }
+  if (view === 'incidents') {
+    incidentController?.open();
+  }
   if (view === 'network') {
     if (!state.mapInitialized) {
       initializeOperationsMap(document.querySelector('#operations-map'), updateMapStatus);
       state.mapInitialized = true;
-      renderMapData(state.workOrders, state.outages, state.locations);
+      renderMapData(state.workOrders, state.outages, state.locations, state.assets);
     }
     resizeOperationsMap();
   }
@@ -1735,28 +1955,59 @@ function populateSelect(select, values, labels = {}) {
   }));
 }
 
-function intakeDraftKey() {
-  return state.session?.user?.id ? 'aquaops.intake.' + state.session.user.id : '';
-}
-
-function clearIntakeDraft() {
-  try { sessionStorage.removeItem(intakeDraftKey()); } catch { /* Storage may be unavailable. */ }
+async function clearIntakeDraft() {
+  await draftManager.clear('work-order');
+  const notice = document.querySelector('#intake-draft');
+  if (notice) notice.hidden = true;
 }
 
 function saveIntakeDraft() {
   const form = document.querySelector('#work-order-form');
-  const key = intakeDraftKey();
-  if (!key || form.elements.id.value) return;
+  if (!state.session?.user?.id || form.elements.id.value) return;
   const fields = Object.fromEntries(new FormData(form));
-  try {
-    sessionStorage.setItem(key, JSON.stringify(fields));
-    document.querySelector('#intake-draft').hidden = false;
-  } catch { /* The form remains usable in memory. */ }
+  draftManager.save(fields, 'work-order');
+  document.querySelector('#intake-draft').hidden = false;
+  scheduleIntakeHistoryCheck();
 }
 
-function openWorkOrderDialog(item = null) {
+let intakeHistoryTimer = null;
+function scheduleIntakeHistoryCheck() {
+  clearTimeout(intakeHistoryTimer);
+  const form = document.querySelector('#work-order-form');
+  const hint = document.querySelector('#intake-history-hint');
+  if (!form || form.elements.id.value) { if (hint) hint.hidden = true; return; }
+  const address = form.elements.address.value.trim();
+  if (address.length < 3) { hint.hidden = true; return; }
+  intakeHistoryTimer = setTimeout(async () => {
+    try {
+      const result = await getAddressHistory({
+        address,
+        category: form.elements.category.value,
+        lat: form.elements.latitude.value,
+        lng: form.elements.longitude.value,
+        assetId: form.elements.assetId.value
+      });
+      const parts = [];
+      if (result.items?.length) parts.push(`${result.items.length} previous work order${result.items.length === 1 ? '' : 's'} at this address`);
+      if (result.candidates?.length) parts.push(`Active incident candidate: ${result.candidates[0].reference} (${result.candidates[0].reasons.join(', ')})`);
+      if (parts.length) {
+        hint.textContent = parts.join(' · ');
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+      }
+    } catch {
+      hint.hidden = true;
+    }
+  }, 300);
+}
+
+async function openWorkOrderDialog(item = null) {
   const form = document.querySelector('#work-order-form');
   form.reset();
+  state.pendingWorkOrderConflict = null;
+  document.querySelector('#work-order-conflict').hidden = true;
+  document.querySelector('#intake-history-hint').hidden = true;
   const value = item || {
     reference: createReference(), category: 'Leak', priority: 'normal', status: 'new',
     source: 'phone', location: null
@@ -1776,21 +2027,11 @@ function openWorkOrderDialog(item = null) {
   form.elements.reporterPhone.value = value.reporterPhone || '';
   form.elements.latitude.value = value.location?.lat ?? '';
   form.elements.longitude.value = value.location?.lng ?? '';
+  form.elements.materialsUsed.value = value.materialsUsed || '';
+  form.elements.resolutionNotes.value = value.resolutionNotes || '';
   const draftNotice = document.querySelector('#intake-draft');
   draftNotice.hidden = true;
-  if (!item && intakeDraftKey()) {
-    try {
-      const draft = JSON.parse(sessionStorage.getItem(intakeDraftKey()) || 'null');
-      if (draft && !draft.id) {
-        for (const [name, field] of Object.entries(draft)) {
-          const element = form.elements.namedItem(name);
-          if (element && typeof field === 'string') element.value = field;
-        }
-        draftNotice.hidden = false;
-      }
-    } catch { /* Start a fresh form when the draft is unavailable. */ }
-  }
-  document.querySelector('#work-order-form-title').textContent = item ? value.reference : 'New work order';
+  document.querySelector('#work-order-form-title').textContent = item ? `${value.reference} · rev ${item.revision || 1}` : 'New work order';
   document.querySelector('#work-order-communication').hidden = !item;
   document.querySelector('#work-order-attachments').hidden = !item;
   document.querySelector('#attachment-input').value = '';
@@ -1798,6 +2039,20 @@ function openWorkOrderDialog(item = null) {
   document.querySelector('#auto-route').hidden = !item || ['resolved', 'closed'].includes(value.status);
   document.querySelector('#assignment-recommendation').hidden = true;
   document.querySelector('#work-order-dialog').showModal();
+  if (!item && state.session?.user?.id) {
+    const restored = await draftManager.restore('work-order');
+    if (restored && !form.elements.id.value && document.querySelector('#work-order-dialog').open) {
+      for (const [name, field] of Object.entries(restored.fields)) {
+        const control = form.elements.namedItem(name);
+        if (control && typeof field === 'string' && name !== 'id') control.value = field;
+      }
+      document.querySelector('#intake-draft-status').textContent = restored.source === 'server'
+        ? `Restored synced draft (${new Date(restored.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).`
+        : 'Restored saved draft from this session.';
+      draftNotice.hidden = false;
+      scheduleIntakeHistoryCheck();
+    }
+  }
   if (item) {
     loadCaseCommunication(item.id);
     loadCaseAttachments(item.id);
@@ -1935,10 +2190,12 @@ async function autoAssignCurrentWorkOrder() {
   const button = document.querySelector('#auto-assign');
   button.disabled = true;
   try {
-    const result = await autoAssignWorkOrder(workOrderId);
+    const rev = Number(form.dataset.expectedRevision) || 1;
+    const result = await autoAssignWorkOrder(workOrderId, rev);
     setWorkspace(await loadWorkspaceOnce());
     form.elements.assignedCrewId.value = result.workOrder.assignedCrewId;
     form.elements.status.value = result.workOrder.status;
+    form.dataset.expectedRevision = String(result.workOrder.revision || rev + 1);
     const recommendation = result.recommendation;
     toast(`${recommendation.crew.name} assigned (${recommendation.activeAssignments} active, ${recommendation.distanceKm ?? 'unknown'} km).`);
     await loadCaseAssignmentSuggestion(workOrderId);
@@ -1956,9 +2213,11 @@ async function autoRouteCurrentWorkOrder() {
   const button = document.querySelector('#auto-route');
   button.disabled = true;
   try {
-    const result = await autoRouteWorkOrder(workOrderId);
+    const rev = Number(form.dataset.expectedRevision) || 1;
+    const result = await autoRouteWorkOrder(workOrderId, rev);
     setWorkspace(await loadWorkspaceOnce());
     form.elements.assignedDispatcherId.value = result.workOrder.assignedDispatcherId;
+    form.dataset.expectedRevision = String(result.workOrder.revision || rev + 1);
     toast(`${result.recommendation.user.displayName} is now responsible for this report.`);
     await loadCaseAssignmentSuggestion(workOrderId);
   } catch (error) {
@@ -2067,13 +2326,17 @@ function openAssetDialog(item = null) {
 function openCrewDialog(item = null) {
   const form = document.querySelector('#crew-form');
   form.reset();
-  const value = item || { status: 'available', members: 2 };
+  const value = item || { status: 'available', members: 2, shiftName: 'Day shift', shiftStart: '08:00', shiftEnd: '20:00', homeDistrict: '' };
   form.elements.id.value = value.id || '';
   form.elements.name.value = value.name || '';
   form.elements.status.value = value.status;
   form.elements.lead.value = value.lead || '';
   form.elements.vehicle.value = value.vehicle || '';
   form.elements.members.value = value.members ?? 2;
+  form.elements.shiftName.value = value.shiftName || 'Day shift';
+  form.elements.shiftStart.value = value.shiftStart || '08:00';
+  form.elements.shiftEnd.value = value.shiftEnd || '20:00';
+  form.elements.homeDistrict.value = value.homeDistrict || '';
   document.querySelector('#crew-form-title').textContent = item ? `Edit ${value.name}` : 'Add field crew';
   document.querySelector('#crew-dialog').showModal();
 }
@@ -2143,59 +2406,163 @@ async function submitCrew(event) {
   }
 }
 
-function openOutageDialog(item = null) {
+async function openOutageDialog(item = null) {
   const form = document.querySelector('#outage-form');
   form.reset();
-  const value = item || { status: 'active', impactedCustomers: 0, startAt: new Date().toISOString(), location: null };
+  state.pendingOutageConflict = null;
+  state.activeOutageDetail = item;
+  document.querySelector('#outage-conflict').hidden = true;
+  const value = item || { outageType: 'emergency', status: 'active', impactedCustomers: 0, startAt: new Date().toISOString(), location: null };
   form.elements.id.value = value.id || '';
+  form.dataset.expectedRevision = String(item?.revision || '');
   form.elements.title.value = value.title || '';
   form.elements.address.value = value.address || '';
-  form.elements.status.value = value.status;
+  form.elements.outageType.value = value.outageType || 'emergency';
+  const isCancelled = value.status === 'cancelled';
+  form.elements.status.value = isCancelled ? 'active' : (value.status || 'active');
   form.elements.impactedCustomers.value = value.impactedCustomers || 0;
+  form.elements.affectedDistricts.value = Array.isArray(value.affectedDistricts) ? value.affectedDistricts.join(', ') : '';
   form.elements.startAt.value = dateTimeInput(value.startAt);
   form.elements.estimatedRestoreAt.value = dateTimeInput(value.estimatedRestoreAt);
+  form.elements.revisedRestoreAt.value = dateTimeInput(value.revisedRestoreAt);
   form.elements.reason.value = value.reason || '';
   form.elements.latitude.value = value.location?.lat ?? '';
   form.elements.longitude.value = value.location?.lng ?? '';
-  document.querySelector('#outage-form-title').textContent = item ? value.title : 'New outage';
+  document.querySelector('#outage-form-title').textContent = item ? `${value.title} · rev ${item.revision || 1}${isCancelled ? ' (Cancelled)' : ''}` : 'New outage';
+  document.querySelector('#cancel-outage-btn').hidden = !item || ['resolved', 'cancelled'].includes(value.status) || Boolean(value.incidentId);
+  document.querySelector('#outage-cancel-panel').hidden = true;
+  document.querySelector('#outage-cancel-reason').value = '';
+  document.querySelector('#save-outage-btn').disabled = isCancelled;
+  document.querySelector('#outage-addresses-panel').hidden = true;
+  document.querySelector('#outage-notifications-panel').hidden = true;
   document.querySelector('#outage-dialog').showModal();
+  if (item?.id) {
+    try {
+      const detail = await getOutageDetails(item.id);
+      if (detail) {
+        state.activeOutageDetail = detail;
+        // Keep form's expectedRevision anchored to what the user sees unless revision matches
+        if (!form.dataset.expectedRevision) form.dataset.expectedRevision = String(detail.revision || 1);
+        renderOutageDialogDetails(detail);
+      }
+    } catch { /* ignore */ }
+  }
 }
 
-async function submitWorkOrder(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
+function renderOutageDialogDetails(detail) {
+  const addrPanel = document.querySelector('#outage-addresses-panel');
+  const addrList = document.querySelector('#outage-addresses-list');
+  const notifPanel = document.querySelector('#outage-notifications-panel');
+  const notifList = document.querySelector('#outage-notifications-list');
+  if (detail.addresses?.length) {
+    addrPanel.hidden = false;
+    const prog = detail.restorationProgress || { restored: 0, total: detail.addresses.length };
+    document.querySelector('#outage-progress-summary').textContent = `${prog.restored}/${prog.total} restored${prog.partial ? ' (partial restoration)' : ''}`;
+    addrList.replaceChildren(...detail.addresses.map((a) => {
+      const row = element('div', 'incident-address-row');
+      row.append(element('span', '', [a.district, a.address].filter(Boolean).join(' · ')));
+      if (a.restoredAt) {
+        row.append(element('span', 'status-pill status-pill--resolved', `Restored ${formatOperationalDate(a.restoredAt)}`));
+      } else if (detail.status !== 'cancelled') {
+        const btn = element('button', 'button button--secondary button--sm', 'Restore');
+        btn.type = 'button';
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const curRev = Number(document.querySelector('#outage-form').dataset.expectedRevision) || undefined;
+            const updated = await restoreOutageAddress(detail.id, a.id, curRev);
+            state.activeOutageDetail = updated;
+            document.querySelector('#outage-form').dataset.expectedRevision = String(updated.revision || 1);
+            renderOutageDialogDetails(updated);
+            setWorkspace(await loadWorkspaceOnce());
+            toast(`Restored ${a.address}.`);
+          } catch (error) {
+            toast(error.message, 'error');
+            btn.disabled = false;
+          }
+        };
+        row.append(btn);
+      }
+      return row;
+    }));
+  } else {
+    addrPanel.hidden = true;
+  }
+  if (detail.notifications?.length) {
+    notifPanel.hidden = false;
+    notifList.replaceChildren(...detail.notifications.map((n) => {
+      const row = element('div', 'incident-address-row');
+      row.append(
+        element('span', '', `${n.summary} (${n.recipientCount} recipients)`),
+        element('small', 'report-log-feedback', formatOperationalDate(n.sentAt))
+      );
+      return row;
+    }));
+  } else {
+    notifPanel.hidden = true;
+  }
+}
+
+async function submitWorkOrder(event, overrideRevision = null) {
+  event?.preventDefault();
+  const form = document.querySelector('#work-order-form');
   const data = Object.fromEntries(new FormData(form));
+  const existingItem = data.id ? state.workOrders.find((w) => w.id === data.id) : null;
   try {
     await saveWorkOrder({
       ...data,
-      expectedRevision: Number(form.dataset.expectedRevision) || undefined,
-      source: 'phone',
+      expectedRevision: overrideRevision ?? (Number(form.dataset.expectedRevision) || undefined),
+      source: existingItem?.source || 'phone',
+      dueAt: existingItem?.dueAt || '',
+      district: existingItem?.district || '',
       location: data.latitude && data.longitude ? { lat: data.latitude, lng: data.longitude } : null
     }, data.id);
-    if (!data.id) clearIntakeDraft();
+    if (!data.id) await clearIntakeDraft();
+    state.pendingWorkOrderConflict = null;
+    document.querySelector('#work-order-conflict').hidden = true;
     document.querySelector('#work-order-dialog').close();
     setWorkspace(await loadWorkspaceOnce());
     toast(data.id ? 'Work order updated.' : 'Work order created.');
   } catch (error) {
+    if (error.status === 409 && error.current) {
+      state.pendingWorkOrderConflict = error.current;
+      document.querySelector('#work-order-conflict-detail').textContent =
+        `Server now has status "${STATUS_LABELS[error.current.status] || error.current.status}", priority "${PRIORITY_LABELS[error.current.priority] || error.current.priority}", crew "${crewName(error.current.assignedCrewId)}" (rev ${error.current.revision}). Your typed changes are preserved in this form.`;
+      document.querySelector('#work-order-conflict').hidden = false;
+    }
     toast(error.message, 'error');
   }
 }
 
-async function submitOutage(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
+async function submitOutage(event, overrideRevision = null) {
+  event?.preventDefault();
+  const form = document.querySelector('#outage-form');
   const data = Object.fromEntries(new FormData(form));
   try {
+    const addresses = String(data.addresses || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const affectedDistricts = String(data.affectedDistricts || '').split(',').map((s) => s.trim()).filter(Boolean);
     await saveOutage({
       ...data,
+      addresses,
+      affectedDistricts,
+      expectedRevision: overrideRevision ?? (Number(form.dataset.expectedRevision) || undefined),
       startAt: new Date(data.startAt).toISOString(),
       estimatedRestoreAt: data.estimatedRestoreAt ? new Date(data.estimatedRestoreAt).toISOString() : '',
+      revisedRestoreAt: data.revisedRestoreAt ? new Date(data.revisedRestoreAt).toISOString() : '',
       location: data.latitude && data.longitude ? { lat: data.latitude, lng: data.longitude } : null
     }, data.id);
+    state.pendingOutageConflict = null;
+    document.querySelector('#outage-conflict').hidden = true;
     document.querySelector('#outage-dialog').close();
     setWorkspace(await loadWorkspaceOnce());
     toast(data.id ? 'Outage updated.' : 'Outage published.');
   } catch (error) {
+    if (error.status === 409 && error.current) {
+      state.pendingOutageConflict = error.current;
+      document.querySelector('#outage-conflict-detail').textContent =
+        `Another operator updated this outage to "${OUTAGE_STATUS_LABELS[error.current.status] || error.current.status}" (rev ${error.current.revision}). Your form edits are preserved.`;
+      document.querySelector('#outage-conflict').hidden = false;
+    }
     toast(error.message, 'error');
   }
 }
@@ -2245,7 +2612,7 @@ async function submitOrganizationOnboarding(event) {
 
 async function handleAuthAction() {
   if (state.session?.mode === 'api' && state.session?.user) {
-    clearIntakeDraft();
+    await clearIntakeDraft();
     await signOut();
     window.location.reload();
     return;
@@ -2446,11 +2813,144 @@ function setupControls() {
     if (item) openWorkOrderDialog(item);
   });
   document.querySelector('#work-order-form').addEventListener('input', saveIntakeDraft);
-  document.querySelector('#discard-intake').onclick = () => {
-    clearIntakeDraft();
+  document.querySelector('#discard-intake').onclick = async () => {
+    await clearIntakeDraft();
     document.querySelector('#work-order-dialog').close();
     openWorkOrderDialog();
   };
+  document.querySelector('#wo-conflict-apply').onclick = () => {
+    if (state.pendingWorkOrderConflict) {
+      void submitWorkOrder(null, state.pendingWorkOrderConflict.revision);
+    }
+  };
+  document.querySelector('#wo-conflict-reload').onclick = () => {
+    if (state.pendingWorkOrderConflict) {
+      const latest = state.pendingWorkOrderConflict;
+      document.querySelector('#work-order-dialog').close();
+      openWorkOrderDialog(latest);
+    }
+  };
+  document.querySelector('#outage-conflict-reload').onclick = () => {
+    if (state.pendingOutageConflict) {
+      const latest = state.pendingOutageConflict;
+      document.querySelector('#outage-dialog').close();
+      openOutageDialog(latest);
+    }
+  };
+  document.querySelector('#outage-conflict-retry').onclick = () => {
+    if (state.pendingOutageConflict) {
+      submitOutage(null, state.pendingOutageConflict.revision);
+    }
+  };
+  document.querySelector('#cancel-outage-btn').onclick = () => {
+    const panel = document.querySelector('#outage-cancel-panel');
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) document.querySelector('#outage-cancel-reason').focus();
+  };
+  document.querySelector('#confirm-cancel-outage-btn').onclick = async () => {
+    const form = document.querySelector('#outage-form');
+    const id = form.elements.id.value;
+    if (!id) return;
+    const reason = document.querySelector('#outage-cancel-reason').value.trim();
+    if (reason.length < 3) {
+      toast('Enter a cancellation reason (at least 3 characters).', 'error');
+      return;
+    }
+    try {
+      await cancelOutage(id, reason, Number(form.dataset.expectedRevision) || 1);
+      document.querySelector('#outage-dialog').close();
+      setWorkspace(await loadWorkspaceOnce());
+      toast('Outage notice cancelled.');
+    } catch (error) {
+      if (error.status === 409 && error.current) {
+        state.pendingOutageConflict = error.current;
+        document.querySelector('#outage-conflict-detail').textContent =
+          `Another operator updated this outage to "${OUTAGE_STATUS_LABELS[error.current.status] || error.current.status}" (rev ${error.current.revision}).`;
+        document.querySelector('#outage-conflict').hidden = false;
+      }
+      toast(error.message, 'error');
+    }
+  };
+  document.querySelector('#password-change-dialog').addEventListener('cancel', (event) => {
+    event.preventDefault();
+  });
+  window.addEventListener('beforeunload', (event) => {
+    draftManager.flushOnUnload('work-order');
+    const dialog = document.querySelector('#work-order-dialog');
+    if (dialog?.open && draftManager.isDirty()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+  document.querySelector('#rail-toggle').addEventListener('click', () => {
+    const shell = document.querySelector('#app-shell');
+    const collapsed = shell.classList.toggle('is-rail-collapsed');
+    const btn = document.querySelector('#rail-toggle');
+    btn.innerHTML = iconSvg(collapsed ? 'expand' : 'collapse', 15);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.setAttribute('aria-label', collapsed ? 'Expand navigation rail' : 'Collapse navigation rail');
+    setTimeout(() => {
+      resizeOperationsMap();
+      resizeCrewDispatchMap();
+    }, 160);
+  });
+
+  // Global Command Search (Cmd/Ctrl+K)
+  const globalInput = document.querySelector('#global-search-input');
+  const globalResults = document.querySelector('#global-search-results');
+  function runGlobalSearch() {
+    const q = globalInput.value.trim().toLowerCase();
+    if (q.length < 2) { globalResults.hidden = true; return; }
+    const hits = [];
+    state.workOrders.forEach((w) => {
+      if ([w.reference, w.address, w.category, w.description].join(' ').toLowerCase().includes(q)) {
+        hits.push({ kind: 'Order', title: `${w.reference} · ${w.category}`, sub: w.address, open: () => { showView('desk'); deskController?.selectOrder(w.id); } });
+      }
+    });
+    (state.incidents || []).forEach((i) => {
+      if ([i.reference, i.title, i.address].filter(Boolean).join(' ').toLowerCase().includes(q)) {
+        hits.push({ kind: 'Incident', title: `${i.reference || 'INC'} · ${i.title}`, sub: i.status, open: () => { showView('incidents'); incidentController?.open('', i.id); } });
+      }
+    });
+    state.outages.forEach((o) => {
+      if ([o.title, o.address].join(' ').toLowerCase().includes(q)) {
+        hits.push({ kind: 'Outage', title: o.title, sub: o.address, open: () => { showView('outages'); openOutageDialog(o); } });
+      }
+    });
+    state.assets.forEach((a) => {
+      if ([a.code, a.name, a.address].join(' ').toLowerCase().includes(q)) {
+        hits.push({ kind: 'Asset', title: `${a.code} · ${a.name}`, sub: a.condition, open: () => { showView('assets'); openAssetDialog(a); } });
+      }
+    });
+    if (!hits.length) {
+      globalResults.replaceChildren(element('div', 'conversation-empty', 'No matching operational records.'));
+    } else {
+      globalResults.replaceChildren(...hits.slice(0, 10).map((hit) => {
+        const btn = element('button', 'command-result');
+        btn.type = 'button';
+        const copy = element('div');
+        copy.append(element('strong', '', hit.title), element('small', '', hit.sub));
+        btn.append(copy, element('span', 'command-result__tag', hit.kind));
+        btn.onclick = () => { globalResults.hidden = true; globalInput.value = ''; hit.open(); };
+        return btn;
+      }));
+    }
+    globalResults.hidden = false;
+  }
+  globalInput.addEventListener('input', runGlobalSearch);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#command-search')) globalResults.hidden = true;
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (document.querySelector('dialog[open]') || !document.querySelector('#auth-gate').hidden) return;
+      e.preventDefault();
+      globalInput.focus();
+      globalInput.select();
+    } else if (e.key === 'Escape' && !globalResults.hidden) {
+      globalResults.hidden = true;
+    }
+  });
   document.querySelector('#work-order-form').addEventListener('submit', submitWorkOrder);
   document.querySelector('#asset-form').addEventListener('submit', submitAsset);
   document.querySelector('#add-asset-event').addEventListener('click', submitAssetEvent);
@@ -2471,7 +2971,7 @@ function setupControls() {
   document.querySelector('#password-change-form').addEventListener('submit', submitPasswordChange);
   document.querySelector('#notification-preferences-form').addEventListener('submit', submitNotificationPreferences);
   document.querySelector('#password-change-signout').addEventListener('click', async () => {
-    clearIntakeDraft();
+    await clearIntakeDraft();
     await signOut();
     window.location.reload();
   });
@@ -2508,6 +3008,26 @@ function setupControls() {
   document.querySelector('#analytics-period').addEventListener('change', (event) => {
     state.analyticsDays = Number(event.target.value);
     loadAnalytics();
+  });
+  document.querySelector('#analytics-priority').addEventListener('change', (event) => {
+    state.analyticsPriority = event.target.value;
+    loadAnalytics();
+  });
+  document.querySelector('#analytics-category').addEventListener('change', (event) => {
+    state.analyticsCategory = event.target.value;
+    loadAnalytics();
+  });
+  document.querySelector('#export-analytics-csv').addEventListener('click', () => {
+    exportOperationsAnalytics('csv', state.analyticsDays, {
+      priority: state.analyticsPriority,
+      category: state.analyticsCategory
+    }).catch((err) => toast(err.message, 'error'));
+  });
+  document.querySelector('#export-analytics-json').addEventListener('click', () => {
+    exportOperationsAnalytics('json', state.analyticsDays, {
+      priority: state.analyticsPriority,
+      category: state.analyticsCategory
+    }).catch((err) => toast(err.message, 'error'));
   });
   document.querySelector('#reset-demo-button').addEventListener('click', () => {
     resetDemoData();
@@ -2547,6 +3067,7 @@ function configureStaticContent() {
 
   populateSelect(document.querySelector('#work-order-status'), WORK_ORDER_STATUSES, STATUS_LABELS);
   populateSelect(document.querySelector('#work-order-priority'), PRIORITIES, PRIORITY_LABELS);
+  populateSelect(document.querySelector('#analytics-category'), WORK_ORDER_CATEGORIES);
   populateSelect(document.querySelector('#work-order-form [name="category"]'), WORK_ORDER_CATEGORIES);
   populateSelect(document.querySelector('#work-order-form [name="priority"]'), PRIORITIES, PRIORITY_LABELS);
   populateSelect(document.querySelector('#work-order-form [name="status"]'), WORK_ORDER_STATUSES, STATUS_LABELS);
@@ -2594,8 +3115,13 @@ function applySession(session) {
   document.querySelector('#settings-account-role').textContent = session.profile?.role || 'dispatcher';
   document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Local demo');
   document.querySelector('#workspace-context').textContent = session.organization?.name || 'Demo Water Utility';
+  const resetDemoBtn = document.querySelector('#reset-demo-button');
+  if (resetDemoBtn) resetDemoBtn.hidden = connected;
   updateLocationSharingControl();
-  loadNotificationSettings();
+  if (!state.notificationPrefsLoaded) {
+    state.notificationPrefsLoaded = true;
+    loadNotificationSettings();
+  }
 
   const crewSelect = document.querySelector('#work-order-form [name="assignedCrewId"]');
   const selectedCrewId = crewSelect.value;
@@ -2650,14 +3176,26 @@ function applySession(session) {
 
 async function start() {
   mountShell();
-  updateDesk = mountDispatchDesk(document.querySelector('[data-section="desk"]'), {
-    edit: openWorkOrderDialog, assign: dispatchWorkOrder,
-    thread: id => {
+  deskController = mountDispatchDesk(document.querySelector('[data-section="desk"]'), {
+    edit: openWorkOrderDialog,
+    assign: dispatchWorkOrder,
+    thread: (id) => {
       state.activeConversationId = id;
       state.activeConversationType = 'work_order';
       showView('messages');
       selectConversation(id, 'work_order');
-    }
+    },
+    openIncidents: (orderId, incidentId) => {
+      showView('incidents');
+      incidentController?.open(orderId, incidentId);
+    },
+    onRefresh: async () => setWorkspace(await loadWorkspaceOnce()),
+    getCurrentUserId: () => state.session?.user?.id || ''
+  });
+  incidentController = mountIncidentWorkspace(document.querySelector('[data-section="incidents"]'), {
+    getWorkspace: () => state,
+    onWorkspaceMutated: async () => setWorkspace(await loadWorkspaceOnce()),
+    onToast: toast
   });
   for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
     attachAddressPicker(document.getElementById(id));
@@ -2678,9 +3216,17 @@ async function start() {
   }
   state.unsubscribe = subscribeWorkspace((snapshot) => {
     setWorkspace(snapshot);
-    // Crews may arrive after the first API response, so refresh the assignment choices.
     if (state.session) applySession(state.session);
-  }, (error) => toast(`Sync failed: ${error.message}`, 'error'));
+  }, async (error) => {
+    if (error?.status === 401) {
+      state.unsubscribe?.();
+      await signOut();
+      applySession({ mode: 'api', user: null, profile: null });
+      toast('Your session expired. Sign in again to continue.', 'error');
+      return;
+    }
+    toast(`Sync failed: ${error.message}`, 'error');
+  });
 }
 
 start();
