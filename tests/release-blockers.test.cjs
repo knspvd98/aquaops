@@ -8,7 +8,8 @@ const { pathToFileURL } = require('node:url');
 const { createApp } = require('../server/app');
 const { hashPassword } = require('../server/security');
 const { createOfflineQueueManager } = require('../mobile/src/offline-queue');
-const { createMainDraftStore } = require('../src/main/draft-store');
+const { createMobileSessionClient } = require('../mobile/src/session-client');
+const { createMainDraftStore, inspectEncryptionSupport } = require('../src/main/draft-store');
 
 function seedUser(db, { email, password, displayName, role, crewId = null, organizationId = 'org-default' }) {
   const now = new Date().toISOString();
@@ -896,6 +897,287 @@ test('P1: Desktop drafts survive restart (localStorage + Electron encrypted stor
     const resurrected = await dmAfterTombstone.restore('work-order');
     assert.equal(resurrected, null, 'Failed offline server DELETE must never resurrect discarded draft after restart');
     assert.equal(remoteDraft, null, 'Pending delete tombstone must be replayed to server on reconnect');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Edge-1: In-flight mutation cannot be coalesced or deleted when the same operation is edited concurrently', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-inflight-'));
+  try {
+    const storage = createFileAsyncStorage(path.join(dir, 'inflight.json'));
+    let releasePatch;
+    const patchInFlight = new Promise((resolve) => { releasePatch = resolve; });
+    let allowPatchComplete;
+    const patchGate = new Promise((resolve) => { allowPatchComplete = resolve; });
+
+    const transmittedPatches = [];
+    const transmittedChecks = [];
+    let serverRev = 1;
+
+    const q = createOfflineQueueManager({
+      storage,
+      transport: {
+        updateWorkOrder: async (_id, payload) => {
+          transmittedPatches.push({ ...payload });
+          if (transmittedPatches.length === 1) {
+            releasePatch();
+            await patchGate;
+          }
+          serverRev += 1;
+          return { id: 'wo-1', revision: serverRev, ...payload };
+        },
+        toggleWorkOrderChecklist: async (_woId, itemId, completed, expectedRevision) => {
+          transmittedChecks.push({ itemId, completed, expectedRevision });
+          serverRev += 1;
+          return { id: itemId, completed, workOrderRevision: serverRev };
+        }
+      }
+    });
+
+    // Enqueue initial notes update on rev 1
+    const first = await q.enqueueCrewUpdate({
+      kind: 'work_order_patch',
+      workOrderId: 'wo-1',
+      payload: { status: 'on_site', resolutionNotes: 'Initial reading 2.1 bar', expectedRevision: 1 }
+    });
+
+    // Start flushing -> pauses mid-flight inside updateWorkOrder
+    const flushPromise = q.flushCrewUpdates();
+    await patchInFlight;
+
+    // While first patch is in-flight, user edits notes again on the SAME work order & status
+    const second = await q.enqueueCrewUpdate({
+      kind: 'work_order_patch',
+      workOrderId: 'wo-1',
+      payload: { status: 'on_site', resolutionNotes: 'Final reading 4.5 bar after repair', expectedRevision: 1 }
+    });
+    assert.notEqual(second.operation.id, first.operation.id, 'Must NOT coalesce into an in-flight operation');
+    assert.equal(second.operation.chainedFromOperationId, first.operation.id);
+
+    // Let first patch acknowledge -> must delete ONLY first op and chain rev 2 onto second op!
+    allowPatchComplete();
+    const res1 = await flushPromise;
+    assert.equal(res1.sent, 1);
+    assert.equal(res1.pendingCount, 1, 'Newer mutation enqueued while first was in flight must NOT be deleted');
+    assert.equal(res1.items[0].id, second.operation.id);
+    assert.equal(res1.items[0].payload.resolutionNotes, 'Final reading 4.5 bar after repair');
+    assert.equal(res1.items[0].payload.expectedRevision, 2, 'Chained op must inherit bumped server revision');
+
+    // Second flush delivers the newer edit cleanly with rev 2
+    const res2 = await q.flushCrewUpdates();
+    assert.equal(res2.sent, 1);
+    assert.equal(res2.pendingCount, 0);
+    assert.equal(transmittedPatches.length, 2);
+    assert.equal(transmittedPatches[0].resolutionNotes, 'Initial reading 2.1 bar');
+    assert.equal(transmittedPatches[1].resolutionNotes, 'Final reading 4.5 bar after repair');
+    assert.equal(transmittedPatches[1].expectedRevision, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Edge-2: Corrupted persisted queue JSON is preserved for recovery, reported explicitly, and never silently overwritten', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-corrupt-'));
+  try {
+    const storageFile = path.join(dir, 'corrupt.json');
+    const storage = createFileAsyncStorage(storageFile);
+    const damagedPayload = '{"version":2,"items":[{"id":"lost-work","notes":"do-not-wipe"';
+    await storage.setItem('aquaops.mobile.crew-outbox', damagedPayload);
+
+    const q = createOfflineQueueManager({
+      storage,
+      transport: { updateWorkOrder: async () => ({ revision: 2 }) }
+    });
+
+    // Summary explicitly reports corruption instead of pretending queue is empty
+    const sum = await q.getCrewSummary();
+    assert.equal(sum.storageCorrupted, true);
+    assert.ok(sum.storageError.includes('corrupted'));
+    assert.equal(sum.corruptedBackupKey, 'aquaops.mobile.crew-outbox.corrupted');
+
+    // Enqueue and flush MUST reject with QUEUE_STORAGE_CORRUPTED without overwriting the damaged storage
+    await assert.rejects(
+      () => q.enqueueCrewUpdate({ kind: 'message', workOrderId: 'wo-1', body: 'Hello' }),
+      (err) => err.code === 'QUEUE_STORAGE_CORRUPTED'
+    );
+    await assert.rejects(
+      () => q.flushCrewUpdates(),
+      (err) => err.code === 'QUEUE_STORAGE_CORRUPTED'
+    );
+
+    // Verify damaged raw bytes are STILL intact in primary key AND preserved in recovery backup key
+    const inspected = await q.inspectCorruptedStorage('crew');
+    assert.equal(inspected.raw, damagedPayload);
+    assert.equal(inspected.backup.raw, damagedPayload);
+
+    // Explicit recovery resets active queue while preserving damaged backup snapshot
+    await q.resetCorruptedQueue('crew', { preserveBackup: true });
+    const recoveredSum = await q.getCrewSummary();
+    assert.equal(recoveredSum.storageCorrupted, false);
+    const afterResetInspect = await q.inspectCorruptedStorage('crew');
+    assert.equal(afterResetInspect.backup.raw, damagedPayload, 'Backup snapshot must stay preserved after reset');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Edge-3: Per-user isolated mobile queues prevent logout/account-switch data loss and block cross-auth in-flight flushes', async () => {
+  await withServer(async ({ app, baseUrl, directory }) => {
+    const pass = 'Auth-Boundary-Pass-1!';
+    seedUser(app.locals.db, { email: 'disp-edge@test.local', password: pass, displayName: 'Dispatcher', role: 'dispatcher' });
+    seedUser(app.locals.db, { email: 'crew-a@test.local', password: pass, displayName: 'Crew A', role: 'crew', crewId: 'crew-north' });
+    seedUser(app.locals.db, { email: 'crew-b@test.local', password: pass, displayName: 'Crew B', role: 'crew', crewId: 'crew-central' });
+    const disp = await login(baseUrl, 'disp-edge@test.local', pass);
+
+    const woA = await apiJson(baseUrl, '/api/work-orders', {
+      method: 'POST',
+      headers: disp.headers,
+      body: JSON.stringify({
+        category: 'Leak', priority: 'normal', status: 'assigned', assignedCrewId: 'crew-north',
+        address: 'Scope A 1', description: 'Crew A job'
+      })
+    });
+
+    const secureMap = new Map();
+    const secureStore = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
+      getItemAsync: async (k) => (secureMap.has(k) ? secureMap.get(k) : null),
+      setItemAsync: async (k, v) => { secureMap.set(k, String(v)); },
+      deleteItemAsync: async (k) => { secureMap.delete(k); }
+    };
+    const asyncStorage = createFileAsyncStorage(path.join(directory, 'mobile-multiuser.json'));
+
+    let delayNextPatch = false;
+    let patchStartedResolve;
+    const patchStarted = new Promise((r) => { patchStartedResolve = r; });
+    let releasePatch;
+    const patchGate = new Promise((r) => { releasePatch = r; });
+    const authHeadersSeenByPatch = [];
+
+    const client = createMobileSessionClient({
+      apiUrl: baseUrl,
+      secureStore,
+      asyncStorage,
+      fetchImpl: async (url, options = {}) => {
+        if (delayNextPatch && String(url).includes(`/api/work-orders/${woA.body.id}`) && options.method === 'PATCH') {
+          authHeadersSeenByPatch.push(options.headers?.Authorization || '');
+          delayNextPatch = false;
+          patchStartedResolve();
+          await patchGate;
+        }
+        return fetch(url, options);
+      }
+    });
+
+    // 1. Crew A signs in and queues offline update
+    await client.signIn('crew-a@test.local', pass);
+    await client.getQueueManager().enqueueCrewUpdate({
+      kind: 'work_order_patch',
+      workOrderId: woA.body.id,
+      payload: { status: 'en_route', resolutionNotes: 'Crew A unsynced work', expectedRevision: 1 }
+    });
+
+    // 2. signOut with require_confirmation MUST reject rather than silently destroying unsynced work
+    await assert.rejects(
+      () => client.signOut({ unsyncedPolicy: 'require_confirmation' }),
+      (err) => err.code === 'UNSYNCED_WORK_EXISTS' && err.unsynced.totalCount === 1
+    );
+
+    // 3. Start an in-flight flush for Crew A, then sign out (preserve) mid-flight -> must abort cleanly across auth boundary!
+    delayNextPatch = true;
+    const inFlightFlush = client.getQueueManager().flushCrewUpdates();
+    await patchStarted;
+    const signOutPromise = client.signOut({ unsyncedPolicy: 'preserve' });
+    releasePatch();
+    const [flushRes, signOutRes] = await Promise.all([inFlightFlush, signOutPromise]);
+    assert.equal(flushRes.abortedByAuthBoundary, true, 'In-flight flush must abort when auth boundary changes');
+    assert.equal(signOutRes.signedOut, true);
+
+    // 4. Crew B signs in -> Crew B sees ZERO items from Crew A, and Crew A's isolated queue is NOT wiped
+    await client.signIn('crew-b@test.local', pass);
+    const sumB = await client.getQueueManager().getCrewSummary();
+    assert.equal(sumB.totalCount, 0, 'Crew B must never see Crew A queued work');
+    await client.signOut({ unsyncedPolicy: 'preserve' });
+
+    // 5. Crew A signs back in -> Crew A's isolated queue is STILL preserved on device!
+    await client.signIn('crew-a@test.local', pass);
+    const sumARestored = await client.getQueueManager().getCrewSummary();
+    assert.equal(sumARestored.totalCount, 1, 'Account switching must NOT destroy Crew A isolated unsynced work');
+  });
+});
+
+test('Edge-4: Electron draft store never downgrades to plaintext disk storage and rejects insecure Linux basic_text backend', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-linux-sec-'));
+  try {
+    // 1. Linux safeStorage reporting basic_text (hardcoded password) must be rejected as insecure
+    const linuxBasicSafeStorage = {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => 'basic_text',
+      encryptString: () => { throw new Error('must not be called for basic_text'); }
+    };
+    const statusBasic = inspectEncryptionSupport(linuxBasicSafeStorage, 'linux');
+    assert.equal(statusBasic.strongEncryption, false);
+    assert.equal(statusBasic.backend, 'basic_text');
+
+    const storeDir = path.join(dir, 'drafts-basic');
+    const storeBasic = createMainDraftStore({ baseDir: storeDir, safeStorage: linuxBasicSafeStorage, platform: 'linux' });
+    const setMem = storeBasic.set('org-1:user-1', 'work-order', { fields: { address: 'Secret PII 12', reporterPhone: '555-9999' } });
+    assert.equal(setMem.ok, true);
+    assert.equal(setMem.encrypted, false);
+    assert.equal(setMem.durable, false);
+    assert.equal(setMem.persistenceMode, 'memory_only');
+    assert.ok(setMem.warning.includes('basic_text'));
+    // Verify ZERO files written to disk!
+    assert.equal(fs.existsSync(storeDir), false, 'Sensitive draft must NOT be written to disk in plaintext');
+
+    // Explicit encrypted-disk requirement must fail cleanly
+    const strictFail = storeBasic.set('org-1:user-1', 'work-order', { fields: { address: 'Secret' } }, { requireEncryptedDisk: true });
+    assert.equal(strictFail.ok, false);
+    assert.equal(strictFail.code, 'OS_ENCRYPTION_UNAVAILABLE');
+
+    // 2. Verify renderer draft-core surfaces accurate memory-only warning when offline
+    const draftModuleUrl = pathToFileURL(path.resolve(__dirname, '../src/renderer/draft-core.js')).href;
+    const { createDraftManagerCore } = await import(draftModuleUrl);
+    const warnings = [];
+    const dm = createDraftManagerCore({
+      getSession: () => ({ organization: { id: 'org-1' }, user: { id: 'user-1' } }),
+      hasToken: () => true,
+      desktopDrafts: {
+        get: async (s, k) => storeBasic.get(s, k),
+        set: async (s, k, v) => storeBasic.set(s, k, v),
+        delete: async (s, k) => storeBasic.delete(s, k)
+      },
+      serverApi: {
+        get: async () => { throw new Error('offline'); },
+        save: async () => { throw new Error('offline'); },
+        remove: async () => {}
+      },
+      debounceMs: 5,
+      onStatusChange: (msg) => warnings.push(msg)
+    });
+    const saveRes = await dm.save({ address: 'Linux Offline 5', description: 'Leak' }, 'work-order');
+    assert.equal(saveRes.durableLocal, false);
+    assert.equal(saveRes.persistenceMode, 'memory_only');
+    assert.ok(warnings.at(-1).includes('memory only'), `Expected honest memory-only warning, got: ${warnings.at(-1)}`);
+    assert.equal(warnings.at(-1).includes('survives restart'), false);
+
+    // 3. Linux with real gnome_libsecret backend DOES encrypt to disk
+    const linuxKeyringSafeStorage = {
+      isEncryptionAvailable: () => true,
+      getSelectedStorageBackend: () => 'gnome_libsecret',
+      encryptString: (plain) => Buffer.from(plain, 'utf8').map((b) => b ^ 0x3C),
+      decryptString: (buf) => Buffer.from(buf.map((b) => b ^ 0x3C)).toString('utf8')
+    };
+    const strongStatus = inspectEncryptionSupport(linuxKeyringSafeStorage, 'linux');
+    assert.equal(strongStatus.strongEncryption, true);
+    assert.equal(strongStatus.backend, 'gnome_libsecret');
+    const storeStrong = createMainDraftStore({ baseDir: path.join(dir, 'drafts-strong'), safeStorage: linuxKeyringSafeStorage, platform: 'linux' });
+    const setEnc = storeStrong.set('org-1:user-1', 'work-order', { fields: { address: 'Encrypted Linux 9' } });
+    assert.equal(setEnc.ok, true);
+    assert.equal(setEnc.encrypted, true);
+    assert.equal(setEnc.durable, true);
+    assert.equal(setEnc.persistenceMode, 'encrypted_disk');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

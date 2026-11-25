@@ -21,14 +21,28 @@ function createEmptyState() {
   };
 }
 
-function parseState(raw, fallbackKind) {
-  if (!raw) return createEmptyState();
+function parseStateStrict(raw, fallbackKind) {
+  if (raw === null || raw === undefined || raw === '') {
+    return { ok: true, state: createEmptyState() };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Persisted offline queue storage is not a valid JSON string.', raw: String(raw) };
+  }
+  let parsed;
   try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      // Seamless upgrade from v1 array-only outbox without losing queued work
-      const now = new Date().toISOString();
-      return {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Corrupted offline queue JSON: ${err?.message || 'parse error'}`,
+      raw
+    };
+  }
+  if (Array.isArray(parsed)) {
+    const now = new Date().toISOString();
+    return {
+      ok: true,
+      state: {
         ...createEmptyState(),
         items: parsed.map((entry) => ({
           id: entry.id || generateId(fallbackKind === 'report' ? 'report-op' : 'crew-op'),
@@ -36,6 +50,7 @@ function parseState(raw, fallbackKind) {
           idempotencyKey: entry.idempotencyKey || entry.payload?.clientRequestId || generateId('idem'),
           attachmentIdempotencyKey: entry.attachment ? (entry.attachmentIdempotencyKey || generateId('att')) : null,
           ...entry,
+          mutationVersion: Number(entry.mutationVersion || 1),
           status: entry.status || 'pending',
           stage: entry.stage || (entry.createdOrderId ? 'upload_attachment' : 'create_work_order'),
           errorCategory: entry.errorCategory || '',
@@ -46,23 +61,36 @@ function parseState(raw, fallbackKind) {
           queuedAt: entry.queuedAt || now,
           updatedAt: entry.updatedAt || entry.queuedAt || now
         }))
-      };
+      }
+    };
+  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    if (parsed.items !== undefined && !Array.isArray(parsed.items)) {
+      return { ok: false, error: 'Corrupted offline queue structure: items must be an array.', raw };
     }
-    if (parsed && typeof parsed === 'object') {
-      return {
+    if (parsed.conflicts !== undefined && !Array.isArray(parsed.conflicts)) {
+      return { ok: false, error: 'Corrupted offline queue structure: conflicts must be an array.', raw };
+    }
+    return {
+      ok: true,
+      state: {
         version: 2,
         authSuspended: Boolean(parsed.authSuspended),
         authSuspendedAt: parsed.authSuspendedAt || null,
         authSuspendedReason: String(parsed.authSuspendedReason || ''),
         rateLimitedUntil: parsed.rateLimitedUntil || null,
-        items: Array.isArray(parsed.items) ? parsed.items : [],
+        items: Array.isArray(parsed.items)
+          ? parsed.items.map((item) => ({ ...item, mutationVersion: Number(item.mutationVersion || 1) }))
+          : [],
         conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts : []
-      };
-    }
-  } catch {
-    // Corrupted JSON fallback
+      }
+    };
   }
-  return createEmptyState();
+  return {
+    ok: false,
+    error: 'Corrupted offline queue storage: unexpected top-level value.',
+    raw
+  };
 }
 
 function parseRetryAfterMs(retryAfter, nowMs, baseBackoffMs, maxBackoffMs) {
@@ -88,6 +116,9 @@ function computeBackoffMs(attemptCount, baseBackoffMs, maxBackoffMs) {
 
 function classifyError(error, attemptCount, nowMs, baseBackoffMs, maxBackoffMs) {
   const status = Number(error?.status || 0);
+  if (error?.code === 'AUTH_BOUNDARY_CROSSED') {
+    return { kind: 'auth_boundary', abortFlush: true, retryable: false, status: 0 };
+  }
   if (error?.code === 'ATTACHMENT_UNAVAILABLE') {
     return { kind: 'attachment_unavailable', durableFailure: true, retryable: false, status: 0 };
   }
@@ -128,10 +159,16 @@ function createOfflineQueueManager({
   baseBackoffMs = DEFAULT_BASE_BACKOFF_MS,
   maxBackoffMs = DEFAULT_MAX_BACKOFF_MS,
   now = () => Date.now(),
-  verifyAttachmentUri = null
+  verifyAttachmentUri = null,
+  assertAuthContext = null
 }) {
   const locks = new Map();
   const activeFlushes = new Map();
+  const inFlightOperationIds = new Set();
+
+  function backupKeyFor(key) {
+    return `${key}.corrupted`;
+  }
 
   function withStorageLock(key, fn) {
     const previous = locks.get(key) || Promise.resolve();
@@ -144,9 +181,39 @@ function createOfflineQueueManager({
     return next;
   }
 
-  async function readStateUnlocked(key, fallbackKind) {
+  async function preserveCorruptedSnapshotUnlocked(key, raw, parseError) {
+    const bKey = backupKeyFor(key);
+    try {
+      const existing = await storage.getItem(bKey);
+      if (!existing) {
+        await storage.setItem(bKey, JSON.stringify({
+          quarantinedAt: new Date(now()).toISOString(),
+          originalKey: key,
+          error: parseError,
+          raw
+        }));
+      }
+    } catch {
+      // Primary key remains untouched even if backup write fails
+    }
+    return bKey;
+  }
+
+  async function readStateStrictUnlocked(key, fallbackKind) {
     const raw = await storage.getItem(key);
-    return parseState(raw, fallbackKind);
+    const parsed = parseStateStrict(raw, fallbackKind);
+    if (!parsed.ok) {
+      const backupKey = await preserveCorruptedSnapshotUnlocked(key, parsed.raw, parsed.error);
+      const err = new Error(
+        `Offline queue storage is corrupted and was preserved for recovery (${parsed.error}). Explicit recovery is required before modifying this queue.`
+      );
+      err.code = 'QUEUE_STORAGE_CORRUPTED';
+      err.storageKey = key;
+      err.backupKey = backupKey;
+      err.corruptedRaw = parsed.raw;
+      throw err;
+    }
+    return parsed.state;
   }
 
   async function writeStateUnlocked(key, state) {
@@ -199,14 +266,37 @@ function createOfflineQueueManager({
       atCapacity: totalCount >= maxCapacity,
       authSuspended: Boolean(state.authSuspended),
       authSuspendedReason: state.authSuspendedReason || '',
+      storageCorrupted: false,
+      storageError: '',
+      corruptedBackupKey: '',
       items: state.items,
       conflicts: state.conflicts.filter((c) => c.resolutionStatus === 'pending')
     };
   }
 
+  function corruptedSummary(err) {
+    return {
+      pendingCount: 0,
+      failedCount: 0,
+      conflictCount: 0,
+      totalCount: 0,
+      maxCapacity,
+      warningThreshold,
+      nearCapacity: false,
+      atCapacity: false,
+      authSuspended: false,
+      authSuspendedReason: '',
+      storageCorrupted: true,
+      storageError: err.message,
+      corruptedBackupKey: err.backupKey || '',
+      items: [],
+      conflicts: []
+    };
+  }
+
   async function enqueueReport(payload, attachment = null) {
     return withStorageLock(reportKey, async () => {
-      const state = await readStateUnlocked(reportKey, 'report');
+      const state = await readStateStrictUnlocked(reportKey, 'report');
       assertCapacity(state, 'report');
       const nowIso = new Date(now()).toISOString();
       const id = generateId('report-op');
@@ -215,6 +305,7 @@ function createOfflineQueueManager({
       const item = {
         id,
         kind: 'resident_report',
+        mutationVersion: 1,
         idempotencyKey,
         attachmentIdempotencyKey: attachment ? generateId('att-req') : null,
         payload: normalizedPayload,
@@ -244,20 +335,21 @@ function createOfflineQueueManager({
 
   async function enqueueCrewUpdate(entry) {
     return withStorageLock(crewKey, async () => {
-      const state = await readStateUnlocked(crewKey, 'crew');
+      const state = await readStateStrictUnlocked(crewKey, 'crew');
       const nowIso = new Date(now()).toISOString();
       const id = entry.id || generateId('crew-op');
 
-      // Find the last pending revision-mutating op on this same work order for safe chaining
       const pendingSameOrder = state.items.filter(
         (op) => op.status === 'pending' && op.workOrderId === entry.workOrderId
       );
       const lastSameOrder = pendingSameOrder.at(-1) || null;
+      const lastSameOrderInFlight = Boolean(lastSameOrder && inFlightOperationIds.has(lastSameOrder.id));
 
       if (entry.kind === 'checklist_toggle') {
-        // Coalesce ONLY if the immediately preceding pending op on this work order is toggling the exact same checklist item
+        // Coalesce ONLY if the immediately preceding pending op is toggling the same item AND is NOT currently in flight
         if (
           lastSameOrder &&
+          !lastSameOrderInFlight &&
           lastSameOrder.kind === 'checklist_toggle' &&
           lastSameOrder.itemId === entry.itemId
         ) {
@@ -265,6 +357,7 @@ function createOfflineQueueManager({
           state.items[idx] = {
             ...lastSameOrder,
             completed: Boolean(entry.completed),
+            mutationVersion: Number(lastSameOrder.mutationVersion || 1) + 1,
             updatedAt: nowIso
           };
           await writeStateUnlocked(crewKey, state);
@@ -273,11 +366,12 @@ function createOfflineQueueManager({
       }
 
       if (entry.kind === 'work_order_patch') {
-        // Merge ONLY when updating notes/materials WITHOUT changing status; never collapse distinct status transitions
+        // Merge ONLY when updating notes/materials WITHOUT changing status AND the op is NOT currently in flight
         const prevStatus = lastSameOrder?.payload?.status;
         const nextStatus = entry.payload?.status;
         if (
           lastSameOrder &&
+          !lastSameOrderInFlight &&
           lastSameOrder.kind === 'work_order_patch' &&
           prevStatus === nextStatus
         ) {
@@ -289,6 +383,7 @@ function createOfflineQueueManager({
               ...entry.payload,
               expectedRevision: lastSameOrder.payload.expectedRevision
             },
+            mutationVersion: Number(lastSameOrder.mutationVersion || 1) + 1,
             updatedAt: nowIso
           };
           await writeStateUnlocked(crewKey, state);
@@ -305,6 +400,7 @@ function createOfflineQueueManager({
       const operation = {
         id,
         kind: entry.kind,
+        mutationVersion: 1,
         workOrderId: entry.workOrderId,
         workOrderReference: entry.workOrderReference || '',
         idempotencyKey: entry.idempotencyKey || generateId(entry.kind === 'message' ? 'msg-req' : entry.kind === 'attachment' ? 'att-req' : 'op-req'),
@@ -341,12 +437,21 @@ function createOfflineQueueManager({
     });
   }
 
+  function checkAuthBoundary() {
+    if (assertAuthContext && !assertAuthContext()) {
+      const err = new Error('Authentication session changed while synchronization was in flight.');
+      err.code = 'AUTH_BOUNDARY_CROSSED';
+      throw err;
+    }
+  }
+
   async function flushReports({ force = false } = {}) {
     if (activeFlushes.has(reportKey)) {
       return activeFlushes.get(reportKey);
     }
     const run = (async () => {
-      const snapshot = await withStorageLock(reportKey, () => readStateUnlocked(reportKey, 'report'));
+      checkAuthBoundary();
+      const snapshot = await withStorageLock(reportKey, () => readStateStrictUnlocked(reportKey, 'report'));
       if (snapshot.authSuspended) {
         return { sent: 0, ...summarizeState(snapshot), suspended: true };
       }
@@ -360,88 +465,110 @@ function createOfflineQueueManager({
 
       let sent = 0;
       let suspended = false;
+      let abortedByAuthBoundary = false;
 
       for (const itemId of dueIds) {
-        if (suspended) break;
+        if (suspended || abortedByAuthBoundary) break;
         const current = await withStorageLock(reportKey, async () => {
-          const st = await readStateUnlocked(reportKey, 'report');
+          if (assertAuthContext && !assertAuthContext()) return { aborted: true };
+          const st = await readStateStrictUnlocked(reportKey, 'report');
           if (st.authSuspended) return null;
           const found = st.items.find((i) => i.id === itemId);
           if (!found || !isDue(found, now(), force)) return null;
+          inFlightOperationIds.add(found.id);
           return found;
         });
+        if (current?.aborted) {
+          abortedByAuthBoundary = true;
+          break;
+        }
         if (!current) continue;
 
-        let orderId = current.createdOrderId || '';
-        let orderRef = current.createdOrderReference || '';
+        try {
+          let orderId = current.createdOrderId || '';
+          let orderRef = current.createdOrderReference || '';
 
-        // Stage 1: Create work order if not yet acknowledged by server
-        if (!orderId) {
-          try {
-            const created = await transport.createWorkOrder(current.payload, current.idempotencyKey);
-            orderId = created.id;
-            orderRef = created.reference || current.payload?.reference || '';
-            // Persist server acknowledgement immediately so attachment failure/crash NEVER re-creates the work order
-            await withStorageLock(reportKey, async () => {
-              const st = await readStateUnlocked(reportKey, 'report');
-              const idx = st.items.findIndex((i) => i.id === itemId);
-              if (idx < 0) return;
-              if (!st.items[idx].attachment) {
-                st.items.splice(idx, 1);
-              } else {
-                st.items[idx] = {
-                  ...st.items[idx],
-                  createdOrderId: orderId,
-                  createdOrderReference: orderRef,
-                  stage: 'upload_attachment',
-                  errorCategory: '',
-                  errorStatus: null,
-                  errorMessage: '',
-                  attemptCount: 0,
-                  nextRetryAt: null,
-                  updatedAt: new Date(now()).toISOString()
-                };
+          if (!orderId) {
+            try {
+              checkAuthBoundary();
+              const created = await transport.createWorkOrder(current.payload, current.idempotencyKey);
+              checkAuthBoundary();
+              orderId = created.id;
+              orderRef = created.reference || current.payload?.reference || '';
+              await withStorageLock(reportKey, async () => {
+                if (assertAuthContext && !assertAuthContext()) return;
+                const st = await readStateStrictUnlocked(reportKey, 'report');
+                const idx = st.items.findIndex((i) => i.id === itemId && i.mutationVersion === current.mutationVersion);
+                if (idx < 0) return;
+                if (!st.items[idx].attachment) {
+                  st.items.splice(idx, 1);
+                } else {
+                  st.items[idx] = {
+                    ...st.items[idx],
+                    createdOrderId: orderId,
+                    createdOrderReference: orderRef,
+                    stage: 'upload_attachment',
+                    errorCategory: '',
+                    errorStatus: null,
+                    errorMessage: '',
+                    attemptCount: 0,
+                    nextRetryAt: null,
+                    updatedAt: new Date(now()).toISOString()
+                  };
+                }
+                await writeStateUnlocked(reportKey, st);
+              });
+              if (!current.attachment) {
+                sent += 1;
+                continue;
               }
-              await writeStateUnlocked(reportKey, st);
-            });
-            if (!current.attachment) {
-              sent += 1;
+            } catch (error) {
+              if (error?.code === 'AUTH_BOUNDARY_CROSSED') {
+                abortedByAuthBoundary = true;
+                continue;
+              }
+              const outcome = await handleReportError(itemId, 'create_work_order', error);
+              if (outcome.suspended) suspended = true;
               continue;
             }
-          } catch (error) {
-            const outcome = await handleReportError(itemId, 'create_work_order', error);
-            if (outcome.suspended) suspended = true;
-            continue;
           }
-        }
 
-        // Stage 2: Upload attachment (using stable attachmentIdempotencyKey)
-        if (current.attachment) {
-          try {
-            if (verifyAttachmentUri) {
-              const readable = await verifyAttachmentUri(current.attachment.uri);
-              if (!readable) {
-                const err = new Error('Queued photo file is no longer accessible on this device. Re-select the photo or finish without it.');
-                err.code = 'ATTACHMENT_UNAVAILABLE';
-                throw err;
+          if (current.attachment) {
+            try {
+              checkAuthBoundary();
+              if (verifyAttachmentUri) {
+                const readable = await verifyAttachmentUri(current.attachment.uri);
+                if (!readable) {
+                  const err = new Error('Queued photo file is no longer accessible on this device. Re-select the photo or finish without it.');
+                  err.code = 'ATTACHMENT_UNAVAILABLE';
+                  throw err;
+                }
               }
+              await transport.uploadWorkOrderAttachment(orderId, current.attachment, current.attachmentIdempotencyKey);
+              checkAuthBoundary();
+              await withStorageLock(reportKey, async () => {
+                if (assertAuthContext && !assertAuthContext()) return;
+                const st = await readStateStrictUnlocked(reportKey, 'report');
+                st.items = st.items.filter((i) => !(i.id === itemId && i.mutationVersion === current.mutationVersion));
+                await writeStateUnlocked(reportKey, st);
+              });
+              sent += 1;
+            } catch (error) {
+              if (error?.code === 'AUTH_BOUNDARY_CROSSED') {
+                abortedByAuthBoundary = true;
+                continue;
+              }
+              const outcome = await handleReportError(itemId, 'upload_attachment', error, orderId, orderRef);
+              if (outcome.suspended) suspended = true;
             }
-            await transport.uploadWorkOrderAttachment(orderId, current.attachment, current.attachmentIdempotencyKey);
-            await withStorageLock(reportKey, async () => {
-              const st = await readStateUnlocked(reportKey, 'report');
-              st.items = st.items.filter((i) => i.id !== itemId);
-              await writeStateUnlocked(reportKey, st);
-            });
-            sent += 1;
-          } catch (error) {
-            const outcome = await handleReportError(itemId, 'upload_attachment', error, orderId, orderRef);
-            if (outcome.suspended) suspended = true;
           }
+        } finally {
+          inFlightOperationIds.delete(current.id);
         }
       }
 
-      const finalState = await withStorageLock(reportKey, () => readStateUnlocked(reportKey, 'report'));
-      return { sent, ...summarizeState(finalState), suspended: Boolean(finalState.authSuspended) };
+      const finalState = await withStorageLock(reportKey, () => readStateStrictUnlocked(reportKey, 'report'));
+      return { sent, ...summarizeState(finalState), suspended: Boolean(finalState.authSuspended), abortedByAuthBoundary };
     })();
 
     activeFlushes.set(reportKey, run);
@@ -456,12 +583,17 @@ function createOfflineQueueManager({
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
     return withStorageLock(reportKey, async () => {
-      const st = await readStateUnlocked(reportKey, 'report');
+      if (assertAuthContext && !assertAuthContext()) return { suspended: false, aborted: true };
+      const st = await readStateStrictUnlocked(reportKey, 'report');
       const idx = st.items.findIndex((i) => i.id === itemId);
       if (idx < 0) return { suspended: false };
       const item = st.items[idx];
       const nextAttempt = Number(item.attemptCount || 0) + 1;
       const classification = classifyError(error, nextAttempt, nowMs, baseBackoffMs, maxBackoffMs);
+
+      if (classification.abortFlush) {
+        return { suspended: false, aborted: true };
+      }
 
       if (classification.suspendAuth) {
         st.authSuspended = true;
@@ -517,7 +649,8 @@ function createOfflineQueueManager({
       return activeFlushes.get(crewKey);
     }
     const run = (async () => {
-      const snapshot = await withStorageLock(crewKey, () => readStateUnlocked(crewKey, 'crew'));
+      checkAuthBoundary();
+      const snapshot = await withStorageLock(crewKey, () => readStateStrictUnlocked(crewKey, 'crew'));
       if (snapshot.authSuspended) {
         return { sent: 0, ...summarizeState(snapshot), suspended: true };
       }
@@ -526,7 +659,6 @@ function createOfflineQueueManager({
         return { sent: 0, ...summarizeState(snapshot), suspended: false, rateLimited: true };
       }
 
-      // Any work order with an unresolved conflict, failed op, or backed-off earlier pending op must not execute subsequent ops out of order
       const blockedWorkOrders = new Set();
       for (const c of snapshot.conflicts) {
         if (c.resolutionStatus === 'pending' && c.workOrderId) blockedWorkOrders.add(c.workOrderId);
@@ -553,22 +685,32 @@ function createOfflineQueueManager({
       let sent = 0;
       let suspended = false;
       let rateLimited = false;
+      let abortedByAuthBoundary = false;
 
       for (const opId of candidateIds) {
-        if (suspended || rateLimited) break;
+        if (suspended || rateLimited || abortedByAuthBoundary) break;
         const op = await withStorageLock(crewKey, async () => {
-          const st = await readStateUnlocked(crewKey, 'crew');
+          if (assertAuthContext && !assertAuthContext()) return { aborted: true };
+          const st = await readStateStrictUnlocked(crewKey, 'crew');
           if (st.authSuspended) return null;
           const found = st.items.find((i) => i.id === opId);
           if (!found || !isDue(found, now(), force)) return null;
-          return found;
+          // Mark in-flight under the storage lock so concurrent enqueues CANNOT coalesce into this op
+          inFlightOperationIds.add(found.id);
+          return { ...found, payload: found.payload ? { ...found.payload } : undefined };
         });
+        if (op?.aborted) {
+          abortedByAuthBoundary = true;
+          break;
+        }
         if (!op) continue;
         if (op.workOrderId && blockedWorkOrders.has(op.workOrderId)) {
+          inFlightOperationIds.delete(op.id);
           continue;
         }
 
         try {
+          checkAuthBoundary();
           let returnedRevision = null;
           if (op.kind === 'work_order_patch') {
             const updated = await transport.updateWorkOrder(op.workOrderId, op.payload, op.idempotencyKey);
@@ -590,12 +732,17 @@ function createOfflineQueueManager({
             }
             await transport.uploadWorkOrderAttachment(op.workOrderId, op.attachment, op.idempotencyKey);
           }
+          checkAuthBoundary();
 
-          // Persist server acknowledgement & propagate new revision to chained ops atomically
+          // Persist acknowledgement & propagate server revision to any operation chained after this in-flight op
           await withStorageLock(crewKey, async () => {
-            const st = await readStateUnlocked(crewKey, 'crew');
+            if (assertAuthContext && !assertAuthContext()) {
+              abortedByAuthBoundary = true;
+              return;
+            }
+            const st = await readStateStrictUnlocked(crewKey, 'crew');
             const nowIso = new Date(now()).toISOString();
-            st.items = st.items.filter((i) => i.id !== op.id);
+            st.items = st.items.filter((i) => !(i.id === op.id && Number(i.mutationVersion || 1) === Number(op.mutationVersion || 1)));
             if (returnedRevision !== null && Number.isSafeInteger(Number(returnedRevision))) {
               const nextRev = Number(returnedRevision);
               for (let i = 0; i < st.items.length; i += 1) {
@@ -620,17 +767,24 @@ function createOfflineQueueManager({
             }
             await writeStateUnlocked(crewKey, st);
           });
-          sent += 1;
+          if (!abortedByAuthBoundary) sent += 1;
         } catch (error) {
-          const outcome = await handleCrewError(op, error);
-          if (outcome.suspended) suspended = true;
-          if (outcome.rateLimited) rateLimited = true;
-          if (outcome.blockOrder && op.workOrderId) blockedWorkOrders.add(op.workOrderId);
+          if (error?.code === 'AUTH_BOUNDARY_CROSSED') {
+            abortedByAuthBoundary = true;
+          } else {
+            const outcome = await handleCrewError(op, error);
+            if (outcome.aborted) abortedByAuthBoundary = true;
+            if (outcome.suspended) suspended = true;
+            if (outcome.rateLimited) rateLimited = true;
+            if (outcome.blockOrder && op.workOrderId) blockedWorkOrders.add(op.workOrderId);
+          }
+        } finally {
+          inFlightOperationIds.delete(op.id);
         }
       }
 
-      const finalState = await withStorageLock(crewKey, () => readStateUnlocked(crewKey, 'crew'));
-      return { sent, ...summarizeState(finalState), suspended: Boolean(finalState.authSuspended) };
+      const finalState = await withStorageLock(crewKey, () => readStateStrictUnlocked(crewKey, 'crew'));
+      return { sent, ...summarizeState(finalState), suspended: Boolean(finalState.authSuspended), abortedByAuthBoundary };
     })();
 
     activeFlushes.set(crewKey, run);
@@ -645,12 +799,17 @@ function createOfflineQueueManager({
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
     return withStorageLock(crewKey, async () => {
-      const st = await readStateUnlocked(crewKey, 'crew');
+      if (assertAuthContext && !assertAuthContext()) return { suspended: false, blockOrder: false, aborted: true };
+      const st = await readStateStrictUnlocked(crewKey, 'crew');
       const idx = st.items.findIndex((i) => i.id === op.id);
       if (idx < 0) return { suspended: false, blockOrder: false };
       const currentOp = st.items[idx];
       const nextAttempt = Number(currentOp.attemptCount || 0) + 1;
       const classification = classifyError(error, nextAttempt, nowMs, baseBackoffMs, maxBackoffMs);
+
+      if (classification.abortFlush) {
+        return { suspended: false, blockOrder: false, aborted: true };
+      }
 
       if (classification.suspendAuth) {
         st.authSuspended = true;
@@ -690,7 +849,6 @@ function createOfflineQueueManager({
           resolutionStatus: 'pending',
           resolvedAt: null
         };
-        // Move from pending queue into durable conflicts store (never lost across restart)
         st.items.splice(idx, 1);
         const existingConflictIdx = st.conflicts.findIndex((c) => c.id === conflictRecord.id);
         if (existingConflictIdx >= 0) st.conflicts[existingConflictIdx] = conflictRecord;
@@ -716,11 +874,9 @@ function createOfflineQueueManager({
           updatedAt: nowIso
         };
         await writeStateUnlocked(crewKey, st);
-        // Preserve ordering for this work order until the retry succeeds
         return { suspended: false, blockOrder: true, rateLimited: classification.kind === 'rate_limited' };
       }
 
-      // Durable failure (403 permission_denied, 4xx validation, attachment_unavailable)
       st.items[idx] = {
         ...currentOp,
         status: 'failed',
@@ -738,12 +894,17 @@ function createOfflineQueueManager({
 
   async function resumeAfterAuth() {
     const clearAuth = async (key, fallbackKind) => withStorageLock(key, async () => {
-      const st = await readStateUnlocked(key, fallbackKind);
+      let st;
+      try {
+        st = await readStateStrictUnlocked(key, fallbackKind);
+      } catch (err) {
+        if (err?.code === 'QUEUE_STORAGE_CORRUPTED') return;
+        throw err;
+      }
       if (!st.authSuspended) return;
       st.authSuspended = false;
       st.authSuspendedAt = null;
       st.authSuspendedReason = '';
-      // Clear backoff timers so resumed sync retries immediately
       st.items = st.items.map((item) => item.status === 'pending' ? { ...item, nextRetryAt: null } : item);
       await writeStateUnlocked(key, st);
     });
@@ -752,7 +913,7 @@ function createOfflineQueueManager({
 
   async function retryConflict(conflictId, overrides = {}) {
     return withStorageLock(crewKey, async () => {
-      const st = await readStateUnlocked(crewKey, 'crew');
+      const st = await readStateStrictUnlocked(crewKey, 'crew');
       const idx = st.conflicts.findIndex((c) => c.id === conflictId);
       if (idx < 0) throw new Error('Conflict record not found.');
       const conflict = st.conflicts[idx];
@@ -772,6 +933,7 @@ function createOfflineQueueManager({
       const retriedOp = {
         id: conflict.operationId || generateId('crew-op'),
         kind: mut.kind,
+        mutationVersion: 1,
         workOrderId: mut.workOrderId,
         workOrderReference: conflict.workOrderReference,
         idempotencyKey: generateId('retry-op'),
@@ -796,7 +958,6 @@ function createOfflineQueueManager({
       };
 
       st.conflicts[idx] = { ...conflict, resolutionStatus: 'retried', updatedAt: nowIso };
-      // Place reconciled op at the front of this work order's queue so dependent ops stay in order
       const firstSameIdx = st.items.findIndex((i) => i.workOrderId === mut.workOrderId);
       if (firstSameIdx >= 0) st.items.splice(firstSameIdx, 0, retriedOp);
       else st.items.unshift(retriedOp);
@@ -808,7 +969,7 @@ function createOfflineQueueManager({
 
   async function discardConflict(conflictId) {
     return withStorageLock(crewKey, async () => {
-      const st = await readStateUnlocked(crewKey, 'crew');
+      const st = await readStateStrictUnlocked(crewKey, 'crew');
       const idx = st.conflicts.findIndex((c) => c.id === conflictId);
       if (idx < 0) return false;
       const nowIso = new Date(now()).toISOString();
@@ -821,13 +982,15 @@ function createOfflineQueueManager({
 
   async function retryFailedCrewOperation(itemId, overrides = {}) {
     return withStorageLock(crewKey, async () => {
-      const st = await readStateUnlocked(crewKey, 'crew');
+      if (inFlightOperationIds.has(itemId)) throw new Error('Operation is currently transmitting.');
+      const st = await readStateStrictUnlocked(crewKey, 'crew');
       const idx = st.items.findIndex((i) => i.id === itemId);
       if (idx < 0) throw new Error('Queued operation not found.');
       const item = st.items[idx];
       const nowIso = new Date(now()).toISOString();
       st.items[idx] = {
         ...item,
+        mutationVersion: Number(item.mutationVersion || 1) + 1,
         payload: overrides.payload ? { ...(item.payload || {}), ...overrides.payload } : item.payload,
         attachment: overrides.attachment !== undefined ? overrides.attachment : item.attachment,
         body: overrides.body !== undefined ? overrides.body : item.body,
@@ -846,7 +1009,8 @@ function createOfflineQueueManager({
 
   async function discardFailedCrewOperation(itemId) {
     return withStorageLock(crewKey, async () => {
-      const st = await readStateUnlocked(crewKey, 'crew');
+      if (inFlightOperationIds.has(itemId)) throw new Error('Operation is currently transmitting.');
+      const st = await readStateStrictUnlocked(crewKey, 'crew');
       const before = st.items.length;
       st.items = st.items.filter((i) => i.id !== itemId);
       await writeStateUnlocked(crewKey, st);
@@ -856,7 +1020,8 @@ function createOfflineQueueManager({
 
   async function retryFailedReport(itemId, overrides = {}) {
     return withStorageLock(reportKey, async () => {
-      const st = await readStateUnlocked(reportKey, 'report');
+      if (inFlightOperationIds.has(itemId)) throw new Error('Operation is currently transmitting.');
+      const st = await readStateStrictUnlocked(reportKey, 'report');
       const idx = st.items.findIndex((i) => i.id === itemId);
       if (idx < 0) throw new Error('Queued report not found.');
       const item = st.items[idx];
@@ -865,7 +1030,6 @@ function createOfflineQueueManager({
         ? null
         : (overrides.attachment !== undefined ? overrides.attachment : item.attachment);
 
-      // If report was already created on server and user chose to drop the failing attachment, it's complete!
       if (item.createdOrderId && !nextAttachment) {
         st.items.splice(idx, 1);
         await writeStateUnlocked(reportKey, st);
@@ -874,6 +1038,7 @@ function createOfflineQueueManager({
 
       st.items[idx] = {
         ...item,
+        mutationVersion: Number(item.mutationVersion || 1) + 1,
         payload: overrides.payload ? { ...item.payload, ...overrides.payload } : item.payload,
         attachment: nextAttachment,
         attachmentIdempotencyKey: nextAttachment
@@ -894,7 +1059,8 @@ function createOfflineQueueManager({
 
   async function discardFailedReport(itemId) {
     return withStorageLock(reportKey, async () => {
-      const st = await readStateUnlocked(reportKey, 'report');
+      if (inFlightOperationIds.has(itemId)) throw new Error('Operation is currently transmitting.');
+      const st = await readStateStrictUnlocked(reportKey, 'report');
       const before = st.items.length;
       st.items = st.items.filter((i) => i.id !== itemId);
       await writeStateUnlocked(reportKey, st);
@@ -903,21 +1069,66 @@ function createOfflineQueueManager({
   }
 
   async function getReportSummary() {
-    const state = await withStorageLock(reportKey, () => readStateUnlocked(reportKey, 'report'));
-    return summarizeState(state);
+    return withStorageLock(reportKey, async () => {
+      try {
+        const state = await readStateStrictUnlocked(reportKey, 'report');
+        return summarizeState(state);
+      } catch (err) {
+        if (err?.code === 'QUEUE_STORAGE_CORRUPTED') return corruptedSummary(err);
+        throw err;
+      }
+    });
   }
 
   async function getCrewSummary() {
-    const state = await withStorageLock(crewKey, () => readStateUnlocked(crewKey, 'crew'));
-    return summarizeState(state);
+    return withStorageLock(crewKey, async () => {
+      try {
+        const state = await readStateStrictUnlocked(crewKey, 'crew');
+        return summarizeState(state);
+      } catch (err) {
+        if (err?.code === 'QUEUE_STORAGE_CORRUPTED') return corruptedSummary(err);
+        throw err;
+      }
+    });
   }
 
   async function getAllConflicts() {
-    const state = await withStorageLock(crewKey, () => readStateUnlocked(crewKey, 'crew'));
+    const state = await withStorageLock(crewKey, () => readStateStrictUnlocked(crewKey, 'crew'));
     return state.conflicts;
   }
 
+  async function inspectCorruptedStorage(queueType = 'crew') {
+    const key = queueType === 'report' ? reportKey : crewKey;
+    return withStorageLock(key, async () => {
+      const raw = await storage.getItem(key);
+      const backupRaw = await storage.getItem(backupKeyFor(key));
+      let backup = null;
+      try { backup = backupRaw ? JSON.parse(backupRaw) : null; } catch { backup = { raw: backupRaw }; }
+      return { storageKey: key, backupKey: backupKeyFor(key), raw, backup };
+    });
+  }
+
+  async function resetCorruptedQueue(queueType = 'crew', { preserveBackup = true } = {}) {
+    const key = queueType === 'report' ? reportKey : crewKey;
+    return withStorageLock(key, async () => {
+      const raw = await storage.getItem(key);
+      if (preserveBackup && raw) {
+        await preserveCorruptedSnapshotUnlocked(key, raw, 'Reset by explicit user recovery');
+      }
+      await storage.removeItem(key);
+      return { recovered: true, backupKey: backupKeyFor(key) };
+    });
+  }
+
+  async function waitForIdle() {
+    const running = Array.from(activeFlushes.values());
+    if (running.length) {
+      await Promise.allSettled(running);
+    }
+  }
+
   async function purgeAll() {
+    await waitForIdle();
     await Promise.all([
       withStorageLock(reportKey, () => storage.removeItem(reportKey)),
       withStorageLock(crewKey, () => storage.removeItem(crewKey))
@@ -938,7 +1149,10 @@ function createOfflineQueueManager({
     discardConflict,
     retryFailedCrewOperation,
     discardFailedCrewOperation,
+    inspectCorruptedStorage,
+    resetCorruptedQueue,
     resumeAfterAuth,
+    waitForIdle,
     purgeAll
   };
 }
@@ -948,5 +1162,6 @@ module.exports = {
   DEFAULT_WARNING_THRESHOLD,
   classifyError,
   parseRetryAfterMs,
+  parseStateStrict,
   createOfflineQueueManager
 };

@@ -94,23 +94,38 @@ export function createDraftManagerCore({
 
   async function writeLocalRecord(record, key = 'work-order') {
     const scope = currentScope();
-    if (!scope) return { ok: false, error: 'No active user session.' };
+    if (!scope) return { ok: false, durable: false, encrypted: false, error: 'No active user session.' };
     if (desktopDrafts) {
       try {
         const res = await desktopDrafts.set(scope, key, record);
-        if (!res?.ok) return { ok: false, error: res?.error || 'Encrypted draft write failed.' };
-        return { ok: true, backend: 'electron', encrypted: Boolean(res.encrypted) };
+        if (!res?.ok) {
+          return {
+            ok: false,
+            durable: false,
+            encrypted: false,
+            code: res?.code || '',
+            error: res?.error || 'Encrypted draft write failed.'
+          };
+        }
+        return {
+          ok: true,
+          backend: 'electron',
+          encrypted: Boolean(res.encrypted),
+          durable: res.durable !== undefined ? Boolean(res.durable) : Boolean(res.encrypted),
+          persistenceMode: res.persistenceMode || (res.encrypted ? 'encrypted_disk' : 'memory_only'),
+          warning: res.warning || ''
+        };
       } catch (error) {
-        return { ok: false, error: error?.message || 'Encrypted draft write failed.' };
+        return { ok: false, durable: false, encrypted: false, error: error?.message || 'Encrypted draft write failed.' };
       }
     }
-    if (!localStore) return { ok: false, error: 'Local storage is unavailable.' };
+    if (!localStore) return { ok: false, durable: false, encrypted: false, error: 'Local storage is unavailable.' };
     const sk = browserStorageKey(scope, key);
     try {
       localStore.setItem(sk, JSON.stringify(record));
-      return { ok: true, backend: 'localStorage', encrypted: false };
+      return { ok: true, backend: 'localStorage', encrypted: false, durable: true, persistenceMode: 'local_storage' };
     } catch (error) {
-      return { ok: false, error: error?.message || 'Local storage write failed.' };
+      return { ok: false, durable: false, encrypted: false, error: error?.message || 'Local storage write failed.' };
     }
   }
 
@@ -233,20 +248,26 @@ export function createDraftManagerCore({
     localWritePromise.then((localRes) => {
       if (saveGen !== generation || localRes?.stale) return;
       if (!hasToken()) {
-        if (localRes.ok) {
+        if (localRes.ok && localRes.durable) {
           onStatusChange?.(
             localRes.encrypted
               ? 'Draft saved in encrypted local storage (survives restart, expires in 24h).'
               : 'Draft saved locally on this device (survives restart, expires in 24h).'
+          );
+        } else if (localRes.ok && localRes.persistenceMode === 'memory_only') {
+          onStatusChange?.(
+            `Warning: ${localRes.warning || 'OS encryption unavailable — draft is kept in memory only and will not survive restart.'}`
           );
         } else {
           onStatusChange?.(`Warning: draft could not be saved locally (${localRes.error || 'storage unavailable'}).`);
         }
       } else {
         onStatusChange?.(
-          localRes.ok
+          localRes.ok && localRes.durable
             ? 'Saving draft to workspace…'
-            : 'Saving draft to workspace (local offline backup unavailable)…'
+            : localRes.ok && localRes.persistenceMode === 'memory_only'
+              ? 'Saving draft to workspace (OS encryption unavailable; local offline copy is memory-only)…'
+              : 'Saving draft to workspace (local offline backup unavailable)…'
         );
       }
     });
@@ -269,25 +290,34 @@ export function createDraftManagerCore({
             return;
           }
           const stamp = new Date(res?.updatedAt || now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          onStatusChange?.(`Draft synced securely (${stamp}) · survives restart.`);
-          resolve({ ok: true, synced: true, localOk: Boolean(localRes?.ok) });
+          onStatusChange?.(
+            localRes?.persistenceMode === 'memory_only'
+              ? `Draft synced to server (${stamp}) · OS encryption unavailable so offline backup is memory-only.`
+              : `Draft synced securely (${stamp}) · survives restart.`
+          );
+          resolve({ ok: true, synced: true, localOk: Boolean(localRes?.ok), durableLocal: Boolean(localRes?.durable) });
         } catch (error) {
           if (saveGen !== generation) {
             resolve({ ok: false, stale: true });
             return;
           }
-          if (localRes?.ok) {
+          if (localRes?.ok && localRes?.durable) {
             onStatusChange?.(
               localRes.encrypted
                 ? 'Connection unavailable — draft saved in encrypted local storage until reconnected.'
                 : 'Connection unavailable — draft saved in local device storage until reconnected.'
             );
-            resolve({ ok: true, synced: false, localOk: true });
+            resolve({ ok: true, synced: false, localOk: true, durableLocal: true });
+          } else if (localRes?.ok && localRes?.persistenceMode === 'memory_only') {
+            onStatusChange?.(
+              `Warning: connection unavailable and OS encryption is unavailable — draft is kept in memory only (not written to disk) and will be lost on app exit.`
+            );
+            resolve({ ok: true, synced: false, localOk: true, durableLocal: false, persistenceMode: 'memory_only' });
           } else {
             onStatusChange?.(
               `Warning: draft could not sync or save locally (${localRes?.error || error?.message || 'storage unavailable'}).`
             );
-            resolve({ ok: false, synced: false, localOk: false, error: localRes?.error || error?.message });
+            resolve({ ok: false, synced: false, localOk: false, durableLocal: false, error: localRes?.error || error?.message });
           }
         } finally {
           if (inFlightSave === savePromise) inFlightSave = null;

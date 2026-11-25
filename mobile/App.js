@@ -54,6 +54,7 @@ import {
   queueOfflineReport,
   registerPushSubscription,
   registerResident,
+  resetCorruptedOfflineQueue,
   restoreSession,
   retryFailedCrewOp,
   retryFailedOfflineReport,
@@ -676,13 +677,14 @@ function SyncStatusBanner({ summary, sessionExpired, onOpenQueue, onReauth }) {
   if (!summary && !sessionExpired) return null;
   const hasIssues = Boolean(
     sessionExpired ||
+    summary?.storageCorrupted ||
     summary?.authSuspended ||
     summary?.totalCount > 0 ||
     summary?.nearCapacity ||
     summary?.atCapacity
   );
   if (!hasIssues) return null;
-  const urgent = Boolean(sessionExpired || summary?.authSuspended || summary?.conflictCount > 0 || summary?.failedCount > 0 || summary?.atCapacity);
+  const urgent = Boolean(sessionExpired || summary?.storageCorrupted || summary?.authSuspended || summary?.conflictCount > 0 || summary?.failedCount > 0 || summary?.atCapacity);
   const parts = [];
   if (summary?.pendingCount > 0) parts.push(`${summary.pendingCount} pending`);
   if (summary?.conflictCount > 0) parts.push(`${summary.conflictCount} conflict${summary.conflictCount === 1 ? '' : 's'}`);
@@ -694,22 +696,28 @@ function SyncStatusBanner({ summary, sessionExpired, onOpenQueue, onReauth }) {
     >
       <View style={styles.offlineBannerRow}>
         <Text style={[styles.offlineBannerTitle, urgent && { color: colors.critical }]}>
-          {sessionExpired || summary?.authSuspended
-            ? 'Sync paused — sign in to resume'
-            : summary?.atCapacity
-              ? `Offline queue full (${summary.totalCount}/${summary.maxCapacity})`
-              : summary?.conflictCount > 0
-                ? 'Sync conflicts require review'
-                : summary?.failedCount > 0
-                  ? 'Failed offline operations need review'
-                  : 'Offline queue waiting to sync'}
+          {summary?.storageCorrupted
+            ? 'Offline queue storage corrupted — recovery required'
+            : sessionExpired || summary?.authSuspended
+              ? 'Sync paused — sign in to resume'
+              : summary?.atCapacity
+                ? `Offline queue full (${summary.totalCount}/${summary.maxCapacity})`
+                : summary?.conflictCount > 0
+                  ? 'Sync conflicts require review'
+                  : summary?.failedCount > 0
+                    ? 'Failed offline operations need review'
+                    : 'Offline queue waiting to sync'}
         </Text>
         <Text style={[styles.linkAction, urgent && { color: colors.critical }]}>
           {sessionExpired || summary?.authSuspended ? 'Sign in' : 'Review →'}
         </Text>
       </View>
       <Text style={styles.offlineBannerText}>
-        {parts.length ? `${parts.join(' · ')} (${summary.totalCount}/${summary.maxCapacity})` : 'All queued work is preserved on this device.'}
+        {summary?.storageCorrupted
+          ? 'Damaged data was preserved for recovery and not overwritten.'
+          : parts.length
+            ? `${parts.join(' · ')} (${summary.totalCount}/${summary.maxCapacity})`
+            : 'All queued work is preserved on this device.'}
         {summary?.nearCapacity ? ' · Approaching offline storage limit.' : ''}
       </Text>
     </Pressable>
@@ -838,6 +846,33 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
             <AccountRow label="Conflicts requiring action" value={String(summary?.conflictCount || 0)} />
             <AccountRow label="Failed operations" value={String(summary?.failedCount || 0)} />
           </View>
+
+          {summary?.storageCorrupted && (
+            <View style={styles.failedBox}>
+              <Text style={[styles.conflictTitle, { color: colors.critical }]}>Storage corruption detected</Text>
+              <Text style={styles.conflictBody}>
+                {summary.storageError || 'Persisted offline queue JSON could not be parsed. The damaged payload has been preserved for recovery.'}
+              </Text>
+              <PrimaryButton
+                title="Archive damaged backup & reset queue"
+                onPress={() => Alert.alert(
+                  'Reset corrupted offline queue?',
+                  'The damaged data stays preserved in the recovery backup key, and the active queue will be reset so you can resume offline work.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Archive & reset',
+                      style: 'destructive',
+                      onPress: async () => {
+                        await resetCorruptedOfflineQueue(isResident ? 'report' : 'crew', { preserveBackup: true });
+                        await onRefreshSummary?.();
+                      }
+                    }
+                  ]
+                )}
+              />
+            </View>
+          )}
 
           {(sessionExpired || summary?.authSuspended) && (
             <View style={styles.conflictBox}>
@@ -1621,18 +1656,19 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
   }
 
   function confirmSignOut() {
-    if (!demo && (syncSummary?.totalCount || 0) > 0) {
+    if (!demo && ((syncSummary?.totalCount || 0) > 0 || syncSummary?.storageCorrupted)) {
       Alert.alert(
         'Unsynchronized work on device',
-        `You have ${syncSummary.totalCount} unsynchronized item${syncSummary.totalCount === 1 ? '' : 's'}. Signing out clears local offline queues on this device.`,
+        `You have ${syncSummary.totalCount || 0} unsynchronized item${syncSummary.totalCount === 1 ? '' : 's'}. You can keep them safely isolated for your next sign-in or permanently discard them.`,
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'Sign out anyway', style: 'destructive', onPress: () => onExit() }
+          { text: 'Sign out & keep queued work', onPress: () => onExit({ unsyncedPolicy: 'preserve' }) },
+          { text: 'Sign out & discard', style: 'destructive', onPress: () => onExit({ unsyncedPolicy: 'discard_confirmed' }) }
         ]
       );
       return;
     }
-    onExit();
+    onExit({ unsyncedPolicy: 'preserve' });
   }
 
   async function toggleLocationSharing() {
@@ -1810,7 +1846,7 @@ export default function App() {
     restoreSession().then((restored) => { if (restored) setUser(restored); }).finally(() => setLoading(false));
   }, []);
 
-  async function handleExit() {
+  async function handleExit(options = { unsyncedPolicy: 'preserve' }) {
     if (!demo) {
       try {
         if (await Location.hasStartedLocationUpdatesAsync(FIELD_LOCATION_TASK)) {
@@ -1818,7 +1854,7 @@ export default function App() {
         }
       } catch { /* ignore when background location not active */ }
       await stopSharingOperationalLocation().catch(() => {});
-      await signOut();
+      await signOut(options);
     }
     setUser(null); setDemo(false);
   }
