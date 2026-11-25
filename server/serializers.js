@@ -8,6 +8,7 @@ function workOrder(row) {
   return {
     id: row.id,
     reference: row.reference,
+    revision: row.revision,
     category: row.category,
     description: row.description,
     address: row.address,

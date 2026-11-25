@@ -423,6 +423,7 @@ function mountShell() {
       <form method="dialog" id="work-order-form">
         <input type="hidden" name="id" /><input type="hidden" name="reference" />
         <header><div><span class="eyebrow">Operations queue</span><h2 id="work-order-form-title">New work order</h2></div><button type="button" class="icon-button" data-close="work-order-dialog" aria-label="Close">×</button></header>
+        <div id="intake-draft" hidden><span role="status">Draft saved in this tab.</span> <button type="button" class="text-button" id="discard-intake">Discard draft</button></div>
         <div class="form-grid">
           <label class="field field--wide"><span>Address or affected area</span><input name="address" required maxlength="240" placeholder="Street address, intersection, or service area" /></label>
           <label class="field"><span>Category</span><select name="category"></select></label>
@@ -1734,6 +1735,25 @@ function populateSelect(select, values, labels = {}) {
   }));
 }
 
+function intakeDraftKey() {
+  return state.session?.user?.id ? 'aquaops.intake.' + state.session.user.id : '';
+}
+
+function clearIntakeDraft() {
+  try { sessionStorage.removeItem(intakeDraftKey()); } catch { /* Storage may be unavailable. */ }
+}
+
+function saveIntakeDraft() {
+  const form = document.querySelector('#work-order-form');
+  const key = intakeDraftKey();
+  if (!key || form.elements.id.value) return;
+  const fields = Object.fromEntries(new FormData(form));
+  try {
+    sessionStorage.setItem(key, JSON.stringify(fields));
+    document.querySelector('#intake-draft').hidden = false;
+  } catch { /* The form remains usable in memory. */ }
+}
+
 function openWorkOrderDialog(item = null) {
   const form = document.querySelector('#work-order-form');
   form.reset();
@@ -1742,6 +1762,7 @@ function openWorkOrderDialog(item = null) {
     source: 'phone', location: null
   };
   form.elements.id.value = value.id || '';
+  form.dataset.expectedRevision = String(item?.revision || '');
   form.elements.reference.value = value.reference;
   form.elements.address.value = value.address || '';
   form.elements.category.value = value.category;
@@ -1755,6 +1776,20 @@ function openWorkOrderDialog(item = null) {
   form.elements.reporterPhone.value = value.reporterPhone || '';
   form.elements.latitude.value = value.location?.lat ?? '';
   form.elements.longitude.value = value.location?.lng ?? '';
+  const draftNotice = document.querySelector('#intake-draft');
+  draftNotice.hidden = true;
+  if (!item && intakeDraftKey()) {
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(intakeDraftKey()) || 'null');
+      if (draft && !draft.id) {
+        for (const [name, field] of Object.entries(draft)) {
+          const element = form.elements.namedItem(name);
+          if (element && typeof field === 'string') element.value = field;
+        }
+        draftNotice.hidden = false;
+      }
+    } catch { /* Start a fresh form when the draft is unavailable. */ }
+  }
   document.querySelector('#work-order-form-title').textContent = item ? value.reference : 'New work order';
   document.querySelector('#work-order-communication').hidden = !item;
   document.querySelector('#work-order-attachments').hidden = !item;
@@ -2133,9 +2168,11 @@ async function submitWorkOrder(event) {
   try {
     await saveWorkOrder({
       ...data,
+      expectedRevision: Number(form.dataset.expectedRevision) || undefined,
       source: 'phone',
       location: data.latitude && data.longitude ? { lat: data.latitude, lng: data.longitude } : null
     }, data.id);
+    if (!data.id) clearIntakeDraft();
     document.querySelector('#work-order-dialog').close();
     setWorkspace(await loadWorkspaceOnce());
     toast(data.id ? 'Work order updated.' : 'Work order created.');
@@ -2208,6 +2245,7 @@ async function submitOrganizationOnboarding(event) {
 
 async function handleAuthAction() {
   if (state.session?.mode === 'api' && state.session?.user) {
+    clearIntakeDraft();
     await signOut();
     window.location.reload();
     return;
@@ -2407,6 +2445,12 @@ function setupControls() {
     const item = state.workOrders.find((workOrder) => workOrder.id === state.activeConversationId);
     if (item) openWorkOrderDialog(item);
   });
+  document.querySelector('#work-order-form').addEventListener('input', saveIntakeDraft);
+  document.querySelector('#discard-intake').onclick = () => {
+    clearIntakeDraft();
+    document.querySelector('#work-order-dialog').close();
+    openWorkOrderDialog();
+  };
   document.querySelector('#work-order-form').addEventListener('submit', submitWorkOrder);
   document.querySelector('#asset-form').addEventListener('submit', submitAsset);
   document.querySelector('#add-asset-event').addEventListener('click', submitAssetEvent);
@@ -2427,6 +2471,7 @@ function setupControls() {
   document.querySelector('#password-change-form').addEventListener('submit', submitPasswordChange);
   document.querySelector('#notification-preferences-form').addEventListener('submit', submitNotificationPreferences);
   document.querySelector('#password-change-signout').addEventListener('click', async () => {
+    clearIntakeDraft();
     await signOut();
     window.location.reload();
   });

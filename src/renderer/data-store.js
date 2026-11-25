@@ -233,6 +233,8 @@ export async function saveWorkOrder(input, id = '') {
     persistDemoState();
     return;
   }
+  if (id && input.expectedRevision) payload.expectedRevision = input.expectedRevision;
+  if (id && !Object.hasOwn(input, 'serviceAccountId')) delete payload.serviceAccountId;
   await apiFetch(id ? `/api/work-orders/${id}` : '/api/work-orders', {
     method: id ? 'PATCH' : 'POST',
     body: JSON.stringify(payload),

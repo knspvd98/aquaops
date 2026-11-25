@@ -1957,18 +1957,25 @@ function createApp(options = {}) {
         merged.serviceAccountId = existing.service_account_id;
         merged.assignedDispatcherId = existing.assigned_dispatcher_id;
       }
+      const expected = req.body.expectedRevision;
+      if (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 1)) {
+        return res.status(400).json({error:'Invalid work order revision.'});
+      }
       const now = new Date().toISOString();
-      db.prepare(`
+      const update = db.prepare(`
         UPDATE work_orders SET category = ?, description = ?, address = ?, reporter_name = ?,
           reporter_phone = ?, priority = ?, status = ?, assigned_crew_id = ?, source = ?,
           latitude = ?, longitude = ?, asset_id = ?, service_account_id = ?,
-          assigned_dispatcher_id = ?, updated_at = ? WHERE id = ?
+          assigned_dispatcher_id = ?, updated_at = ? WHERE id = ? AND revision = ?
       `).run(
         merged.category, merged.description, merged.address, merged.reporterName,
         merged.reporterPhone, merged.priority, merged.status, merged.assignedCrewId,
         merged.source, merged.latitude, merged.longitude, merged.assetId,
-        merged.serviceAccountId, merged.assignedDispatcherId, now, existing.id
+        merged.serviceAccountId, merged.assignedDispatcherId, now, existing.id, expected ?? existing.revision
       );
+      if (update.changes !== 1) {
+        return res.status(409).json({error:'Another operator updated this order. Your edits are still in the form. Reopen the latest record before saving.'});
+      }
       if (merged.assignedCrewId && !['resolved', 'closed'].includes(merged.status)) {
         db.prepare(`
           UPDATE crews SET status = CASE WHEN status = 'available' THEN 'assigned' ELSE status END,
