@@ -1,6 +1,8 @@
 # AquaOps · Water Utility Operations Platform
 
-AquaOps is a full-stack operations platform for water supply (ХВС) and wastewater (водоотведение) utilities, grounded in **Rudny, Kazakhstan** while preserving strict multi-organization isolation. It combines a bilingual (**RU / EN**) Electron + Vite dispatcher workstation, an operational GIS canvas backed by real Rudny OpenStreetMap building data, an omnichannel Communication Center with an operational Telegram Bot API service, hardened shift management & handover, CMMS work orders & full preventive maintenance lifecycle, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v18`).
+AquaOps is a universal, multi-organization operations platform for municipal and private water supply and wastewater utilities. It combines a bilingual (**EN** default / **RU**, extensible locale registry) Electron desktop and browser-accessible dispatcher workstation, a universal GIS canvas supporting CSV/GeoJSON/OSM address catalogs and boundary/network layers, a pluggable omnichannel Communication Center (Phone, Mobile App, optional Telegram/Email/External CRM/Webhooks), hardened shift management & handover, CMMS work orders & full preventive maintenance lifecycle, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v19`).
+
+**Rudny, Kazakhstan** is included as a comprehensive reference demonstration environment (`server/scripts/seed-rudny-demo.js`), alongside a second fictional multi-city utility demo (**Clearwater Basin Water Authority**, `server/scripts/seed-clearwater-demo.js`) for testing two different regional configurations on the same server.
 
 ![AquaOps Dispatch Desk — Rudny 360° address lookup, active outage alert, queue filters, clustered map, and contextual CMMS inspector](docs/assets/dispatch-desk.png)
 
@@ -8,20 +10,21 @@ AquaOps is a full-stack operations platform for water supply (ХВС) and wastew
 
 ## Core operational capabilities
 
-### 1. Dispatcher Workspace (АДС), 360° Rudny Address Lookup & CMMS Work Orders
-- **Instant Rudny 360° Address Omnibox**: typing any Rudny street/house (`Ленина 107`, `улица Ленина, 107`, etc.) pulls live active outages, ETA, water-tanker notices, active work orders, incidents, nearby assets, and service accounts — with a 1-click **Log enquiry on outage (no duplicate WO)** action so dispatchers do not flood crews with duplicate tickets during known shutdowns.
+### 1. Dispatcher Workspace, Address Lookup & Work Orders
+- **360° address lookup** finds live outages, ETA, water-tanker notices, active work orders, incidents, nearby assets, and service accounts — with a 1-click **Log enquiry on outage (no duplicate WO)** action so dispatchers do not flood crews with duplicate tickets during known shutdowns.
 - **Water Supply (ХВС) & Sewer (Водоотведение) queues**: separate operational filtering, configurable category/SLA rules (`organization_categories`), automatic SLA `dueAt` calculation, multi-signal duplicate/related-incident detection, and global `Cmd/Ctrl+K` command search.
 - **Full CMMS Work Order model**: work types (`emergency_repair`, `planned_repair`, `preventive`, `inspection`, `valve_operation`, `replacement`), responsible master, planned/actual timestamps, hold reasons, equipment required, field observations, checklists, supervisory Approve/Rework review, 1-click follow-up task creation, and bulk crew dispatch.
 - **Bilingual RU / EN interface**: instant topbar language switcher with authentic Kazakhstan vodokanal АДС terminology.
 
 ![AquaOps Dispatch Desk in Russian (АДС Рудный)](docs/assets/dispatch-desk-ru.png)
 
-### 2. Operational GIS Workstation (3,121 Rudny OSM Buildings)
+### 2. Operational GIS Workstation
 
 ![AquaOps GIS Workstation — 3,121 Rudny OpenStreetMap buildings, 85 microdistricts, shutoff polygon selection, and distance measurement](docs/assets/gis-workstation.png)
 
-- Bundled Rudny OpenStreetMap building catalog (`server/gis/rudny-catalog.json`: **3,121 real buildings across 85+ microdistricts and 160 streets**, ODbL 1.0 attribution).
-- Toggleable operational layers (`Orders`, `Outages`, `Crews`, `Assets`, `Rudny OSM Buildings`), microdistrict filtering, **Draw Shutoff Polygon** (selects buildings inside the drawn polygon and pre-fills the Outage modal), interactive **Distance Measure** tool, and Rudny saved map views.
+- Import your own CSV or GeoJSON data in Administration. Preview validation results before importing, and record the source and license for each dataset.
+- Optional Rudny OpenStreetMap building catalog (`server/gis/rudny-catalog.json`: **3,121 real buildings across 85+ microdistricts and 160 streets**, ODbL 1.0 attribution).
+- Toggleable operational layers (orders, outages, crews, assets, and the organization’s addresses), district filtering, **Draw Shutoff Polygon** (selects buildings inside the drawn polygon and pre-fills the Outage modal), interactive **Distance Measure** tool, and organization-specific saved map views.
 
 ### 3. Omnichannel Communication Center & Telegram Bot Adapter
 
@@ -48,12 +51,12 @@ AquaOps is a full-stack operations platform for water supply (ХВС) and wastew
 
 - **Assets & Preventive Maintenance (PM)**: category-specific technical specs, linked incident/work-order history, recurring PM schedules (`asset_pm_schedules`), and 1-click **Generate due PM work orders** (creates preventive work orders with checklists and advances `next_due_at`).
 - **Operational Intelligence**: live database metrics with explicit formula/exclusion definitions (`metricDefinitions`), `previousPeriod` deltas, communication response stats, interactive click-to-drill-down record drawers (`/api/analytics/drilldown`), and filtered CSV/JSON exports.
-- **Administration Console**: manage users, roles, field crews (shift-scoped opt-in GPS only — dispatcher GPS sharing removed), Rudny OSM catalog import, Telegram Bot configuration, Water/Sewer categories & SLA rules, Audit Log explorer, and live SQLite online backup download (`GET /api/admin/backup`).
+- **Administration Console**: manage users, roles, field crews (shift-scoped opt-in GPS only — dispatcher GPS sharing removed), Rudny OSM catalog import, Telegram Bot configuration, Water/Sewer categories & SLA rules, Audit Log explorer, and host-managed SQLite backups. Single-organization installations can enable an administrator download.
 
 ![AquaOps Administration Console — Rudny GIS import, Telegram config, SLA rules, audit logs, and live SQLite backup](docs/assets/admin-console.png)
 
 ### 6. Resident & Field-Crew Mobile App (`mobile/`)
-- **Resident experience**: Rudny outages with active-outage pre-report warning and 1-click **Log enquiry on this outage (avoid duplicate)**, Water & Sewer report categories, offline report queue, photo uploads, and direct messaging.
+- **Resident experience** uses organization-specific outages with active-outage pre-report warning and 1-click **Log enquiry on this outage (avoid duplicate)**, Water & Sewer report categories, offline report queue, photo uploads, and direct messaging.
 - **Field-crew experience**: `All` / `Urgent / High` / `In Progress` job filters, ordered status workflow, checklists, CMMS fields (`fieldObservations`, `holdReason`, `followUpRequired`), materials/resolution capture, opt-in shift-scoped GPS sharing, per-user isolated offline queues, and durable HTTP `409` conflict reconciliation UI (`SyncQueueModal`).
 
 ## Architecture
@@ -65,19 +68,19 @@ flowchart LR
   Telegram["Telegram Bot API (Polling / Webhook)"] --> API
   API --> Domains["Domain Modules: Work Orders (CMMS), Incidents, Outages, Crews, Assets/PM, Comms, Shifts, Categories, Analytics, GIS"]
   Domains --> Policy["Tenant Isolation + RBAC + Mandatory Optimistic Concurrency"]
-  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v18)")]
+  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v19)")]
   API --> Push["Expo Push Service"]
-  GIS["Rudny OpenStreetMap Catalog (3,121 buildings, ODbL 1.0)"] --> API
+  GIS["Universal GIS Datasets (CSV / GeoJSON / OSM / Manual)"] --> API
 ```
 
-Backend domain boundaries are decomposed under `server/domains/` (`auth`, `admin`, `work-orders`, `incidents`, `outages`, `crews`, `assets`, `service-accounts`, `messaging`, `telegram`, `shifts`, `categories`, `notifications`, `analytics`, `duplicate-detection`) and `server/gis/` (`address-match`, `routes`, `import_addresses.py`) with a thin composition root in [server/app.js](server/app.js).
+Backend domain boundaries are decomposed under `server/domains/` (`auth`, `admin`, `territories`, `comm-providers`, `work-orders`, `incidents`, `outages`, `crews`, `assets`, `service-accounts`, `messaging`, `telegram`, `shifts`, `categories`, `notifications`, `analytics`, `duplicate-detection`) and `server/gis/` (`address-match`, `universal-import`, `routes`, `import_addresses.py`) with a thin composition root in [server/app.js](server/app.js).
 
-SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v18`, consistent online backups) is suited for single-utility and pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md), and [docs/MOBILE_DEVICE_QA.md](docs/MOBILE_DEVICE_QA.md) for operational boundaries, physical mobile device QA, and the PostgreSQL scaling path.
+SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v19`, consistent online backups) is suited for single-utility and single-server multi-organization pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md), and [docs/MOBILE_DEVICE_QA.md](docs/MOBILE_DEVICE_QA.md) for deployment topologies, physical mobile device QA, and the PostgreSQL scaling path.
 
-## Quick start & Rudny operational demo
+## Quick start & reference deployments
 
 ### Prerequisites
-- Node.js **22.13+** (CI target; local Node 20.19+ verified for desktop/API, Node 22.13+ required for Expo SDK 58 CLI)
+- Node.js **22.13+** for desktop, API, and Expo CLI
 - npm **10+**
 - Python 3 (for custom GIS address CSV import)
 
@@ -90,10 +93,15 @@ cp .env.example .env
 npm run dispatch
 ```
 
-To seed a full **Rudny, Kazakhstan** demo database (3,121 OSM buildings, water main break, sewer blockage, planned valve repair, due PM schedules, Telegram enquiry, and active shift):
+Open the browser workspace at `http://127.0.0.1:8790` and select **Create organization workspace**. Open **Regional configuration** to enter the service area, map center, timezone, currency, measurement system, and address convention. Use **Administration** to import data, add territories and categories, configure integrations, and provision staff.
+
+For the optional reference deployments, run the seeders against a dedicated evaluation database before starting the workspace. Rudny uses KZT, metric units, and Asia/Qostanay. Fictional Clearwater uses USD, imperial units, and America/Los_Angeles.
 
 ```bash
-node server/scripts/seed-rudny-demo.js
+mkdir -p .aquaops-demo
+node server/scripts/seed-rudny-demo.js .aquaops-demo/dispatch.sqlite
+node server/scripts/seed-clearwater-demo.js .aquaops-demo/dispatch.sqlite
+AQUAOPS_WORKSPACE_DIR=.aquaops-demo npm run dispatch
 ```
 
 Or run the separate development stack (API + Vite + Electron):
@@ -102,7 +110,7 @@ Or run the separate development stack (API + Vite + Electron):
 npm run dev
 ```
 
-To import a custom GIS address catalog (compatible with `rudny-address-catalog` CSV schema):
+For scripted CSV imports, the Python importer accepts the documented address catalog format:
 
 ```bash
 python3 server/gis/import_addresses.py ~/.aquaops/dispatch.sqlite <org-slug> tests/fixtures/districts.csv --strict
@@ -137,10 +145,10 @@ npm run database:backup -- /secure/backups/aquaops-backup.db
 ## Verification & quality checks
 
 ```bash
-npm run check                                       # ESLint + 35 API/domain/CMMS/GIS/Telegram/shift/PM/acceptance/migration tests + Vite build
-npm run test:desk                                   # 3 Playwright E2E suites (lifecycle, onboarding/restart, 409 conflict recovery)
+npm run check                                       # ESLint, automated API/domain/acceptance tests, and Vite production build
+npm run test:desk                                   # Playwright lifecycle, first-run tenant switching, and conflict recovery
 npm run pack                                        # Unpacked Electron desktop app bundle (host OS)
-cd mobile && ./node_modules/.bin/expo-doctor && ./node_modules/.bin/expo export --platform android --output-dir dist-android
+cd mobile && npm run doctor && ./node_modules/.bin/expo export --platform all
 ```
 
 See [docs/API.md](docs/API.md) for the full endpoint reference and [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) for verified status and known deployment prerequisites.
@@ -149,7 +157,7 @@ See [docs/API.md](docs/API.md) for the full endpoint reference and [docs/RELEASE
 
 - **Electron hardening**: `contextIsolation: true`, renderer sandboxing, `nodeIntegration: false`, restrictive CSP, blocked external navigation, and `safeStorage`-encrypted draft IPC rejecting plaintext Linux `basic_text` downgrade.
 - **Authentication**: `scrypt` password hashing, random 256-bit session tokens stored only as SHA-256 hashes, mandatory one-time password rotation, rate-limited auth endpoints, and per-user isolated mobile offline queues.
-- **Tenant & role enforcement**: every SQL query scopes by authenticated `organization_id`; role allow-lists enforce resident, crew, dispatcher, supervisor, and admin capabilities; non-crew GPS submission is rejected (`403`); attachments validate magic bytes (`JPEG`, `PNG`, `WebP`, `PDF`) and size limits; internal notes and operational GPS coordinates are never exposed to residents or public outage feeds.
+- **Tenant & role enforcement**: authenticated organization membership scopes operational records and tenant API access; role allow-lists enforce resident, crew, dispatcher, supervisor, and admin capabilities; non-crew GPS submission is rejected (`403`); attachments validate magic bytes (`JPEG`, `PNG`, `WebP`, `PDF`) and size limits; internal notes and operational GPS coordinates are never exposed to residents or public outage feeds.
 
 Read [SECURITY.md](SECURITY.md) before internet-facing deployment.
 

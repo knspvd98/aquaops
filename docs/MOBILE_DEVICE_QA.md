@@ -64,3 +64,5 @@ xcrun simctl runtime list
 xcrun simctl list devices available
 tail -n 50 ~/Library/Logs/CoreSimulator/CoreSimulator.log
 ```
+
+On 27 November 2026, a newly created iOS 18.3 simulator finished booting after briefly waiting on migration. Expo Go opened the app against a localhost API. Resident sign-in and partial restoration data were verified interactively. The field-crew checklist was exercised in demo mode. Live two-tenant mobile session and offline-queue behavior were exercised separately through the mobile session client and local APIs. Device-only permissions, notifications and background location remain part of physical-device acceptance.

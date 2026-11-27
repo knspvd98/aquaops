@@ -1,89 +1,80 @@
-# Deployment Guide
+# Deployment & Accessibility Guide
 
-## Recommended topology
+AquaOps is a universal, multi-organization water and wastewater utility operations platform. It separates universal application code from organization-level settings, geographic datasets, communication providers, and demonstration data.
 
-Run the standalone AquaOps API on persistent encrypted storage behind an HTTPS reverse proxy. The API enforces tenant isolation across organizations in one database; a dedicated instance per utility remains the simplest pilot topology. Desktop and mobile clients should target the same public `https://api.example.org` endpoint and never open the SQLite file directly.
+## Supported Deployment Configurations (Verified Today)
 
-Do not place the SQLite database file on an SMB/NFS network share.
+### 1. Local Evaluation (Desktop / Browser + Synthetic Demos)
+Run the full stack locally with either an **empty workspace** (using the first-run Organization Onboarding wizard) or one/both demonstration datasets (**Rudny Reference Demo** and **Clearwater Basin Fictional Demo**):
 
-## Server configuration
+```bash
+npm install && npm --prefix server install
+cp .env.example .env
+npm run dispatch  # Browser workspace and API on http://127.0.0.1:8790
+```
 
-Required production settings:
+The [README](../README.md#quick-start--reference-deployments) shows how to seed both reference organizations into a dedicated evaluation database.
 
-1. Set an explicit absolute `AQUAOPS_DB_PATH` on persistent local/block storage.
-2. Bind Node to `127.0.0.1` or a private interface behind a TLS-terminating reverse proxy.
-3. Set `AQUAOPS_ALLOWED_ORIGINS` to the exact desktop/web origins in use.
-4. Set `AQUAOPS_TRUST_PROXY=true` only when behind a single trusted reverse proxy.
-5. Set `AQUAOPS_ALLOW_REGISTRATION=false` if public resident self-registration is disabled.
-6. Set `AQUAOPS_ALLOW_ORG_SIGNUP=false` after initial utility provisioning unless self-serve onboarding is intentional.
-7. Run as an unprivileged operating-system user with strict permissions (`0700` data directory, `0600` database and backup files).
-8. Leave `AQUAOPS_AUTO_ASSIGN=false` until crew shift coverage and location quality are operationally validated.
-9. Set `AQUAOPS_LOCATION_RETENTION_HOURS` to the shortest acceptable operational window (`24` default, `168` maximum).
-10. Set `AQUAOPS_PUSH_ENABLED=true` only when outbound HTTPS to Expo Push Service is permitted.
+### 2. Browser-Accessible Dispatcher Workspace (`npm run dispatch`)
+The existing Vite/Vanilla JS frontend builds into `dist-workspace` (`npm run build:dispatch`) and is served directly by `server/workspace.js` alongside the REST API (`/api/*`). Dispatchers, supervisors, and administrators can operate AquaOps from any modern desktop browser over HTTPS without installing the Electron binary, while retaining the main dispatcher and administration modules (Dispatch Desk, GIS Workstation, Communication Center, Shifts, Assets/PM, Analytics, and Admin Console).
 
-Example:
+### 3. Single-Organization Self-Hosted Deployment
+Recommended for a single municipal water/wastewater utility:
+- Run the standalone Node/Express API (`npm run server` or `node server/workspace.js` for combined web + API) on encrypted local/block storage behind a TLS-terminating reverse proxy (Nginx, Caddy, or Traefik).
+- Complete first-run setup in the **Organization Onboarding** modal (no source edits or manual DB edits required): set city, country, region, IANA timezone, currency, measurement units, address convention, map tile provider, initial territories, crews, and enabled channels.
+- Disable public org creation afterward (`AQUAOPS_ALLOW_ORG_SIGNUP=false`).
+- Do **not** place the SQLite file on SMB/NFS network storage.
+
+### 4. Centralized Server with Multiple Desktop (Electron) & Mobile (Expo) Clients
+- Host the API behind HTTPS (e.g. `https://ops.utility.example.org`).
+- Build Electron desktop workstations targeting that API with demo mode disabled:
+  ```bash
+  VITE_API_URL=https://ops.utility.example.org VITE_ENABLE_DEMO=false npm run pack
+  ```
+- Point Expo mobile clients (`mobile/.env`) at `EXPO_PUBLIC_API_URL=https://ops.utility.example.org` and `EXPO_PUBLIC_ORGANIZATION_SLUG=<your-slug>`. Field crews and residents authenticate against the shared API with per-user isolated offline queues and optimistic concurrency protection.
+
+### 5. Multi-Organization Deployment (Single-Server SQLite)
+- One AquaOps server instance can host multiple independent utility organizations (each with its own timezone, currency, language, map provider, territories/cities, GIS datasets, workflow policies, categories, and communication providers) with isolated API access, GIS catalogs, configuration, and operational data. The full database and its attachments belong to the host operator.
+- Manage tenant lifecycle on the host via CLI:
+  ```bash
+  npm run organization:manage -- list
+  npm run organization:manage -- show <slug>
+  npm run organization:manage -- update <slug> --plan=standard
+  npm run organization:manage -- update <slug> --status=suspended
+  ```
+
+## Required Production Server Environment
 
 ```bash
 AQUAOPS_HOST=127.0.0.1 \
 AQUAOPS_PORT=8787 \
 AQUAOPS_DB_PATH=/var/lib/aquaops/aquaops.db \
-AQUAOPS_ALLOWED_ORIGINS=https://operations.example.org \
+AQUAOPS_ALLOWED_ORIGINS=https://ops.utility.example.org \
+AQUAOPS_INTEGRATION_SECRET="$AQUAOPS_DEPLOYMENT_KEY" \
 AQUAOPS_TRUST_PROXY=true \
 AQUAOPS_ALLOW_ORG_SIGNUP=false \
-AQUAOPS_AUTO_ROUTE=true \
-AQUAOPS_AUTO_ASSIGN=false \
-AQUAOPS_PUSH_ENABLED=true \
+AQUAOPS_ALLOW_REGISTRATION=true \
 AQUAOPS_LOG_REQUESTS=true \
 AQUAOPS_LOCATION_RETENTION_HOURS=24 \
 npm run server
 ```
 
-## Database migrations & runtime model
+Set `AQUAOPS_DEPLOYMENT_KEY` through your deployment secret store before starting the API. Use a stable, randomly generated secret of at least 32 characters. For local installations without a configured secret, the API uses a private `.tgkey` file beside the database. Back up the key file or deployment secret separately and restore the same key with the database. Credentials encrypted by a previous path-derived fallback must be rotated and re-entered. A missing or unusable key leaves disk-backed credential writes disabled.
 
-- Migrations (`v1`–`v15`) run automatically and atomically on server startup in forward-only order (`schema_migrations`).
-- SQLite runs in `WAL` mode with `PRAGMA foreign_keys = ON` and `busy_timeout = 5000`.
-- Always create a consistent online backup before upgrading the server binary across schema versions.
+## Database Migrations, Online Backups & Restore Drills
 
-## Backups & restore drill
+- Forward-only SQLite migrations (`v1`–`v19`) run atomically on startup (`WAL` mode, `PRAGMA foreign_keys = ON`, `busy_timeout = 5000`).
+- Use the host CLI for an online backup of a shared database. A deployment with exactly one organization in the database can opt into the tenant administrator download via `AQUAOPS_ALLOW_ADMIN_BACKUP=true`. The database snapshot and attachment directory need separate backups.
 
-Create an online consistent SQLite backup without stopping the API:
+  ```bash
+  AQUAOPS_DB_PATH=/var/lib/aquaops/aquaops.db \
+  npm run database:backup -- /secure/backups/aquaops-$(date +%F).sqlite
+  ```
+- Verify restores periodically by booting a staging server against the backup and running `PRAGMA quick_check` and `PRAGMA foreign_key_check`.
 
-```bash
-AQUAOPS_DB_PATH=/var/lib/aquaops/aquaops.db \
-npm run database:backup -- /secure/backups/aquaops-$(date +%F).db
-```
+## Future Architectural Possibilities (Not Claimed as Production-Ready SaaS Yet)
 
-The command refuses to overwrite an existing file, applies restrictive `0600` file permissions, and verifies source integrity. Encrypt and replicate backups off-host, and test restores regularly by starting a staging instance against a restored backup and running `PRAGMA quick_check` and `PRAGMA foreign_key_check`.
-
-## Desktop packaging
-
-Build against your production API URL with demo mode disabled:
-
-```bash
-VITE_API_URL=https://api.example.org \
-VITE_ENABLE_DEMO=false \
-npm run dist
-```
-
-Code-sign and notarize macOS builds (`Developer ID Application`) and sign Windows/Linux installers before distribution. For an unsigned local verification bundle on the current OS, run `npm run pack`.
-
-## Mobile builds
-
-Configure `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_ORGANIZATION_SLUG`, `EXPO_PUBLIC_CITY_NAME`, and `EXPO_PUBLIC_EAS_PROJECT_ID` in `mobile/.env` or EAS Build secrets. Keep signing keys outside the repository and ensure platform store privacy disclosures cover contact details, push notifications, and opt-in background shift location.
-
-## Platform operations
-
-Organization lifecycle controls are intentionally excluded from the dispatcher UI and run only on the server host:
-
-```bash
-npm run organization:manage -- list
-npm run organization:manage -- show utility-slug
-npm run organization:manage -- update utility-slug --plan=standard
-npm run organization:manage -- update utility-slug --status=suspended
-```
-
-Suspending an organization immediately revokes all active user sessions for that tenant.
-
-## Scaling beyond SQLite
-
-SQLite fits single-server utility deployments with moderate write concurrency. When you require multi-instance horizontal scaling, high concurrent write throughput, or managed HA failover, migrate the database adapter behind `server/domains/` to PostgreSQL without altering the REST API or desktop/mobile clients.
+AquaOps is verified for single-server municipal and multi-tenant pilot deployments. Public high-scale multi-region SaaS hosting still requires external engineering and operations infrastructure outside this repository:
+- Migrating persistence behind `server/domains/` from SQLite to managed PostgreSQL + PostGIS for multi-instance horizontal scaling and HA failover.
+- Signed/notarized macOS, Windows, Linux installers and App Store / Google Play signed native mobile builds.
+- Off-host encrypted backup replication, centralized observability/alerting (Prometheus/OpenTelemetry), WAF/DDoS protection, attachment malware scanning, and external billing ERP / SCADA integrations.
