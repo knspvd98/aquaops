@@ -95,12 +95,15 @@ function registerAnalyticsRoutes(app, ctx) {
       return ['resolved', 'closed'].includes(item.status) && completionTs >= prevFromIso && completionTs < fromIso;
     });
 
-    const backlog = allOrders.filter((item) => !['resolved', 'closed'].includes(item.status));
-    const overdueWorkOrders = backlog.filter((item) => {
+    const isOverdueOrder = (item) => {
       const target = slaTargetForOrder(item, categorySlaMap);
-      const deadline = item.due_at ? new Date(item.due_at).getTime() : new Date(item.created_at).getTime() + target * 60_000;
-      return now.getTime() > deadline;
-    });
+      const deadline = item.due_at
+        ? new Date(item.due_at).getTime()
+        : new Date(item.created_at).getTime() + target * 60_000;
+      return Number.isFinite(deadline) && now.getTime() > deadline;
+    };
+    const backlog = allOrders.filter((item) => !['resolved', 'closed'].includes(item.status));
+    const overdueWorkOrders = backlog.filter(isOverdueOrder);
 
     const responseMinutes = periodOrders
       .filter((item) => item.first_response_at)
@@ -145,7 +148,7 @@ function registerAnalyticsRoutes(app, ctx) {
         (new Date(item.resolved_at || item.updated_at) - new Date(item.created_at)) / 60_000 <= slaTargetForOrder(item, categorySlaMap)
       ).length;
       const openBreaches = backlog.filter((item) =>
-        item.priority === priority && (now - new Date(item.created_at)) / 60_000 > slaTargetForOrder(item, categorySlaMap)
+        item.priority === priority && isOverdueOrder(item)
       ).length;
       return {
         priority,
@@ -411,6 +414,7 @@ function registerAnalyticsRoutes(app, ctx) {
   app.get('/api/analytics/export', authenticate, requireStaff, (req, res) => {
     const data = computeAnalytics(req.user.organization_id, req.query);
     const format = String(req.query.format || 'csv').toLowerCase();
+    const lang = String(req.query.lang || 'en').toLowerCase() === 'ru' ? 'ru' : 'en';
     const stamp = new Date().toISOString().slice(0, 10);
     if (format === 'json') {
       res.set({
@@ -419,33 +423,84 @@ function registerAnalyticsRoutes(app, ctx) {
       });
       return res.send(JSON.stringify(data, null, 2));
     }
+    const L = lang === 'ru'
+      ? {
+          hdr: ['Раздел', 'Показатель', 'Значение', 'Подробности'],
+          sum: 'Сводка',
+          from: 'Период с',
+          to: 'Период по',
+          days: `${data.range.days} дн.`,
+          inc: 'Активные инциденты',
+          incD: 'Без закрытых и отмененных',
+          rec: 'Поступило заявок',
+          prev: 'Прошлый период',
+          res: 'Выполнено заявок',
+          open: 'Открытый бэклог',
+          ovd: 'просрочено',
+          resp: 'Медиана реакции (мин)',
+          respD: 'До первого действия диспетчера',
+          resol: 'Медиана выполнения (мин)',
+          resolD: 'От создания до выполнения',
+          outR: 'Медиана восстановления ХВС (мин)',
+          outRD: 'Без отмененных отключений',
+          sla: 'Соблюдение SLA (%)',
+          crew: 'Загрузка бригад',
+          rep: 'Повторные аварии по адресам',
+          dist: 'Распределение по районам',
+          na: 'Н/Д'
+        }
+      : {
+          hdr: ['Section', 'Metric', 'Value', 'Detail'],
+          sum: 'Summary',
+          from: 'Period From',
+          to: 'Period To',
+          days: `${data.range.days} days`,
+          inc: 'Active Incidents',
+          incD: 'Excludes closed and cancelled',
+          rec: 'Work Orders Received',
+          prev: 'Previous period',
+          res: 'Work Orders Resolved',
+          open: 'Open Backlog',
+          ovd: 'overdue',
+          resp: 'Median Response (min)',
+          respD: 'First staff action',
+          resol: 'Median Resolution (min)',
+          resolD: 'Created to resolved',
+          outR: 'Median Outage Restoration (min)',
+          outRD: 'Excludes cancelled',
+          sla: 'SLA Compliance (%)',
+          crew: 'Crew Workload',
+          rep: 'Repeated Failures',
+          dist: 'District Distribution',
+          na: 'N/A'
+        };
     const lines = [
-      ['Section', 'Metric', 'Value', 'Detail'].map(csvEscape).join(','),
-      ['Summary', 'Period From', data.range.from, `${data.range.days} days`].map(csvEscape).join(','),
-      ['Summary', 'Period To', data.range.to, `Priority=${data.filters.priority};Category=${data.filters.category};District=${data.filters.district}`].map(csvEscape).join(','),
-      ['Summary', 'Active Incidents', data.summary.activeIncidents, 'Excludes closed and cancelled'].map(csvEscape).join(','),
-      ['Summary', 'Work Orders Received', data.summary.received, `Previous period: ${data.previousPeriod.received}`].map(csvEscape).join(','),
-      ['Summary', 'Work Orders Resolved', data.summary.resolved, `Previous period: ${data.previousPeriod.resolved}`].map(csvEscape).join(','),
-      ['Summary', 'Open Backlog', data.summary.backlog, `${data.summary.overdueWorkOrders} overdue`].map(csvEscape).join(','),
-      ['Summary', 'Median Response (min)', data.summary.medianResponseMinutes ?? 'N/A', 'First staff action'].map(csvEscape).join(','),
-      ['Summary', 'Median Resolution (min)', data.summary.medianResolutionMinutes ?? 'N/A', 'Created to resolved'].map(csvEscape).join(','),
-      ['Summary', 'Median Outage Restoration (min)', data.summary.medianOutageRestorationMinutes ?? 'N/A', 'Excludes cancelled'].map(csvEscape).join(','),
-      ['Summary', 'SLA Compliance (%)', data.summary.slaCompliance ?? 'N/A', data.metricDefinitions.slaCompliance.inputs].map(csvEscape).join(',')
+      L.hdr.map(csvEscape).join(','),
+      [L.sum, L.from, data.range.from, L.days].map(csvEscape).join(','),
+      [L.sum, L.to, data.range.to, `Priority=${data.filters.priority};Category=${data.filters.category};District=${data.filters.district}`].map(csvEscape).join(','),
+      [L.sum, L.inc, data.summary.activeIncidents, L.incD].map(csvEscape).join(','),
+      [L.sum, L.rec, data.summary.received, `${L.prev}: ${data.previousPeriod.received}`].map(csvEscape).join(','),
+      [L.sum, L.res, data.summary.resolved, `${L.prev}: ${data.previousPeriod.resolved}`].map(csvEscape).join(','),
+      [L.sum, L.open, data.summary.backlog, `${data.summary.overdueWorkOrders} ${L.ovd}`].map(csvEscape).join(','),
+      [L.sum, L.resp, data.summary.medianResponseMinutes ?? L.na, L.respD].map(csvEscape).join(','),
+      [L.sum, L.resol, data.summary.medianResolutionMinutes ?? L.na, L.resolD].map(csvEscape).join(','),
+      [L.sum, L.outR, data.summary.medianOutageRestorationMinutes ?? L.na, L.outRD].map(csvEscape).join(','),
+      [L.sum, L.sla, data.summary.slaCompliance ?? L.na, data.metricDefinitions.slaCompliance.inputs].map(csvEscape).join(',')
     ];
     for (const c of data.crewWorkload) {
-      lines.push(['Crew Workload', c.name, `${c.active} active / ${c.resolved} resolved`, `${c.status} (${c.specialization})`].map(csvEscape).join(','));
+      lines.push([L.crew, c.name, `${c.active} / ${c.resolved}`, `${c.status} (${c.specialization})`].map(csvEscape).join(','));
     }
     for (const r of data.repeatedFailures) {
-      lines.push(['Repeated Failures', r.address, r.count, r.categories.join('; ')].map(csvEscape).join(','));
+      lines.push([L.rep, r.address, r.count, r.categories.join('; ')].map(csvEscape).join(','));
     }
     for (const g of data.geographicDistribution) {
-      lines.push(['District Distribution', g.district, g.workOrders, `${g.open} open / ${g.critical} critical`].map(csvEscape).join(','));
+      lines.push([L.dist, g.district, g.workOrders, `${g.open} / ${g.critical}`].map(csvEscape).join(','));
     }
     res.set({
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="aquaops-report-${stamp}.csv"`
     });
-    res.send(lines.join('\r\n') + '\r\n');
+    res.send((lang === 'ru' ? '\uFEFF' : '') + lines.join('\r\n') + '\r\n');
   });
 }
 

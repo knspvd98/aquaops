@@ -2,7 +2,8 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ATTACHMENT_TYPES, STAFF_ROLES, safeDownloadName } = require('../lib/context');
-const { findRelatedIncidentCandidates, normalizeAddressKey, resolveDistrictForAddress } = require('./duplicate-detection');
+const { findRelatedIncidentCandidates, resolveDistrictForAddress } = require('./duplicate-detection');
+const { canonicalAddressKey } = require('../gis/address-match');
 const serialize = require('../serializers');
 const validate = require('../validation');
 
@@ -121,18 +122,18 @@ function registerWorkOrderRoutes(app, ctx) {
     res.sendStatus(204);
   });
 
-  // Address history for dispatcher intake awareness
+  // Address history for dispatcher intake awareness (strict canonical indexed lookup)
   app.get('/api/work-orders/address-history', authenticate, requireStaff, (req, res) => {
     const address = validate.optionalText(req.query.address, 240);
     if (address.length < 2) return res.json({ items: [], candidates: [] });
-    const targetKey = normalizeAddressKey(address);
-    const allOrders = db.prepare(`
-      SELECT * FROM work_orders WHERE organization_id = ? ORDER BY created_at DESC LIMIT 500
-    `).all(req.user.organization_id);
-    const matching = allOrders
-      .filter((row) => normalizeAddressKey(row.address) === targetKey)
-      .slice(0, 15)
-      .map(serialize.workOrder);
+    const canonKey = canonicalAddressKey(address);
+    const matching = canonKey
+      ? db.prepare(`
+          SELECT * FROM work_orders
+          WHERE organization_id = ? AND canonical_address_key = ?
+          ORDER BY created_at DESC LIMIT 20
+        `).all(req.user.organization_id, canonKey).map(serialize.workOrder)
+      : [];
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     const candidates = findRelatedIncidentCandidates(db, req.user.organization_id, {
@@ -300,7 +301,7 @@ function registerWorkOrderRoutes(app, ctx) {
       db.transaction(() => {
         db.prepare(`
           INSERT INTO work_orders (
-            id, reference, service_domain, category, subcategory, work_type, description, address, district,
+            id, reference, service_domain, category, subcategory, work_type, description, address, canonical_address_key, district,
             reporter_name, reporter_phone, priority, status, assigned_crew_id, responsible_master_id,
             source, source_channel_id, latitude, longitude, created_by,
             created_at, updated_at, organization_id, asset_id, outage_id, assigned_dispatcher_id,
@@ -308,10 +309,10 @@ function registerWorkOrderRoutes(app, ctx) {
             field_observations, hold_reason, hold_notes, follow_up_required, follow_up_notes,
             supervisor_review_status, supervisor_review_notes, planned_start_at, planned_end_at,
             actual_start_at, due_at, resolved_at, closed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, item.reference, item.serviceDomain, item.category, item.subcategory, item.workType,
-          item.description, item.address, district, item.reporterName, item.reporterPhone,
+          item.description, item.address, canonicalAddressKey(item.address), district, item.reporterName, item.reporterPhone,
           item.priority, item.status, item.assignedCrewId, item.responsibleMasterId,
           item.source, item.sourceChannelId, item.latitude, item.longitude,
           req.user.id, now, now, req.user.organization_id, item.assetId, item.outageId,
@@ -674,27 +675,74 @@ function registerWorkOrderRoutes(app, ctx) {
         const closedAt = merged.status === 'closed' ? (existing.closed_at || now) : null;
         const update = db.prepare(`
           UPDATE work_orders SET service_domain = ?, category = ?, subcategory = ?, work_type = ?,
-            description = ?, address = ?, district = ?, reporter_name = ?,
+            description = ?, address = ?, canonical_address_key = ?, district = ?, reporter_name = ?,
             reporter_phone = ?, priority = ?, status = ?, assigned_crew_id = ?, responsible_master_id = ?,
             source = ?, latitude = ?, longitude = ?, asset_id = ?, outage_id = ?, service_account_id = ?,
             assigned_dispatcher_id = ?, resolution_notes = ?, materials_used = ?, equipment_required = ?,
             field_observations = ?, hold_reason = ?, hold_notes = ?, follow_up_required = ?, follow_up_notes = ?,
             supervisor_review_status = ?, supervisor_review_notes = ?, planned_start_at = ?, planned_end_at = ?,
-            actual_start_at = ?, due_at = ?, resolved_at = ?, closed_at = ?, updated_at = ?
+            actual_start_at = ?, due_at = ?, resolved_at = ?, closed_at = ?, completed_asset_condition = ?, updated_at = ?
           WHERE id = ? AND organization_id = ? AND revision = ?
         `).run(
           merged.serviceDomain, merged.category, merged.subcategory, merged.workType,
-          merged.description, merged.address, district, merged.reporterName,
+          merged.description, merged.address, canonicalAddressKey(merged.address), district, merged.reporterName,
           merged.reporterPhone, merged.priority, merged.status, merged.assignedCrewId, merged.responsibleMasterId,
           merged.source, merged.latitude, merged.longitude, merged.assetId, merged.outageId,
           merged.serviceAccountId, merged.assignedDispatcherId, merged.resolutionNotes,
           merged.materialsUsed, merged.equipmentRequired, merged.fieldObservations,
           merged.holdReason, merged.holdNotes, merged.followUpRequired ? 1 : 0, merged.followUpNotes,
           merged.supervisorReviewStatus, merged.supervisorReviewNotes, merged.plannedStartAt, merged.plannedEndAt,
-          actualStartAt, merged.dueAt, resolvedAt, closedAt, now,
+          actualStartAt, merged.dueAt, resolvedAt, closedAt,
+          ['good', 'fair', 'poor', 'critical'].includes(body.completedAssetCondition) ? body.completedAssetCondition : (existing.completed_asset_condition || ''),
+          now,
           existing.id, req.user.organization_id, expectedRevision
         );
         if (update.changes !== 1) return { status: 409, conflictId: existing.id };
+
+        // Complete PM occurrence & update asset condition / last_inspected_at when a PM work order resolves
+        if (['resolved', 'closed'].includes(merged.status) && !['resolved', 'closed'].includes(existing.status)) {
+          const nextCondition = ['good', 'fair', 'poor', 'critical'].includes(body.completedAssetCondition)
+            ? body.completedAssetCondition
+            : '';
+          if (existing.asset_id && (nextCondition || existing.pm_schedule_id || existing.work_type === 'inspection' || existing.work_type === 'preventive')) {
+            if (nextCondition) {
+              db.prepare('UPDATE network_assets SET condition = ?, last_inspected_at = ?, updated_at = ? WHERE id = ? AND organization_id = ?')
+                .run(nextCondition, now, now, existing.asset_id, req.user.organization_id);
+            } else {
+              db.prepare('UPDATE network_assets SET last_inspected_at = ?, updated_at = ? WHERE id = ? AND organization_id = ?')
+                .run(now, now, existing.asset_id, req.user.organization_id);
+            }
+            db.prepare(`
+              INSERT INTO asset_events (id, organization_id, asset_id, event_type, summary, details, performed_at, author_id, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+              randomUUID(), req.user.organization_id, existing.asset_id,
+              existing.work_type === 'inspection' ? 'inspection' : 'maintenance',
+              `Completed ${existing.reference}: ${merged.category}`,
+              [merged.fieldObservations, merged.resolutionNotes, nextCondition ? `Asset condition updated to: ${nextCondition}` : ''].filter(Boolean).join(' · ').slice(0, 3900),
+              now, req.user.id, now
+            );
+          }
+          if (existing.pm_schedule_id) {
+            db.prepare(`
+              UPDATE asset_pm_occurrences SET status = 'completed', actual_completed_at = ?, updated_at = ?
+              WHERE generated_work_order_id = ? AND organization_id = ?
+            `).run(now, now, existing.id, req.user.organization_id);
+            const sched = db.prepare('SELECT * FROM asset_pm_schedules WHERE id = ? AND organization_id = ?')
+              .get(existing.pm_schedule_id, req.user.organization_id);
+            if (sched) {
+              const nextDueFromCompletion = sched.cadence_mode === 'from_completion'
+                ? new Date(Date.now() + Number(sched.interval_days || 90) * 86_400_000).toISOString().slice(0, 10)
+                : sched.next_due_at;
+              db.prepare('UPDATE asset_pm_schedules SET last_completed_at = ?, next_due_at = ?, updated_at = ? WHERE id = ?')
+                .run(now, nextDueFromCompletion, now, sched.id);
+              if (existing.asset_id) {
+                db.prepare('UPDATE network_assets SET next_service_at = ?, updated_at = ? WHERE id = ?')
+                  .run(nextDueFromCompletion, now, existing.asset_id);
+              }
+            }
+          }
+        }
 
         if (merged.assignedCrewId && !['resolved', 'closed'].includes(merged.status)) {
           db.prepare(`
@@ -1170,18 +1218,18 @@ function registerWorkOrderRoutes(app, ctx) {
       db.transaction(() => {
         db.prepare(`
           INSERT INTO work_orders (
-            id, reference, service_domain, category, subcategory, work_type, description, address, district,
+            id, reference, service_domain, category, subcategory, work_type, description, address, canonical_address_key, district,
             reporter_name, reporter_phone, priority, status, assigned_crew_id, responsible_master_id,
             source, latitude, longitude, created_by, created_at, updated_at, organization_id,
-            asset_id, incident_id, outage_id, service_account_id, planned_start_at, due_at
-          ) VALUES (?, ?, ?, ?, ?, 'follow_up', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            asset_id, incident_id, outage_id, service_account_id, parent_work_order_id, planned_start_at, due_at
+          ) VALUES (?, ?, ?, ?, ?, 'follow_up', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, ref, parent.service_domain || 'water_supply', parent.category, parent.subcategory || 'Follow-up',
-          description, parent.address, parent.district || '', parent.reporter_name, parent.reporter_phone,
+          description, parent.address, parent.canonical_address_key || canonicalAddressKey(parent.address), parent.district || '', parent.reporter_name, parent.reporter_phone,
           priority, status, assignedCrewId, parent.responsible_master_id || null,
           parent.latitude, parent.longitude, req.user.id, now, now, req.user.organization_id,
           parent.asset_id || null, parent.incident_id || null, parent.outage_id || null,
-          parent.service_account_id || null, validate.optionalText(body.plannedStartAt, 40),
+          parent.service_account_id || null, parent.id, validate.optionalText(body.plannedStartAt, 40),
           validate.optionalText(body.dueAt, 40)
         );
         writeAudit('work_order', parent.id, req.user.id, 'follow_up_created', { followUpId: id, followUpRef: ref });
