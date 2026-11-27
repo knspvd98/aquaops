@@ -15,12 +15,36 @@ function parseJsonArray(value) {
   }
 }
 
+function parseJsonObject(value, fallback = {}) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (!value) return fallback;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseJsonNullable(value) {
+  if (value && typeof value === 'object') return value;
+  if (!value) return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
 function workOrder(row) {
   return {
     id: row.id,
     reference: row.reference,
     revision: Number(row.revision || 1),
+    serviceDomain: row.service_domain || 'water_supply',
     category: row.category,
+    subcategory: row.subcategory || '',
+    workType: row.work_type || 'emergency',
     description: row.description,
     address: row.address,
     district: row.district || '',
@@ -30,15 +54,31 @@ function workOrder(row) {
     status: row.status,
     assignedCrewId: row.assigned_crew_id || '',
     assignedDispatcherId: row.assigned_dispatcher_id || '',
+    responsibleMasterId: row.responsible_master_id || '',
     assetId: row.asset_id || '',
     serviceAccountId: row.service_account_id || '',
     incidentId: row.incident_id || '',
+    outageId: row.outage_id || '',
     source: row.source,
+    sourceChannelId: row.source_channel_id || '',
     attachmentCount: Number(row.attachment_count || 0),
     checklistTotal: Number(row.checklist_total || 0),
     checklistCompleted: Number(row.checklist_completed || 0),
     resolutionNotes: row.resolution_notes || '',
     materialsUsed: row.materials_used || '',
+    equipmentRequired: row.equipment_required || '',
+    fieldObservations: row.field_observations || '',
+    holdReason: row.hold_reason || '',
+    holdNotes: row.hold_notes || '',
+    followUpRequired: Boolean(row.follow_up_required),
+    followUpNotes: row.follow_up_notes || '',
+    supervisorReviewStatus: row.supervisor_review_status || 'not_required',
+    supervisorReviewedBy: row.supervisor_reviewed_by || '',
+    supervisorReviewedAt: row.supervisor_reviewed_at || '',
+    supervisorReviewNotes: row.supervisor_review_notes || '',
+    plannedStartAt: row.planned_start_at || '',
+    plannedEndAt: row.planned_end_at || '',
+    actualStartAt: row.actual_start_at || '',
     dueAt: row.due_at || '',
     resolvedAt: row.resolved_at || '',
     closedAt: row.closed_at || '',
@@ -62,9 +102,16 @@ function serviceAccount(row) {
     email: row.email || row.contact_email || '',
     contactUserId: row.contact_user_id || '',
     balanceCents: Number(row.balance_cents || 0),
+    billingSource: row.billing_source || 'unavailable',
+    serviceTypes: parseJsonArray(row.service_types_json).length
+      ? parseJsonArray(row.service_types_json)
+      : ['cold_water', 'sewer'],
+    commPreferences: parseJsonObject(row.comm_preferences_json, { sms: false, telegram: true, app: true }),
     meterSerial: row.meter_serial || '',
     meterReading: row.meter_reading === null || row.meter_reading === undefined ? null : Number(row.meter_reading),
+    meterHistory: parseJsonArray(row.meter_history_json),
     lastReadAt: row.last_read_at || '',
+    notes: row.notes || '',
     location: locationFrom(row),
     openReports: Number(row.open_reports || 0),
     totalReports: Number(row.total_reports || 0),
@@ -82,19 +129,47 @@ function asset(row) {
     name: row.name,
     status: row.status,
     condition: row.condition,
+    criticality: row.criticality || 'medium',
     address: row.address,
+    district: row.district || '',
+    manufacturer: row.manufacturer || '',
+    model: row.model || '',
+    specs: parseJsonObject(row.specs_json, {}),
+    geometry: parseJsonNullable(row.geometry_json),
+    replacementYear: row.replacement_year === null || row.replacement_year === undefined ? null : Number(row.replacement_year),
     location: locationFrom(row),
     installedAt: row.installed_at,
     lastInspectedAt: row.last_inspected_at,
     nextServiceAt: row.next_service_at,
     notes: row.notes,
     eventCount: Number(row.event_count || 0),
+    pmScheduleCount: Number(row.pm_schedule_count || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
 }
 
-function outage(row, addresses = null, notifications = null) {
+function pmSchedule(row) {
+  return {
+    id: row.id,
+    assetId: row.asset_id,
+    assetCode: row.asset_code || '',
+    assetName: row.asset_name || '',
+    title: row.title,
+    workType: row.work_type || 'preventive',
+    intervalDays: Number(row.interval_days || 90),
+    checklist: parseJsonArray(row.checklist_json),
+    assignedCrewId: row.assigned_crew_id || '',
+    nextDueAt: row.next_due_at,
+    lastGeneratedAt: row.last_generated_at || '',
+    active: Boolean(row.active),
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function outage(row, addresses = null, notifications = null, enquiries = null) {
   const restoredCount = Array.isArray(addresses)
     ? addresses.filter((item) => Boolean(item.restoredAt || item.restored_at)).length
     : Number(row.restored_address_count || 0);
@@ -111,8 +186,16 @@ function outage(row, addresses = null, notifications = null) {
     address: row.address,
     reason: row.reason,
     outageType: row.outage_type || 'emergency',
+    affectedService: row.affected_service || 'cold_water',
+    causeCategory: row.cause_category || 'main_break',
+    responsibleMasterId: row.responsible_master_id || '',
+    waterTankerRequired: Boolean(row.water_tanker_required),
+    waterTankerSchedule: row.water_tanker_schedule || '',
+    publicNotice: row.public_notice || '',
+    polygon: parseJsonNullable(row.polygon_json),
     status: row.status,
     impactedCustomers: Number(row.impacted_customers || 0),
+    enquiryCount: Array.isArray(enquiries) ? enquiries.length : Number(row.enquiry_count || 0),
     startAt: row.start_at,
     scheduledStartAt: row.scheduled_start_at || '',
     actualStartAt: row.actual_start_at || '',
@@ -135,6 +218,7 @@ function outage(row, addresses = null, notifications = null) {
   };
   if (Array.isArray(addresses)) payload.addresses = addresses;
   if (Array.isArray(notifications)) payload.notifications = notifications;
+  if (Array.isArray(enquiries)) payload.enquiries = enquiries;
   return payload;
 }
 
@@ -143,6 +227,10 @@ function crew(row) {
     id: row.id,
     name: row.name,
     lead: row.lead,
+    masterName: row.master_name || '',
+    specialization: row.specialization || 'water_supply',
+    equipment: parseJsonArray(row.equipment_json),
+    serviceDistricts: parseJsonArray(row.service_districts_json),
     vehicle: row.vehicle,
     status: row.status,
     members: Number(row.members || 0),
@@ -267,6 +355,10 @@ module.exports = {
   message,
   operationalLocation,
   outage,
+  parseJsonArray,
+  parseJsonNullable,
+  parseJsonObject,
+  pmSchedule,
   serviceAccount,
   supportMessage,
   supportThread,

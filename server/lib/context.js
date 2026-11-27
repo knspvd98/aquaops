@@ -67,7 +67,7 @@ function normalizeWorkspaceSettings(input) {
   if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new Error('Longitude must be between -180 and 180.');
   if (!Number.isFinite(zoom) || zoom < 2 || zoom > 20) throw new Error('Map zoom must be between 2 and 20.');
   const networkUrl = optionalHttpsUrl(input.networkUrl, 'Network layer URL');
-  const currency = String(input.currency || 'USD').trim().toUpperCase();
+  const currency = String(input.currency || 'KZT').trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must use a three-letter ISO code.');
   return {
     profile: validate.optionalText(input.profile, 40) || 'custom',
@@ -372,7 +372,9 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
     const crews = db.prepare(`
       SELECT * FROM crews WHERE organization_id = ? AND status <> 'offline' ORDER BY name
     `).all(workOrder.organization_id);
-    const statusPenalty = { available: 0, assigned: 10, en_route: 22, on_site: 35 };
+    const statusPenalty = { available: 0, assigned: 12, en_route: 24, on_site: 38 };
+    const woDomain = workOrder.service_domain || (/sewer|канализ|засор|люк/i.test(`${workOrder.category} ${workOrder.description}`) ? 'sewer' : 'water_supply');
+    const woDistrict = String(workOrder.district || '').trim().toLowerCase();
     const candidates = crews.map((crew) => {
       const activeAssignments = db.prepare(`
         SELECT COUNT(*) AS count FROM work_orders
@@ -381,20 +383,38 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
       const location = db.prepare(`
         SELECT user_locations.latitude, user_locations.longitude, user_locations.recorded_at
         FROM user_locations JOIN users ON users.id = user_locations.user_id
-        WHERE users.organization_id = ? AND users.crew_id = ?
+        WHERE users.organization_id = ? AND users.role = 'crew' AND users.crew_id = ?
         ORDER BY user_locations.recorded_at DESC LIMIT 1
       `).get(workOrder.organization_id, crew.id);
-      const distanceKm = location
+      const freshLocation = location && (Date.now() - new Date(location.recorded_at).getTime() <= 4 * 3_600_000);
+      const distanceKm = freshLocation
         ? distanceKilometers(workOrder.latitude, workOrder.longitude, location.latitude, location.longitude)
         : null;
-      const staleLocation = location && Date.now() - new Date(location.recorded_at).getTime() > 4 * 3_600_000;
-      const score = activeAssignments * 25 + (statusPenalty[crew.status] ?? 50) +
-        (distanceKm === null ? 30 : Math.min(distanceKm, 100)) + (staleLocation ? 20 : 0);
+      const spec = crew.specialization || 'water_supply';
+      const specPenalty = spec === 'universal' || spec === woDomain ? 0 : 18;
+      let serviceDistricts = [];
+      try { serviceDistricts = JSON.parse(crew.service_districts_json || '[]'); } catch { serviceDistricts = []; }
+      const districtMatch = woDistrict && (
+        String(crew.home_district || '').trim().toLowerCase() === woDistrict ||
+        serviceDistricts.some((d) => String(d).trim().toLowerCase() === woDistrict)
+      );
+      const districtBonus = districtMatch ? -8 : 0;
+      // Never depend on GPS availability: distance is only a gentle tiebreaker when fresh opt-in GPS exists
+      const proximityTerm = distanceKm === null ? 0 : Math.min(distanceKm, 20) * 0.5;
+      const score = Math.max(0, activeAssignments * 25 + (statusPenalty[crew.status] ?? 50) + specPenalty + districtBonus + proximityTerm);
+      const reasons = [];
+      if (crew.status === 'available') reasons.push('available');
+      if (spec === woDomain || spec === 'universal') reasons.push(`specialization:${spec}`);
+      else reasons.push(`cross-domain:${spec}`);
+      if (districtMatch) reasons.push('district match');
+      if (activeAssignments > 0) reasons.push(`${activeAssignments} open`);
+      if (distanceKm !== null) reasons.push(`${distanceKm.toFixed(1)} km (opt-in GPS)`);
       return {
         crew: serialize.crew(crew),
         activeAssignments,
         distanceKm: distanceKm === null ? null : Number(distanceKm.toFixed(1)),
-        locationRecordedAt: location?.recorded_at || '',
+        locationRecordedAt: freshLocation ? location.recorded_at : '',
+        reasons,
         score: Number(score.toFixed(1))
       };
     }).sort((a, b) => a.score - b.score || a.crew.name.localeCompare(b.crew.name));
@@ -456,32 +476,24 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
   }
 
   function recommendDispatcher(workOrder) {
+    // Dispatchers work at fixed control-room desks — rank purely by workload & role (never GPS)
     const rows = db.prepare(`
       SELECT users.id, users.display_name, users.email, users.role,
-        user_locations.latitude, user_locations.longitude, user_locations.recorded_at,
         (SELECT COUNT(*) FROM work_orders
           WHERE work_orders.organization_id = users.organization_id
             AND work_orders.assigned_dispatcher_id = users.id
             AND work_orders.status NOT IN ('resolved', 'closed')) AS active_assignments
       FROM users
-      LEFT JOIN user_locations ON user_locations.user_id = users.id
       WHERE users.organization_id = ? AND users.role IN ('dispatcher', 'supervisor')
         AND users.account_status = 'active' AND users.must_change_password = 0
       ORDER BY users.display_name COLLATE NOCASE
     `).all(workOrder.organization_id);
     const candidates = rows.map((user) => {
-      const distanceKm = distanceKilometers(
-        workOrder.latitude, workOrder.longitude, user.latitude, user.longitude
-      );
-      const staleLocation = user.recorded_at && Date.now() - new Date(user.recorded_at).getTime() > 4 * 3_600_000;
-      const score = Number(user.active_assignments || 0) * 30 +
-        (distanceKm === null ? 12 : Math.min(distanceKm, 50) * 0.2) +
-        (staleLocation ? 6 : 0) + (user.role === 'supervisor' ? 8 : 0);
+      const activeAssignments = Number(user.active_assignments || 0);
+      const score = activeAssignments * 30 + (user.role === 'supervisor' ? 8 : 0);
       return {
         user: { id: user.id, displayName: user.display_name, email: user.email, role: user.role },
-        activeAssignments: Number(user.active_assignments || 0),
-        distanceKm: distanceKm === null ? null : Number(distanceKm.toFixed(1)),
-        locationRecordedAt: user.recorded_at || '',
+        activeAssignments,
         score: Number(score.toFixed(1))
       };
     }).sort((first, second) => first.score - second.score || first.user.displayName.localeCompare(second.user.displayName));
@@ -502,8 +514,7 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
       writeAudit('work_order', workOrder.id, actorId, 'dispatcher_auto_routed', {
         dispatcherId: recommendation.user.id,
         score: recommendation.score,
-        activeAssignments: recommendation.activeAssignments,
-        distanceKm: recommendation.distanceKm
+        activeAssignments: recommendation.activeAssignments
       });
       return recommendation;
     });

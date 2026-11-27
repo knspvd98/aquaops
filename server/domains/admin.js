@@ -1,8 +1,22 @@
 const { randomBytes, randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { hashPassword } = require('../security');
 const { normalizeWorkspaceSettings } = require('../lib/context');
 const serialize = require('../serializers');
 const validate = require('../validation');
+
+const CREW_SPECIALIZATIONS = new Set(['water_supply', 'sewer', 'valve_hydrant', 'electrical_pump', 'metering', 'universal']);
+
+function sanitizeStringArray(raw, maxItems = 30, maxLen = 80) {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string' && raw.trim()
+      ? raw.split(',')
+      : [];
+  return [...new Set(list.map((v) => validate.optionalText(v, maxLen)).filter(Boolean))].slice(0, maxItems);
+}
 
 function registerAdminRoutes(app, ctx) {
   const { db, authenticate, requireAdmin, writeAudit } = ctx;
@@ -38,6 +52,10 @@ function registerAdminRoutes(app, ctx) {
       const id = randomUUID();
       const name = validate.text(req.body.name, 'Crew name', 2, 120);
       const lead = validate.optionalText(req.body.lead, 120);
+      const masterName = validate.optionalText(req.body.masterName, 120);
+      const specialization = CREW_SPECIALIZATIONS.has(req.body.specialization) ? req.body.specialization : 'water_supply';
+      const equipment = sanitizeStringArray(req.body.equipment, 25, 80);
+      const serviceDistricts = sanitizeStringArray(req.body.serviceDistricts, 40, 120);
       const vehicle = validate.optionalText(req.body.vehicle, 80);
       const status = ['available', 'assigned', 'en_route', 'on_site', 'offline'].includes(req.body.status)
         ? req.body.status
@@ -53,10 +71,14 @@ function registerAdminRoutes(app, ctx) {
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO crews (
-          id, name, lead, vehicle, status, members, shift_name, shift_start, shift_end, home_district, updated_at, organization_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, name, lead, vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, now, req.user.organization_id);
-      writeAudit('crew', id, req.user.id, 'created', { name, vehicle });
+          id, name, lead, master_name, specialization, equipment_json, service_districts_json,
+          vehicle, status, members, shift_name, shift_start, shift_end, home_district, updated_at, organization_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, name, lead, masterName, specialization, JSON.stringify(equipment), JSON.stringify(serviceDistricts),
+        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, now, req.user.organization_id
+      );
+      writeAudit('crew', id, req.user.id, 'created', { name, vehicle, specialization });
       res.status(201).json(serialize.crew(db.prepare('SELECT * FROM crews WHERE id = ?').get(id)));
     } catch (error) {
       next(error);
@@ -71,6 +93,16 @@ function registerAdminRoutes(app, ctx) {
       if (!existing) return res.status(404).json({ error: 'Crew not found.' });
       const name = req.body.name === undefined ? existing.name : validate.text(req.body.name, 'Crew name', 2, 120);
       const lead = req.body.lead === undefined ? existing.lead : validate.optionalText(req.body.lead, 120);
+      const masterName = req.body.masterName === undefined ? (existing.master_name || '') : validate.optionalText(req.body.masterName, 120);
+      const specialization = req.body.specialization === undefined
+        ? (existing.specialization || 'water_supply')
+        : (CREW_SPECIALIZATIONS.has(req.body.specialization) ? req.body.specialization : 'water_supply');
+      const equipmentJson = req.body.equipment === undefined
+        ? (existing.equipment_json || '[]')
+        : JSON.stringify(sanitizeStringArray(req.body.equipment, 25, 80));
+      const serviceDistrictsJson = req.body.serviceDistricts === undefined
+        ? (existing.service_districts_json || '[]')
+        : JSON.stringify(sanitizeStringArray(req.body.serviceDistricts, 40, 120));
       const vehicle = req.body.vehicle === undefined ? existing.vehicle : validate.optionalText(req.body.vehicle, 80);
       const status = req.body.status === undefined ? existing.status : req.body.status;
       if (!['available', 'assigned', 'en_route', 'on_site', 'offline'].includes(status)) {
@@ -86,11 +118,16 @@ function registerAdminRoutes(app, ctx) {
       const homeDistrict = req.body.homeDistrict === undefined ? (existing.home_district || '') : validate.optionalText(req.body.homeDistrict, 120);
       const now = new Date().toISOString();
       db.prepare(`
-        UPDATE crews SET name = ?, lead = ?, vehicle = ?, status = ?, members = ?,
+        UPDATE crews SET name = ?, lead = ?, master_name = ?, specialization = ?,
+          equipment_json = ?, service_districts_json = ?,
+          vehicle = ?, status = ?, members = ?,
           shift_name = ?, shift_start = ?, shift_end = ?, home_district = ?, updated_at = ?
         WHERE id = ? AND organization_id = ?
-      `).run(name, lead, vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, now, existing.id, req.user.organization_id);
-      writeAudit('crew', existing.id, req.user.id, 'updated', { status, members });
+      `).run(
+        name, lead, masterName, specialization, equipmentJson, serviceDistrictsJson,
+        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, now, existing.id, req.user.organization_id
+      );
+      writeAudit('crew', existing.id, req.user.id, 'updated', { status, members, specialization });
       res.json(serialize.crew(db.prepare('SELECT * FROM crews WHERE id = ?').get(existing.id)));
     } catch (error) {
       next(error);
@@ -197,6 +234,27 @@ function registerAdminRoutes(app, ctx) {
     transaction();
     writeAudit('user', existing.id, req.user.id, 'password_reset');
     res.json({ temporaryPassword });
+  });
+
+  // Admin database backup download using SQLite online backup API
+  app.get('/api/admin/backup', authenticate, requireAdmin, async (req, res, next) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const tmpPath = path.join(os.tmpdir(), `aquaops-backup-${randomUUID()}.sqlite`);
+    try {
+      await db.backup(tmpPath);
+      const data = fs.readFileSync(tmpPath);
+      writeAudit('workspace', 'backup', req.user.id, 'downloaded', { bytes: data.length });
+      res.set({
+        'Content-Type': 'application/x-sqlite3',
+        'Content-Disposition': `attachment; filename="aquaops-backup-${stamp}.sqlite"`,
+        'Content-Length': String(data.length)
+      });
+      res.send(data);
+    } catch (error) {
+      next(error);
+    } finally {
+      fs.rmSync(tmpPath, { force: true });
+    }
   });
 }
 

@@ -1,9 +1,20 @@
 import './app.css';
 import './dispatch-desk.css';
 import { iconSvg } from './icons.js';
+import { getLang, localizeDom, onLangChange, setLang, t } from './i18n.js';
 import { createDraftManager } from './draft-service.js';
 import { deskMarkup, mountDispatchDesk } from './dispatch-desk.js';
 import { incidentWorkspaceMarkup, mountIncidentWorkspace } from './incident-workspace.js';
+import { commCenterMarkup, mountCommCenter } from './comm-center.js';
+import { shiftsViewMarkup, mountShiftsView } from './shifts-view.js';
+import { gisWorkstationMarkup, mountGisWorkstation } from './gis-workstation.js';
+import {
+  adminExtrasMarkup,
+  mountAdminExtras,
+  mountPmPanel,
+  openAnalyticsDrilldown,
+  pmPanelMarkup
+} from './admin-extras.js';
 import { attachAddressPicker } from './address-picker.js';
 import {
   DEPLOYMENT_PRESETS,
@@ -47,14 +58,12 @@ import {
   markWorkOrderMessagesRead,
   markSupportMessagesRead,
   openWorkOrderAttachment,
-  removeOperationalLocation,
   resetAdminUserPassword,
   resetDemoData,
   restoreOutageAddress,
   saveOutage,
   saveAdminCrew,
   saveAsset,
-  saveOperationalLocation,
   saveNotificationPreferences,
   saveWorkOrder,
   saveWorkspaceSettings,
@@ -70,12 +79,8 @@ import { changePassword, createOrganization, observeSession, signIn, signOut } f
 import {
   focusCrewOnDispatchMap,
   initializeCrewDispatchMap,
-  initializeOperationsMap,
   renderCrewDispatchMap,
-  renderMapData,
-  resizeCrewDispatchMap,
-  resizeOperationsMap,
-  setMapLayerVisibility
+  resizeCrewDispatchMap
 } from './map-service.js';
 
 const state = {
@@ -116,6 +121,11 @@ const state = {
 
 let deskController;
 let incidentController;
+let commController;
+let shiftsController;
+let gisController;
+let pmController;
+let adminExtrasController;
 const draftManager = createDraftManager({
   getSession: () => state.session,
   onStatusChange: (msg) => {
@@ -125,20 +135,21 @@ const draftManager = createDraftManager({
 });
 
 const viewMeta = {
-  desk: ['Dispatch desk', ''],
-  incidents: ['Incidents', ''],
-  dashboard: ['Operations overview', 'Service health, active incidents, and shift readiness'],
-  workOrders: ['Work orders', 'Triage, assign, and track service reports'],
-  messages: ['Communications', 'Coordinate residents, dispatchers, and field crews'],
-  customers: ['Customer accounts', 'Search service locations, account holders, meters, and report history'],
-  outages: ['Outages', 'Coordinate emergency and planned service interruptions'],
-  network: ['Network map', `Live operations over ${appConfig.city.name} utility data`],
-  assets: ['Asset registry', 'Inspect, maintain, and link water network infrastructure'],
-  crews: ['Field crews & scheduling', 'Shift capacity, GPS freshness, conflict checks, and dispatch'],
-  analytics: ['Operational reporting', 'Real-time metrics, repeated failures, SLA, and filtered exports'],
-  archive: ['Operations archive', 'Completed work orders and resolved interruptions'],
-  settings: ['Preferences', 'Account, alerts, and workstation security'],
-  admin: ['Administration', 'Service area, GIS integration, and access control']
+  desk: ['view.desk.title', 'view.desk.sub'],
+  incidents: ['view.incidents.title', 'view.incidents.sub'],
+  dashboard: ['view.dashboard.title', 'view.dashboard.sub'],
+  workOrders: ['view.workOrders.title', 'view.workOrders.sub'],
+  messages: ['view.messages.title', 'view.messages.sub'],
+  customers: ['view.customers.title', 'view.customers.sub'],
+  outages: ['view.outages.title', 'view.outages.sub'],
+  shifts: ['view.shifts.title', 'view.shifts.sub'],
+  network: ['view.network.title', 'view.network.sub'],
+  assets: ['view.assets.title', 'view.assets.sub'],
+  crews: ['view.crews.title', 'view.crews.sub'],
+  analytics: ['view.analytics.title', 'view.analytics.sub'],
+  archive: ['view.archive.title', 'view.archive.sub'],
+  settings: ['view.settings.title', 'view.settings.sub'],
+  admin: ['view.admin.title', 'view.admin.sub']
 };
 
 function mountShell() {
@@ -148,54 +159,60 @@ function mountShell() {
         <div class="brand">
           <div class="brand__identity">
             <span class="brand__mark" aria-hidden="true"><i></i><i></i></span>
-            <div class="brand__text"><strong>AquaOps</strong><small>Water operations</small></div>
+            <div class="brand__text"><strong>AquaOps</strong><small data-i18n="brand.subtitle">Water & Sewer Ops</small></div>
           </div>
           <button type="button" class="rail-toggle" id="rail-toggle" aria-label="Collapse navigation rail" title="Toggle navigation rail">${iconSvg('collapse', 15)}</button>
         </div>
         <nav class="navigation" aria-label="Main navigation">
-          <span class="nav-group">Dispatch</span>
-          <button class="nav-item is-active" data-view="desk" title="Dispatch desk"><span class="nav-icon">${iconSvg('desk')}</span><span class="nav-label">Dispatch desk</span></button>
-          <button class="nav-item" data-view="incidents" title="Incidents"><span class="nav-icon">${iconSvg('incidents')}</span><span class="nav-label">Incidents</span><b id="nav-incident-count" aria-label="Active incidents">0</b></button>
-          <button class="nav-item" data-view="dashboard" title="Overview"><span class="nav-icon">${iconSvg('dashboard')}</span><span class="nav-label">Overview</span></button>
-          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label">Work orders</span><b id="nav-open-count" aria-label="Open work orders">0</b></button>
-          <button class="nav-item" data-view="messages" title="Messages"><span class="nav-icon">${iconSvg('messages')}</span><span class="nav-label">Messages</span><b id="nav-message-count" aria-label="Unread messages">0</b></button>
-          <button class="nav-item" data-view="customers" title="Customers"><span class="nav-icon">${iconSvg('customers')}</span><span class="nav-label">Customers</span></button>
-          <button class="nav-item" data-view="outages" title="Outages"><span class="nav-icon">${iconSvg('outages')}</span><span class="nav-label">Outages</span></button>
-          <span class="nav-group">Infrastructure</span>
-          <button class="nav-item" data-view="network" title="Network map"><span class="nav-icon">${iconSvg('network')}</span><span class="nav-label">Network map</span></button>
-          <button class="nav-item" data-view="assets" title="Asset registry"><span class="nav-icon">${iconSvg('assets')}</span><span class="nav-label">Asset registry</span></button>
-          <button class="nav-item" data-view="crews" title="Field crews"><span class="nav-icon">${iconSvg('crews')}</span><span class="nav-label">Field crews</span></button>
-          <span class="nav-group">Management</span>
-          <button class="nav-item" data-view="analytics" title="Reporting"><span class="nav-icon">${iconSvg('analytics')}</span><span class="nav-label">Reporting</span></button>
-          <button class="nav-item" data-view="archive" title="Archive"><span class="nav-icon">${iconSvg('archive')}</span><span class="nav-label">Archive</span></button>
-          <button class="nav-item" data-view="settings" title="Preferences"><span class="nav-icon">${iconSvg('settings')}</span><span class="nav-label">Preferences</span></button>
-          <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" title="Administration" hidden><span class="nav-icon">${iconSvg('admin')}</span><span class="nav-label">Administration</span></button>
+          <span class="nav-group" data-i18n="nav.group.dispatch">Dispatch & АДС</span>
+          <button class="nav-item is-active" data-view="desk" title="Dispatch desk"><span class="nav-icon">${iconSvg('desk')}</span><span class="nav-label" data-i18n="nav.desk">Dispatch desk</span></button>
+          <button class="nav-item" data-view="incidents" title="Incidents"><span class="nav-icon">${iconSvg('incidents')}</span><span class="nav-label" data-i18n="nav.incidents">Incidents</span><b id="nav-incident-count" aria-label="Active incidents">0</b></button>
+          <button class="nav-item" data-view="dashboard" title="Overview"><span class="nav-icon">${iconSvg('dashboard')}</span><span class="nav-label" data-i18n="nav.dashboard">Overview</span></button>
+          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label" data-i18n="nav.workOrders">Work orders</span><b id="nav-open-count" aria-label="Open work orders">0</b></button>
+          <button class="nav-item" data-view="messages" title="Comm center"><span class="nav-icon">${iconSvg('messages')}</span><span class="nav-label" data-i18n="nav.messages">Comm center</span><b id="nav-message-count" aria-label="Unread messages">0</b></button>
+          <button class="nav-item" data-view="customers" title="Subscribers"><span class="nav-icon">${iconSvg('customers')}</span><span class="nav-label" data-i18n="nav.customers">Subscribers</span></button>
+          <button class="nav-item" data-view="outages" title="Outages"><span class="nav-icon">${iconSvg('outages')}</span><span class="nav-label" data-i18n="nav.outages">Outages</span></button>
+          <button class="nav-item" data-view="shifts" title="Shifts & handover"><span class="nav-icon">${iconSvg('shifts')}</span><span class="nav-label" data-i18n="nav.shifts">Shifts & handover</span></button>
+          <span class="nav-group" data-i18n="nav.group.infra">GIS & Infrastructure</span>
+          <button class="nav-item" data-view="network" title="GIS workstation"><span class="nav-icon">${iconSvg('network')}</span><span class="nav-label" data-i18n="nav.network">GIS workstation</span></button>
+          <button class="nav-item" data-view="assets" title="Assets & PM"><span class="nav-icon">${iconSvg('assets')}</span><span class="nav-label" data-i18n="nav.assets">Assets & PM</span></button>
+          <button class="nav-item" data-view="crews" title="Workforce & crews"><span class="nav-icon">${iconSvg('crews')}</span><span class="nav-label" data-i18n="nav.crews">Workforce & crews</span></button>
+          <span class="nav-group" data-i18n="nav.group.mgmt">Control & Admin</span>
+          <button class="nav-item" data-view="analytics" title="Intelligence"><span class="nav-icon">${iconSvg('analytics')}</span><span class="nav-label" data-i18n="nav.analytics">Intelligence</span></button>
+          <button class="nav-item" data-view="archive" title="Archive"><span class="nav-icon">${iconSvg('archive')}</span><span class="nav-label" data-i18n="nav.archive">Archive</span></button>
+          <button class="nav-item" data-view="settings" title="Preferences"><span class="nav-icon">${iconSvg('settings')}</span><span class="nav-label" data-i18n="nav.settings">Preferences</span></button>
+          <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" title="Administration" hidden><span class="nav-icon">${iconSvg('admin')}</span><span class="nav-label" data-i18n="nav.admin">Administration</span></button>
         </nav>
         <div class="sidebar__footer">
           <div class="sync-card"><i></i><div><strong id="connection-label">Demo workspace</strong><small id="connection-detail">Stored on this device</small></div></div>
           <button class="profile-button" id="profile-button">
-            <span class="avatar" id="profile-avatar">DD</span>
-            <span><strong id="profile-name">Demo Dispatcher</strong><small id="profile-role">Dispatcher</small></span>
+            <span class="avatar" id="profile-avatar">АС</span>
+            <span><strong id="profile-name">Айгуль Смагулова</strong><small id="profile-role">Dispatcher</small></span>
           </button>
         </div>
       </aside>
 
       <div class="workspace">
         <header class="topbar">
-          <div class="topbar__context"><span class="topbar__org" id="workspace-context">Demo Water Utility</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
+          <div class="topbar__context"><span class="topbar__org" id="workspace-context">Rudny Vodokanal · АДС</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
           <div class="command-search" id="command-search">
             <div class="command-search__input-wrap">
               ${iconSvg('search', 14)}
-              <input id="global-search-input" type="search" placeholder="Search orders, incidents, outages, assets…" aria-label="Global workspace search" autocomplete="off" />
+              <input id="global-search-input" type="search" data-i18n-placeholder="topbar.searchPlaceholder" placeholder="Search orders, Rudny addresses, incidents, outages, assets…" aria-label="Global workspace search" autocomplete="off" />
               <kbd>⌘K</kbd>
             </div>
             <div class="command-search__results" id="global-search-results" hidden></div>
           </div>
           <div class="topbar__actions">
+            <button type="button" class="shift-pill" id="topbar-shift-pill" title="Open shifts & handover">${iconSvg('shifts', 13)}<span id="topbar-shift-label">Shift active</span></button>
             <span class="city-chip">${iconSvg('location', 13)}<span id="city-label"></span></span>
-            <button class="button button--ghost" id="refresh-button">${iconSvg('refresh', 14)}Refresh</button>
+            <div class="lang-toggle" role="group" aria-label="Language">
+              <button type="button" data-lang-btn="en" class="is-active">EN</button>
+              <button type="button" data-lang-btn="ru">RU</button>
+            </div>
+            <button class="button button--ghost" id="refresh-button">${iconSvg('refresh', 14)}<span data-i18n="topbar.refresh">Refresh</span></button>
             <button class="button button--secondary auth-action" id="auth-action">Sign in</button>
-            <button class="button button--primary" id="new-work-order">${iconSvg('plus', 14)}New work order</button>
+            <button class="button button--primary" id="new-work-order">${iconSvg('plus', 14)}<span data-i18n="topbar.newWo">New work order</span></button>
           </div>
         </header>
 
@@ -239,7 +256,12 @@ function mountShell() {
           </section>
 
           <section class="view" data-section="messages">
-            <div class="communications-layout">
+            <div class="comm-mode-switch" role="tablist">
+              <button type="button" class="is-active" data-comm-pane="omnichannel">Omnichannel Inbox (Telegram / Phone / App)</button>
+              <button type="button" data-comm-pane="legacy">Work Order & Support Threads</button>
+            </div>
+            <div id="comm-pane-omnichannel">${commCenterMarkup}</div>
+            <div class="communications-layout" id="comm-pane-legacy" hidden>
               <aside class="panel conversation-panel">
                 <div class="panel__header"><div><h3>Conversations</h3><p>Clients, dispatchers, and crews</p></div><span class="mini-status" id="conversation-unread-summary"></span></div>
                 <div class="conversation-mode" role="tablist" aria-label="Conversation type"><button type="button" class="is-active" data-conversation-mode="work_order">Reports</button><button type="button" data-conversation-mode="support">General support</button></div>
@@ -286,23 +308,12 @@ function mountShell() {
             </article>
           </section>
 
-          <section class="view view--map" data-section="network">
-            <div class="map-toolbar">
-              <div><strong id="map-status">Map will load when opened</strong><span>Optional GIS network overlay</span></div>
-              <div class="layer-toggles">
-                <label><input type="checkbox" data-layer="network" checked /><i class="line-key"></i>Utility network</label>
-                <label><input type="checkbox" data-layer="workOrders" checked /><i class="dot-key dot-key--amber"></i>Work orders</label>
-                <label><input type="checkbox" data-layer="outages" checked /><i class="dot-key dot-key--red"></i>Outages</label>
-                <label><input type="checkbox" data-layer="staffLocations" checked /><i class="dot-key dot-key--staff"></i>Field staff</label>
-                <label><input type="checkbox" data-layer="assets" checked /><i class="dot-key dot-key--asset"></i>Assets</label>
-                <button class="map-location-button" id="share-location" type="button">Share my position</button>
-              </div>
-            </div>
-            <div class="operations-map" id="operations-map"></div>
-            <a id="network-source" class="map-source" target="_blank" rel="noreferrer">Utility network source ↗</a>
-          </section>
+          <section class="view" data-section="shifts">${shiftsViewMarkup}</section>
+
+          <section class="view view--map" data-section="network">${gisWorkstationMarkup}</section>
 
           <section class="view" data-section="assets">
+            ${pmPanelMarkup}
             <div class="registry-summary" id="asset-summary" aria-live="polite"></div>
             <div class="toolbar toolbar--registry">
               <label class="search"><span>⌕</span><input id="asset-search" type="search" placeholder="Search asset code, name, or address" /></label>
@@ -394,11 +405,14 @@ function mountShell() {
                 </form>
               </article>
               <article class="panel preference-section">
-                <div class="preference-section__header"><div><h3>Location privacy</h3><p>Your location is shared only after you choose to publish it and can be removed immediately.</p></div></div>
-                <button class="button button--secondary" id="settings-share-location" type="button">Manage position sharing</button>
+                <div class="preference-section__header"><div><h3>Interface language · Язык интерфейса</h3><p>Switch instantly between English and authentic Kazakhstan vodokanal Russian (АДС).</p></div></div>
+                <div class="inline-actions">
+                  <button class="button button--secondary" type="button" data-lang-btn="en">English</button>
+                  <button class="button button--secondary" type="button" data-lang-btn="ru">Русский (АДС Казахстан)</button>
+                </div>
               </article>
               <article class="panel preference-section">
-                <div class="preference-section__header"><div><h3>Desktop security</h3><p>Isolated application rendering, blocked external navigation, and expiring API sessions are enabled.</p></div><span class="setting-state setting-state--good">Baseline enabled</span></div>
+                <div class="preference-section__header"><div><h3>Desktop security & GPS policy</h3><p>Dispatchers operate at fixed desks (no dispatcher GPS tracking). Field crews share shift-scoped opt-in GPS only. Isolated Electron renderer & OS-encrypted drafts active.</p></div><span class="setting-state setting-state--good">Baseline enabled</span></div>
               </article>
             </div>
           </section>
@@ -408,7 +422,7 @@ function mountShell() {
               <article class="panel admin-section service-area-admin">
                 <div class="admin-section__header"><div><h3>Service area</h3><p>Choose the territory once for the organization. Dispatchers do not need to manage map coordinates.</p></div><span class="admin-only-label">Administrator only</span></div>
                 <form id="deployment-form" class="deployment-form deployment-form--simple">
-                  <label><span>Area preset</span><select name="profile"><option value="custom">Custom service area</option><option value="rudny">Rudny · Kazakhstan</option><option value="seattle-demo">Seattle · public GIS demo</option><option value="astana">Astana · Kazakhstan</option><option value="almaty">Almaty · Kazakhstan</option><option value="shymkent">Shymkent · Kazakhstan</option></select></label>
+                  <label><span>Area preset</span><select name="profile"><option value="rudny">Rudny · Kostanay Region, Kazakhstan</option><option value="kostanay">Kostanay · Kazakhstan</option><option value="astana">Astana · Kazakhstan</option><option value="almaty">Almaty · Kazakhstan</option><option value="shymkent">Shymkent · Kazakhstan</option><option value="custom">Custom service area</option></select></label>
                   <label><span>City or service area</span><input name="name" required maxlength="80" /></label>
                   <label><span>Region / country</span><input name="region" maxlength="120" /></label>
                   <label><span>Billing currency</span><input name="currency" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="KZT" /></label>
@@ -424,6 +438,7 @@ function mountShell() {
                 </form>
               </article>
               <article class="panel admin-section admin-users" id="admin-users-card" hidden><div><div class="admin-users__header"><div><h3>Users and access</h3><p>Create staff accounts, assign crew roles, reset credentials, and suspend access.</p></div><button class="button button--primary" id="new-staff-user" type="button">New staff account</button></div><div class="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Crew</th><th>Status</th><th>Sessions</th><th>Actions</th></tr></thead><tbody id="admin-users-table"></tbody></table></div></div></article>
+              ${adminExtrasMarkup}
               <div class="admin-system-grid">
                 <article class="panel admin-system-card"><h3>Data service</h3><p>SQLite-backed API for desktop and mobile clients.</p><span class="setting-state">API configured</span></article>
                 <article class="panel admin-system-card"><h3 id="gis-source-name"></h3><p id="gis-source-description"></p><a id="gis-source-link" target="_blank" rel="noreferrer">Open source documentation ↗</a></article>
@@ -481,6 +496,8 @@ function mountShell() {
         <div id="intake-history-hint" class="draft-banner" style="background:var(--warning-soft);border-color:var(--warning-border);color:var(--warning)" hidden></div>
         <div class="form-grid">
           <label class="field field--wide"><span>Address or affected area</span><input name="address" required maxlength="240" placeholder="Street address, intersection, or service area" /></label>
+          <label class="field"><span>Service domain</span><select name="serviceDomain"><option value="water_supply">Water Supply (ХВС)</option><option value="sewer">Sewer (Водоотведение)</option><option value="general">General</option></select></label>
+          <label class="field"><span>Work type</span><select name="workType"><option value="emergency">Emergency (АВР)</option><option value="routine">Routine</option><option value="inspection">Inspection</option><option value="corrective">Corrective</option><option value="preventive">Preventive (ППР)</option><option value="planned_repair">Planned repair</option><option value="replacement">Replacement</option><option value="follow_up">Follow-up</option></select></label>
           <label class="field"><span>Category</span><select name="category"></select></label>
           <label class="field"><span>Priority</span><select name="priority"></select></label>
           <label class="field"><span>Status</span><select name="status"></select></label>
@@ -490,10 +507,12 @@ function mountShell() {
           <label class="field field--wide"><span>Description</span><textarea name="description" required minlength="5" maxlength="2000" rows="3" placeholder="Describe the issue and any immediate risks"></textarea></label>
           <label class="field"><span>Reporter name</span><input name="reporterName" maxlength="120" /></label>
           <label class="field"><span>Reporter phone</span><input name="reporterPhone" maxlength="40" /></label>
+          <label class="field"><span>Hold / block reason</span><select name="holdReason"><option value="">Not on hold</option><option value="awaiting_parts">Awaiting parts</option><option value="awaiting_equipment">Awaiting equipment</option><option value="awaiting_excavation_permit">Awaiting excavation permit</option><option value="access_denied">Access denied</option><option value="awaiting_shutoff">Awaiting valve shutoff</option><option value="weather">Weather</option><option value="other">Other</option></select></label>
+          <label class="field"><span>Equipment required</span><input name="equipmentRequired" maxlength="500" placeholder="Excavator, pump, clamp DN250" /></label>
           <label class="field"><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" /></label>
           <label class="field"><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" /></label>
           <label class="field field--wide"><span>Materials used</span><input name="materialsUsed" maxlength="1000" placeholder="Pipes, clamps, valves, fittings used in repair" /></label>
-          <label class="field field--wide"><span>Field resolution notes</span><textarea name="resolutionNotes" rows="2" maxlength="2000" placeholder="Findings, pressure check, and completion summary"></textarea></label>
+          <label class="field field--wide"><span>Field observations & resolution notes</span><textarea name="resolutionNotes" rows="2" maxlength="2000" placeholder="Findings, pressure check, and completion summary"></textarea></label>
         </div>
         <section class="case-attachments" id="work-order-attachments" hidden>
           <div class="case-communication__header"><div><h3>Evidence and documents</h3><p>JPEG, PNG, WebP, or PDF · maximum 8 MB</p></div><label class="attachment-upload">Add file<input id="attachment-input" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" /></label></div>
@@ -575,9 +594,12 @@ function mountShell() {
           <label class="field field--wide"><span>Title</span><input name="title" required maxlength="160" placeholder="Short operational summary" /></label>
           <label class="field field--wide"><span>Affected area</span><input name="address" required maxlength="240" /></label>
           <label class="field"><span>Type</span><select name="outageType"><option value="emergency">Emergency</option><option value="planned">Planned</option></select></label>
+          <label class="field"><span>Affected service</span><select name="affectedService"><option value="cold_water">Cold water (ХВС)</option><option value="sewer">Sewer (Водоотведение)</option><option value="both">Cold water & Sewer</option></select></label>
+          <label class="field"><span>Cause category</span><select name="causeCategory"><option value="main_break">Main break (Порыв)</option><option value="valve_repair">Valve repair</option><option value="planned_maintenance">Planned maintenance (ППР)</option><option value="pump_failure">Pump / KNS failure</option><option value="power_outage">Power outage</option><option value="sewer_blockage">Sewer blockage</option><option value="other">Other</option></select></label>
           <label class="field"><span>Status</span><select name="status"><option value="scheduled">Scheduled</option><option value="active">Active</option><option value="resolved">Restored</option></select></label>
           <label class="field"><span>Estimated customers</span><input name="impactedCustomers" type="number" min="0" max="10000000" value="0" /></label>
-          <label class="field"><span>Affected districts (comma separated)</span><input name="affectedDistricts" maxlength="240" placeholder="Central, North" /></label>
+          <label class="field"><span>Affected districts (comma separated)</span><input name="affectedDistricts" maxlength="240" placeholder="1-й микрорайон, 12-й микрорайон" /></label>
+          <label class="field field--wide"><span>Water tanker schedule (if required)</span><input name="waterTankerSchedule" maxlength="500" placeholder="e.g. Автоцистерна АЦ-40 во дворе ул. Ленина 107 с 14:00 до 19:00" /></label>
           <label class="field"><span>Start / scheduled start</span><input name="startAt" type="datetime-local" required /></label>
           <label class="field"><span>Estimated restoration</span><input name="estimatedRestoreAt" type="datetime-local" /></label>
           <label class="field"><span>Revised restoration (if delayed)</span><input name="revisedRestoreAt" type="datetime-local" /></label>
@@ -678,12 +700,13 @@ function outageState(status) {
   return element('span', `outage-state outage-state--${status}`, OUTAGE_STATUS_LABELS[status] || status);
 }
 
-const ASSET_TYPES = ['pipe', 'valve', 'hydrant', 'pump', 'reservoir', 'meter', 'sensor', 'other'];
+const ASSET_TYPES = ['water_main', 'sewer_line', 'valve', 'hydrant', 'manhole', 'pumping_station', 'reservoir', 'meter', 'pipe', 'pump', 'sensor', 'other'];
 const ASSET_CONDITIONS = ['unknown', 'good', 'fair', 'poor', 'critical'];
 const ASSET_STATUSES = ['operational', 'maintenance', 'out_of_service', 'retired'];
 const ASSET_TYPE_LABELS = {
-  pipe: 'Pipe', valve: 'Valve', hydrant: 'Hydrant', pump: 'Pump', reservoir: 'Reservoir',
-  meter: 'Meter', sensor: 'Sensor', other: 'Other'
+  water_main: 'Water main (Водовод)', sewer_line: 'Sewer line (Коллектор)', valve: 'Valve (Задвижка)',
+  hydrant: 'Hydrant (ПГ)', manhole: 'Manhole (Колодец)', pumping_station: 'Pumping station (КНС/ВНС)',
+  reservoir: 'Reservoir (РЧВ)', meter: 'Meter (Прибор учета)', pipe: 'Pipe', pump: 'Pump', sensor: 'Sensor', other: 'Other'
 };
 const ASSET_STATUS_LABELS = {
   operational: 'Operational', maintenance: 'Maintenance', out_of_service: 'Out of service', retired: 'Retired'
@@ -1612,16 +1635,27 @@ function renderAnalytics() {
   const rangeEnd = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(data.range.to));
   document.querySelector('#analytics-range').textContent = `${rangeStart} – ${rangeEnd} · ${data.summary.received} received / ${data.summary.resolved} resolved`;
   const figures = [
-    ['Active incidents', data.summary.activeIncidents ?? 0, `${data.summary.activeOutages ?? 0} active outages`, (data.summary.activeIncidents ?? 0) > 0 ? 'warning' : ''],
-    ['Open / Overdue', `${data.summary.backlog} / ${data.summary.overdueWorkOrders ?? 0}`, `${data.summary.unassigned} unassigned`, (data.summary.overdueWorkOrders ?? 0) > 0 ? 'danger' : ''],
-    ['Median response', formatDuration(data.summary.medianResponseMinutes), 'First staff dispatch action', ''],
-    ['Median resolution', formatDuration(data.summary.medianResolutionMinutes), 'Work order completion', ''],
-    ['Outage restoration', formatDuration(data.summary.medianOutageRestorationMinutes), `${data.summary.cancelledOutages ?? 0} cancelled excluded`, ''],
-    ['SLA compliance', data.summary.slaCompliance === null ? 'No cohort' : `${data.summary.slaCompliance}%`, 'Resolved within target', data.summary.slaCompliance !== null && data.summary.slaCompliance >= 85 ? 'success' : '']
+    ['Active incidents', data.summary.activeIncidents ?? 0, `${data.summary.activeOutages ?? 0} active outages · click to inspect`, (data.summary.activeIncidents ?? 0) > 0 ? 'warning' : '', 'active_incidents', 'Open non-cancelled incidents'],
+    ['Open / Overdue', `${data.summary.backlog} / ${data.summary.overdueWorkOrders ?? 0}`, `${data.summary.unassigned} unassigned · click for overdue`, (data.summary.overdueWorkOrders ?? 0) > 0 ? 'danger' : '', 'overdue', 'Open backlog vs SLA due date'],
+    ['Median response', formatDuration(data.summary.medianResponseMinutes), data.metricDefinitions?.medianResponseMinutes?.inputs || 'First staff dispatch action', '', 'backlog', data.metricDefinitions?.medianResponseMinutes?.formula || ''],
+    ['Median resolution', formatDuration(data.summary.medianResolutionMinutes), data.metricDefinitions?.medianResolutionMinutes?.inputs || 'Work order completion', '', 'resolved', data.metricDefinitions?.medianResolutionMinutes?.formula || ''],
+    ['Outage restoration', formatDuration(data.summary.medianOutageRestorationMinutes), `${data.summary.cancelledOutages ?? 0} cancelled excluded · click for active`, '', 'active_outages', data.metricDefinitions?.medianOutageRestorationMinutes?.formula || ''],
+    ['SLA compliance', data.summary.slaCompliance === null ? 'No cohort' : `${data.summary.slaCompliance}%`, data.metricDefinitions?.slaCompliance?.inputs || 'Resolved within target', data.summary.slaCompliance !== null && data.summary.slaCompliance >= 85 ? 'success' : '', 'resolved', data.metricDefinitions?.slaCompliance?.formula || '']
   ];
-  kpis.replaceChildren(...figures.map(([label, value, detail, tone]) => {
-    const card = element('article', `summary-tile${tone ? ` summary-tile--${tone}` : ''}`);
+  kpis.replaceChildren(...figures.map(([label, value, detail, tone, metricKey, formula]) => {
+    const card = element('article', `summary-tile summary-tile--clickable${tone ? ` summary-tile--${tone}` : ''}`);
+    card.title = formula ? `Formula: ${formula}` : 'Click to drill down to contributing records';
+    card.tabIndex = 0;
     card.append(element('small', '', label), element('strong', '', String(value)), element('span', '', detail));
+    card.addEventListener('click', () => openAnalyticsDrilldown(metricKey, label, {
+      priority: state.analyticsPriority, category: state.analyticsCategory
+    }, {
+      onOpenWorkOrder: (woId) => {
+        const item = state.workOrders.find((w) => w.id === woId);
+        if (item) openWorkOrderDialog(item);
+      },
+      onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success')
+    }));
     return card;
   }));
   renderVolumeChart(data.daily);
@@ -1842,7 +1876,7 @@ function renderAll() {
   renderConversations();
   renderAnalytics();
   renderArchive();
-  renderMapData(state.workOrders, state.outages, state.locations, state.assets);
+  gisController?.update(state);
 }
 
 function setWorkspace(snapshot) {
@@ -1856,7 +1890,6 @@ function setWorkspace(snapshot) {
   state.supportThreads = snapshot.supportThreads || [];
   state.dispatchers = snapshot.dispatchers || [];
   renderAll();
-  updateLocationSharingControl();
 }
 
 async function refreshWorkspace() {
@@ -1878,8 +1911,8 @@ function showView(view) {
     else item.removeAttribute('aria-current');
   });
   document.querySelectorAll('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.section === view));
-  document.querySelector('#view-title').textContent = viewMeta[view][0];
-  document.querySelector('#view-subtitle').textContent = viewMeta[view][1];
+  document.querySelector('#view-title').textContent = t(viewMeta[view][0]);
+  document.querySelector('#view-subtitle').textContent = t(viewMeta[view][1]);
   if (view === 'settings') loadNotificationSettings();
   if (view === 'desk') {
     deskController?.update({
@@ -1893,13 +1926,18 @@ function showView(view) {
   if (view === 'incidents') {
     incidentController?.open();
   }
+  if (view === 'shifts') {
+    shiftsController?.refresh();
+  }
   if (view === 'network') {
-    if (!state.mapInitialized) {
-      initializeOperationsMap(document.querySelector('#operations-map'), updateMapStatus);
-      state.mapInitialized = true;
-      renderMapData(state.workOrders, state.outages, state.locations, state.assets);
-    }
-    resizeOperationsMap();
+    gisController?.open();
+    gisController?.update(state);
+  }
+  if (view === 'assets') {
+    pmController?.refresh();
+  }
+  if (view === 'admin') {
+    adminExtrasController?.refresh();
   }
   if (view === 'crews') {
     if (!state.crewMapInitialized) {
@@ -1909,11 +1947,14 @@ function showView(view) {
     renderCrews();
     resizeCrewDispatchMap();
   }
-  if (view === 'messages' && !state.activeConversationId) {
-    const firstId = state.activeConversationType === 'support'
-      ? state.supportThreads[0]?.id
-      : state.conversations[0]?.workOrder.id;
-    if (firstId) selectConversation(firstId, state.activeConversationType);
+  if (view === 'messages') {
+    commController?.refresh();
+    if (!state.activeConversationId) {
+      const firstId = state.activeConversationType === 'support'
+        ? state.supportThreads[0]?.id
+        : state.conversations[0]?.workOrder.id;
+      if (firstId) selectConversation(firstId, state.activeConversationType);
+    }
   }
   if (view === 'analytics') loadAnalytics();
   if (view === 'customers' && !state.accountDirectory.loaded) loadCustomerDirectory(1);
@@ -1938,12 +1979,6 @@ async function toggleActiveSupportThread() {
   } finally {
     button.disabled = false;
   }
-}
-
-function updateMapStatus(status, message) {
-  const node = document.querySelector('#map-status');
-  node.textContent = message;
-  node.dataset.status = status;
 }
 
 function populateSelect(select, values, labels = {}) {
@@ -2016,6 +2051,10 @@ async function openWorkOrderDialog(item = null) {
   form.dataset.expectedRevision = String(item?.revision || '');
   form.elements.reference.value = value.reference;
   form.elements.address.value = value.address || '';
+  if (form.elements.serviceDomain) form.elements.serviceDomain.value = value.serviceDomain || 'water_supply';
+  if (form.elements.workType) form.elements.workType.value = value.workType || 'emergency';
+  if (form.elements.holdReason) form.elements.holdReason.value = value.holdReason || '';
+  if (form.elements.equipmentRequired) form.elements.equipmentRequired.value = value.equipmentRequired || '';
   form.elements.category.value = value.category;
   form.elements.priority.value = value.priority;
   form.elements.status.value = value.status;
@@ -2227,41 +2266,6 @@ async function autoRouteCurrentWorkOrder() {
   } finally {
     button.disabled = false;
   }
-}
-
-async function shareCurrentOperationalLocation() {
-  const currentUserId = state.session?.user?.id;
-  if (currentUserId && state.locations.some((item) => item.userId === currentUserId)) {
-    const button = document.querySelector('#share-location');
-    button.disabled = true;
-    try {
-      await removeOperationalLocation();
-      setWorkspace(await loadWorkspaceOnce());
-      toast('Operational position sharing stopped.');
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      button.disabled = false;
-    }
-    return;
-  }
-  if (!navigator.geolocation) return toast('Location services are not available on this device.', 'error');
-  const button = document.querySelector('#share-location');
-  button.disabled = true;
-  navigator.geolocation.getCurrentPosition(async (position) => {
-    try {
-      await saveOperationalLocation({ lat: position.coords.latitude, lng: position.coords.longitude }, position.coords.accuracy);
-      setWorkspace(await loadWorkspaceOnce());
-      toast('Your operational position is now visible to authorized staff for 24 hours.');
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      button.disabled = false;
-    }
-  }, (error) => {
-    button.disabled = false;
-    toast(`Location was not shared: ${error.message}`, 'error');
-  }, { enableHighAccuracy: false, timeout: 12_000, maximumAge: 60_000 });
 }
 
 function dateTimeInput(value) {
@@ -2754,18 +2758,19 @@ async function synchronizeWorkspaceSettings() {
     networkSourceUrl: appConfig.map.networkSourceUrl
   };
   const incoming = {
-    profile: settings.profile,
-    name: settings.name,
-    region: settings.region,
-    center: settings.center,
-    zoom: settings.zoom,
-    currency: settings.currency || appConfig.currency,
-    networkUrl: settings.networkUrl,
-    networkSourceName: settings.networkSourceName,
-    networkSourceUrl: settings.networkSourceUrl
+    profile: String(settings.profile || 'custom').slice(0, 40),
+    name: String(settings.name || appConfig.city.name).trim().slice(0, 80),
+    region: String(settings.region || '').trim().slice(0, 120),
+    center: Array.isArray(settings.center) ? [Number(settings.center[0]), Number(settings.center[1])] : [...appConfig.city.center],
+    zoom: Number(settings.zoom ?? appConfig.city.zoom),
+    currency: String(settings.currency || appConfig.currency).trim().toUpperCase(),
+    networkUrl: String(settings.networkUrl || '').trim(),
+    networkSourceName: String(settings.networkSourceName || appConfig.map.networkSourceName).trim().slice(0, 120),
+    networkSourceUrl: String(settings.networkSourceUrl || appConfig.map.networkSourceUrl).trim()
   };
   if (JSON.stringify(current) === JSON.stringify(incoming)) return false;
-  saveDeploymentConfig(incoming);
+  const saved = saveDeploymentConfig(incoming);
+  if (JSON.stringify(current) === JSON.stringify(saved)) return false;
   window.location.reload();
   return true;
 }
@@ -2897,7 +2902,6 @@ function setupControls() {
     btn.setAttribute('aria-expanded', String(!collapsed));
     btn.setAttribute('aria-label', collapsed ? 'Expand navigation rail' : 'Collapse navigation rail');
     setTimeout(() => {
-      resizeOperationsMap();
       resizeCrewDispatchMap();
     }, 160);
   });
@@ -3004,11 +3008,24 @@ function setupControls() {
     const form = document.querySelector('#work-order-form');
     [form.elements.latitude.value, form.elements.longitude.value] = appConfig.city.center;
   });
-  document.querySelectorAll('[data-layer]').forEach((input) => input.addEventListener('change', () => {
-    setMapLayerVisibility(input.dataset.layer, input.checked, updateMapStatus);
-  }));
-  document.querySelector('#share-location').addEventListener('click', shareCurrentOperationalLocation);
-  document.querySelector('#settings-share-location').addEventListener('click', shareCurrentOperationalLocation);
+  document.querySelector('#topbar-shift-pill')?.addEventListener('click', () => showView('shifts'));
+  document.querySelectorAll('[data-lang-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = setLang(btn.dataset.langBtn);
+      document.querySelectorAll('[data-lang-btn]').forEach((b) => b.classList.toggle('is-active', b.dataset.langBtn === next));
+      document.querySelector('#view-title').textContent = t(viewMeta[state.activeView][0]);
+      document.querySelector('#view-subtitle').textContent = t(viewMeta[state.activeView][1]);
+      toast(next === 'ru' ? 'Язык интерфейса: Русский (АДС)' : 'Interface language: English');
+    });
+  });
+  document.querySelectorAll('[data-comm-pane]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.commPane;
+      document.querySelectorAll('[data-comm-pane]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      document.querySelector('#comm-pane-omnichannel').hidden = mode !== 'omnichannel';
+      document.querySelector('#comm-pane-legacy').hidden = mode !== 'legacy';
+    });
+  });
   document.querySelector('#connect-button').addEventListener('click', handleAuthAction);
   document.querySelector('#auth-action').addEventListener('click', handleAuthAction);
   document.querySelector('#profile-button').addEventListener('click', () => showView('settings'));
@@ -3043,22 +3060,20 @@ function setupControls() {
 }
 
 function configureStaticContent() {
-  const cityLabel = appConfig.city.region ? `${appConfig.city.name}, ${appConfig.city.region}` : appConfig.city.name;
-  document.querySelector('#city-label').textContent = cityLabel;
-  const sourceLink = document.querySelector('#network-source');
-  sourceLink.hidden = !appConfig.map.networkSourceUrl;
-  if (appConfig.map.networkSourceUrl) sourceLink.href = appConfig.map.networkSourceUrl;
-  sourceLink.textContent = `${appConfig.map.networkSourceName} source ↗`;
+  const shortCity = /рудн/i.test(appConfig.city.name) || /rudny/i.test(appConfig.city.name)
+    ? (getLang() === 'ru' ? 'Рудный, KZ' : 'Rudny, KZ')
+    : appConfig.city.name;
+  const fullCity = appConfig.city.region ? `${appConfig.city.name}, ${appConfig.city.region}` : appConfig.city.name;
+  const cityNode = document.querySelector('#city-label');
+  cityNode.textContent = shortCity;
+  cityNode.parentElement.title = fullCity;
   document.querySelector('#gis-source-name').textContent = appConfig.map.networkSourceName;
   document.querySelector('#gis-source-description').textContent = appConfig.map.networkUrl
     ? 'The configured ArcGIS layer is loaded by map bounds. Replace it with another FeatureServer layer at any time.'
-    : 'No public pipe layer is required. The basemap, work orders, and outages still work; connect an approved ArcGIS layer when one is available.';
+    : 'Powered by OpenStreetMap Rudny address catalog (ODbL 1.0). Optional ArcGIS FeatureServer utility network layer can be connected in Service Area settings.';
   const gisLink = document.querySelector('#gis-source-link');
   gisLink.hidden = !appConfig.map.networkSourceUrl;
   if (appConfig.map.networkSourceUrl) gisLink.href = appConfig.map.networkSourceUrl;
-  const networkToggle = document.querySelector('[data-layer="network"]');
-  networkToggle.disabled = !appConfig.map.networkUrl;
-  networkToggle.checked = Boolean(appConfig.map.networkUrl);
   fillDeploymentForm({
     profile: appConfig.city.profile,
     name: appConfig.city.name,
@@ -3085,20 +3100,6 @@ function configureStaticContent() {
   populateSelect(document.querySelector('#asset-form [name="status"]'), ASSET_STATUSES, ASSET_STATUS_LABELS);
 }
 
-function updateLocationSharingControl() {
-  const connected = state.session?.mode === 'api' && Boolean(state.session?.user);
-  const sharing = connected && state.locations.some((item) => item.userId === state.session.user.id);
-  ['#share-location', '#settings-share-location'].forEach((selector) => {
-    const button = document.querySelector(selector);
-    if (!button) return;
-    button.disabled = !connected;
-    button.textContent = sharing ? 'Stop sharing position' : 'Share my position';
-    button.title = connected
-      ? (sharing ? 'Remove this position immediately' : 'Share this operational position with authorized staff')
-      : 'Sign in to the shared workspace to publish a position';
-  });
-}
-
 function applySession(session) {
   state.session = session;
   const connected = session.mode === 'api' && Boolean(session.user);
@@ -3106,25 +3107,24 @@ function applySession(session) {
   const requiresSignIn = session.mode === 'api' && !session.user;
   document.querySelector('.app-shell').hidden = requiresSignIn;
   document.querySelector('#auth-gate').hidden = !requiresSignIn;
-  const name = session.profile?.displayName || 'Dispatcher';
+  const name = session.profile?.displayName || 'Айгуль Смагулова';
   const initials = name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
   document.querySelector('#profile-name').textContent = name;
   document.querySelector('#profile-avatar').textContent = initials;
   document.querySelector('#profile-role').textContent = session.profile?.role || 'dispatcher';
-  document.querySelector('#connection-label').textContent = connected ? 'API connected' : 'Demo workspace';
-  document.querySelector('#connection-detail').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Stored on this device');
-  document.querySelector('#storage-state').textContent = connected ? 'SQLite API connected' : 'Demo data active';
+  document.querySelector('#connection-label').textContent = connected ? 'API connected' : 'Rudny Demo';
+  document.querySelector('#connection-detail').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic Rudny scenario');
+  document.querySelector('#storage-state').textContent = connected ? 'SQLite API connected' : 'Synthetic Rudny demo active';
   document.querySelector('#connect-button').textContent = connected ? 'Sign out' : 'Sign in to shared workspace';
   document.querySelector('#connect-button').disabled = false;
   document.querySelector('#auth-action').textContent = connected ? 'Sign out' : 'Sign in';
   document.querySelector('#profile-button').title = 'Open preferences';
   document.querySelector('#settings-account-name').textContent = name;
   document.querySelector('#settings-account-role').textContent = session.profile?.role || 'dispatcher';
-  document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Local demo');
-  document.querySelector('#workspace-context').textContent = session.organization?.name || 'Demo Water Utility';
+  document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Rudny synthetic demo');
+  document.querySelector('#workspace-context').textContent = session.organization?.name || 'Rudny Vodokanal · АДС';
   const resetDemoBtn = document.querySelector('#reset-demo-button');
   if (resetDemoBtn) resetDemoBtn.hidden = connected;
-  updateLocationSharingControl();
   if (!state.notificationPrefsLoaded) {
     state.notificationPrefsLoaded = true;
     loadNotificationSettings();
@@ -3190,12 +3190,25 @@ async function start() {
       state.activeConversationId = id;
       state.activeConversationType = 'work_order';
       showView('messages');
+      document.querySelector('[data-comm-pane="legacy"]')?.click();
       selectConversation(id, 'work_order');
     },
     openIncidents: (orderId, incidentId) => {
       showView('incidents');
       incidentController?.open(orderId, incidentId);
     },
+    onCreateAtAddress: ({ address, district, location }) => {
+      openWorkOrderDialog();
+      const form = document.querySelector('#work-order-form');
+      form.elements.address.value = address || '';
+      if (location) {
+        form.elements.latitude.value = location.lat;
+        form.elements.longitude.value = location.lng;
+      }
+      if (district) form.dataset.prefillDistrict = district;
+    },
+    onToast: (msg, type = 'success') => toast(msg, type === true ? 'error' : type),
+    getUserRole: () => state.session?.profile?.role || 'supervisor',
     onRefresh: async () => setWorkspace(await loadWorkspaceOnce()),
     getCurrentUserId: () => state.session?.user?.id || ''
   });
@@ -3203,6 +3216,58 @@ async function start() {
     getWorkspace: () => state,
     onWorkspaceMutated: async () => setWorkspace(await loadWorkspaceOnce()),
     onToast: toast
+  });
+  commController = mountCommCenter(document.querySelector('#comm-pane-omnichannel'), {
+    onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
+    onOpenWorkOrder: (woId) => {
+      const item = state.workOrders.find((w) => w.id === woId);
+      if (item) openWorkOrderDialog(item);
+    },
+    onRefreshWorkspace: async () => setWorkspace(await loadWorkspaceOnce()),
+    getOutages: () => state.outages
+  });
+  shiftsController = mountShiftsView(document.querySelector('[data-section="shifts"]'), {
+    onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
+    onShiftUpdated: (shift) => {
+      const label = document.querySelector('#topbar-shift-label');
+      if (label) label.textContent = shift?.shiftName ? shift.shiftName.slice(0, 26) : t('topbar.shiftActive');
+    }
+  });
+  gisController = mountGisWorkstation(document.querySelector('[data-section="network"]'), {
+    onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
+    onOpenWorkOrder: (woId) => {
+      const item = state.workOrders.find((w) => w.id === woId);
+      if (item) openWorkOrderDialog(item);
+    },
+    onCreateOutageFromSelection: ({ addresses, districts, center }) => {
+      openOutageDialog();
+      const form = document.querySelector('#outage-form');
+      form.elements.address.value = addresses[0]?.address || districts[0] || 'Rudny polygon zone';
+      form.elements.affectedDistricts.value = districts.join(', ');
+      form.elements.addresses.value = addresses.map((a) => a.address).join('\n');
+      form.elements.impactedCustomers.value = String(addresses.length * 45);
+      if (center) {
+        form.elements.latitude.value = center.lat.toFixed(6);
+        form.elements.longitude.value = center.lng.toFixed(6);
+      }
+      toast(`Pre-filled ${addresses.length} Rudny buildings from GIS polygon selection.`);
+    }
+  });
+  pmController = mountPmPanel(document.querySelector('[data-section="assets"]'), {
+    getAssets: () => state.assets,
+    onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
+    onWorkspaceMutated: async () => setWorkspace(await loadWorkspaceOnce())
+  });
+  adminExtrasController = mountAdminExtras(document.querySelector('[data-section="admin"]'), {
+    onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success')
+  });
+  // Initialize saved language state
+  const currentLang = getLang();
+  document.querySelectorAll('[data-lang-btn]').forEach((b) => b.classList.toggle('is-active', b.dataset.langBtn === currentLang));
+  localizeDom(document);
+  onLangChange(() => {
+    document.querySelector('#view-title').textContent = t(viewMeta[state.activeView][0]);
+    document.querySelector('#view-subtitle').textContent = t(viewMeta[state.activeView][1]);
   });
   for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
     attachAddressPicker(document.getElementById(id));
@@ -3221,6 +3286,7 @@ async function start() {
   } catch (error) {
     toast(`Service area sync failed: ${error.message}`, 'error');
   }
+  shiftsController?.refresh();
   state.unsubscribe = subscribeWorkspace((snapshot) => {
     setWorkspace(snapshot);
     if (state.session) applySession(state.session);

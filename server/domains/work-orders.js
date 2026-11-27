@@ -216,13 +216,28 @@ function registerWorkOrderRoutes(app, ctx) {
       if (req.user.role === 'resident') {
         item.status = 'new';
         item.priority = 'normal';
+        item.workType = 'emergency';
         item.assignedCrewId = null;
         item.assignedDispatcherId = null;
+        item.responsibleMasterId = null;
         item.assetId = null;
+        item.outageId = null;
         item.resolutionNotes = '';
         item.materialsUsed = '';
+        item.equipmentRequired = '';
+        item.fieldObservations = '';
+        item.holdReason = '';
+        item.holdNotes = '';
+        item.followUpRequired = false;
+        item.followUpNotes = '';
+        item.supervisorReviewStatus = 'not_required';
+        item.supervisorReviewNotes = '';
+        item.plannedStartAt = '';
+        item.plannedEndAt = '';
+        item.actualStartAt = '';
         item.dueAt = '';
         item.source = 'mobile';
+        item.sourceChannelId = '';
         item.reporterName = req.user.display_name;
         item.reporterPhone = req.user.phone;
       }
@@ -240,6 +255,11 @@ function registerWorkOrderRoutes(app, ctx) {
       `).get(item.assetId, req.user.organization_id)) {
         return res.status(400).json({ error: 'Linked asset does not belong to this organization.' });
       }
+      if (item.outageId && !db.prepare(`
+        SELECT id FROM outages WHERE id = ? AND organization_id = ?
+      `).get(item.outageId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Linked outage does not belong to this organization.' });
+      }
       if (item.serviceAccountId) {
         const serviceAccount = db.prepare(`
           SELECT id, contact_user_id FROM service_accounts WHERE id = ? AND organization_id = ?
@@ -254,27 +274,52 @@ function registerWorkOrderRoutes(app, ctx) {
       `).get(item.assignedDispatcherId, req.user.organization_id)) {
         return res.status(400).json({ error: 'Responsible dispatcher does not belong to this organization.' });
       }
+      if (item.responsibleMasterId && !db.prepare(`
+        SELECT id FROM users WHERE id = ? AND organization_id = ?
+          AND role IN ('dispatcher', 'supervisor', 'admin', 'crew') AND account_status = 'active'
+      `).get(item.responsibleMasterId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Responsible master does not belong to this organization.' });
+      }
       const district = resolveDistrictForAddress(db, req.user.organization_id, item.address, item.district);
       const now = new Date().toISOString();
       const id = randomUUID();
+      const actualStartAt = item.status === 'on_site' ? (item.actualStartAt || now) : item.actualStartAt;
       const resolvedAt = ['resolved', 'closed'].includes(item.status) ? now : null;
       const closedAt = item.status === 'closed' ? now : null;
+      // Auto-compute SLA dueAt from organization category if not explicitly provided
+      let dueAt = item.dueAt;
+      if (!dueAt) {
+        const catRow = db.prepare(`
+          SELECT sla_minutes FROM organization_categories
+          WHERE organization_id = ? AND (LOWER(name_en) = LOWER(?) OR LOWER(name_ru) = LOWER(?)) AND active = 1
+        `).get(req.user.organization_id, item.category, item.category);
+        if (catRow && catRow.sla_minutes) {
+          dueAt = new Date(Date.now() + Number(catRow.sla_minutes) * 60_000).toISOString();
+        }
+      }
       db.transaction(() => {
         db.prepare(`
           INSERT INTO work_orders (
-            id, reference, category, description, address, district, reporter_name, reporter_phone,
-            priority, status, assigned_crew_id, source, latitude, longitude, created_by,
-            created_at, updated_at, organization_id, asset_id, assigned_dispatcher_id,
-            client_request_id, service_account_id, resolution_notes, materials_used, due_at,
-            resolved_at, closed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, reference, service_domain, category, subcategory, work_type, description, address, district,
+            reporter_name, reporter_phone, priority, status, assigned_crew_id, responsible_master_id,
+            source, source_channel_id, latitude, longitude, created_by,
+            created_at, updated_at, organization_id, asset_id, outage_id, assigned_dispatcher_id,
+            client_request_id, service_account_id, resolution_notes, materials_used, equipment_required,
+            field_observations, hold_reason, hold_notes, follow_up_required, follow_up_notes,
+            supervisor_review_status, supervisor_review_notes, planned_start_at, planned_end_at,
+            actual_start_at, due_at, resolved_at, closed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          id, item.reference, item.category, item.description, item.address, district,
-          item.reporterName, item.reporterPhone, item.priority, item.status,
-          item.assignedCrewId, item.source, item.latitude, item.longitude,
-          req.user.id, now, now, req.user.organization_id, item.assetId,
+          id, item.reference, item.serviceDomain, item.category, item.subcategory, item.workType,
+          item.description, item.address, district, item.reporterName, item.reporterPhone,
+          item.priority, item.status, item.assignedCrewId, item.responsibleMasterId,
+          item.source, item.sourceChannelId, item.latitude, item.longitude,
+          req.user.id, now, now, req.user.organization_id, item.assetId, item.outageId,
           item.assignedDispatcherId, clientRequestId || null, item.serviceAccountId,
-          item.resolutionNotes, item.materialsUsed, item.dueAt, resolvedAt, closedAt
+          item.resolutionNotes, item.materialsUsed, item.equipmentRequired,
+          item.fieldObservations, item.holdReason, item.holdNotes, item.followUpRequired ? 1 : 0,
+          item.followUpNotes, item.supervisorReviewStatus, item.supervisorReviewNotes,
+          item.plannedStartAt, item.plannedEndAt, actualStartAt, dueAt, resolvedAt, closedAt
         );
         // Only staff may seed field checklist items on creation
         if (req.user.role !== 'resident' && Array.isArray(rawBody.checklist) && rawBody.checklist.length) {
@@ -287,7 +332,9 @@ function registerWorkOrderRoutes(app, ctx) {
             if (text) insertCheck.run(randomUUID(), id, req.user.organization_id, text, idx, now);
           });
         }
-        writeAudit('work_order', id, req.user.id, 'created', { source: item.source, priority: item.priority });
+        writeAudit('work_order', id, req.user.id, 'created', {
+          source: item.source, priority: item.priority, workType: item.workType, serviceDomain: item.serviceDomain
+        });
       }).immediate();
       notifyStaff(
         'report', `New report ${item.reference}`,
@@ -498,25 +545,52 @@ function registerWorkOrderRoutes(app, ctx) {
             ...base,
             status: body.status !== undefined ? body.status : existing.status,
             resolutionNotes: body.resolutionNotes !== undefined ? body.resolutionNotes : existing.resolution_notes,
-            materialsUsed: body.materialsUsed !== undefined ? body.materialsUsed : existing.materials_used
+            materialsUsed: body.materialsUsed !== undefined ? body.materialsUsed : existing.materials_used,
+            equipmentRequired: body.equipmentRequired !== undefined ? body.equipmentRequired : existing.equipment_required,
+            fieldObservations: body.fieldObservations !== undefined ? body.fieldObservations : existing.field_observations,
+            holdReason: body.holdReason !== undefined ? body.holdReason : existing.hold_reason,
+            holdNotes: body.holdNotes !== undefined ? body.holdNotes : existing.hold_notes,
+            followUpRequired: body.followUpRequired !== undefined ? body.followUpRequired : Boolean(existing.follow_up_required),
+            followUpNotes: body.followUpNotes !== undefined ? body.followUpNotes : existing.follow_up_notes
           };
         } else {
           updateInput = { ...base, ...body };
           if (body.source === undefined) updateInput.source = existing.source;
           if (body.dueAt === undefined) updateInput.dueAt = existing.due_at;
           if (body.district === undefined) updateInput.district = existing.district;
+          if (body.serviceDomain === undefined) updateInput.serviceDomain = existing.service_domain;
+          if (body.workType === undefined) updateInput.workType = existing.work_type;
+          if (body.responsibleMasterId === undefined) updateInput.responsibleMasterId = existing.responsible_master_id;
+          if (body.outageId === undefined) updateInput.outageId = existing.outage_id;
+          if (body.plannedStartAt === undefined) updateInput.plannedStartAt = existing.planned_start_at;
+          if (body.plannedEndAt === undefined) updateInput.plannedEndAt = existing.planned_end_at;
+          if (body.actualStartAt === undefined) updateInput.actualStartAt = existing.actual_start_at;
         }
 
         const merged = validate.workOrder(updateInput);
         if (req.user.role === 'resident') {
           merged.status = existing.status;
           merged.priority = existing.priority;
+          merged.workType = existing.work_type || 'emergency';
           merged.assignedCrewId = existing.assigned_crew_id;
           merged.assetId = existing.asset_id;
+          merged.outageId = existing.outage_id;
           merged.serviceAccountId = existing.service_account_id;
           merged.assignedDispatcherId = existing.assigned_dispatcher_id;
+          merged.responsibleMasterId = existing.responsible_master_id;
           merged.resolutionNotes = existing.resolution_notes;
           merged.materialsUsed = existing.materials_used;
+          merged.equipmentRequired = existing.equipment_required || '';
+          merged.fieldObservations = existing.field_observations || '';
+          merged.holdReason = existing.hold_reason || '';
+          merged.holdNotes = existing.hold_notes || '';
+          merged.followUpRequired = Boolean(existing.follow_up_required);
+          merged.followUpNotes = existing.follow_up_notes || '';
+          merged.supervisorReviewStatus = existing.supervisor_review_status || 'not_required';
+          merged.supervisorReviewNotes = existing.supervisor_review_notes || '';
+          merged.plannedStartAt = existing.planned_start_at || '';
+          merged.plannedEndAt = existing.planned_end_at || '';
+          merged.actualStartAt = existing.actual_start_at || '';
           merged.dueAt = existing.due_at;
           merged.source = existing.source;
           merged.reporterName = existing.reporter_name;
@@ -530,10 +604,17 @@ function registerWorkOrderRoutes(app, ctx) {
             }
           }
           merged.priority = existing.priority;
+          merged.workType = existing.work_type || 'emergency';
           merged.assignedCrewId = existing.assigned_crew_id;
           merged.assetId = existing.asset_id;
+          merged.outageId = existing.outage_id;
           merged.serviceAccountId = existing.service_account_id;
           merged.assignedDispatcherId = existing.assigned_dispatcher_id;
+          merged.responsibleMasterId = existing.responsible_master_id;
+          merged.supervisorReviewStatus = existing.supervisor_review_status || 'not_required';
+          merged.supervisorReviewNotes = existing.supervisor_review_notes || '';
+          merged.plannedStartAt = existing.planned_start_at || '';
+          merged.plannedEndAt = existing.planned_end_at || '';
           merged.dueAt = existing.due_at;
           merged.source = existing.source;
         }
@@ -552,6 +633,11 @@ function registerWorkOrderRoutes(app, ctx) {
         `).get(merged.assetId, req.user.organization_id)) {
           return { status: 400, error: 'Linked asset does not belong to this organization.' };
         }
+        if (merged.outageId && merged.outageId !== existing.outage_id && !db.prepare(`
+          SELECT id FROM outages WHERE id = ? AND organization_id = ?
+        `).get(merged.outageId, req.user.organization_id)) {
+          return { status: 400, error: 'Linked outage does not belong to this organization.' };
+        }
         if (merged.serviceAccountId && merged.serviceAccountId !== existing.service_account_id && !db.prepare(`
           SELECT id FROM service_accounts WHERE id = ? AND organization_id = ?
         `).get(merged.serviceAccountId, req.user.organization_id)) {
@@ -562,6 +648,12 @@ function registerWorkOrderRoutes(app, ctx) {
             AND role IN ('dispatcher', 'supervisor') AND account_status = 'active'
         `).get(merged.assignedDispatcherId, req.user.organization_id)) {
           return { status: 400, error: 'Responsible dispatcher does not belong to this organization.' };
+        }
+        if (merged.responsibleMasterId && merged.responsibleMasterId !== existing.responsible_master_id && !db.prepare(`
+          SELECT id FROM users WHERE id = ? AND organization_id = ?
+            AND role IN ('dispatcher', 'supervisor', 'admin', 'crew') AND account_status = 'active'
+        `).get(merged.responsibleMasterId, req.user.organization_id)) {
+          return { status: 400, error: 'Responsible master does not belong to this organization.' };
         }
 
         // Prevent reopening a closed/resolved work order attached to a closed incident
@@ -575,21 +667,31 @@ function registerWorkOrderRoutes(app, ctx) {
 
         const now = new Date().toISOString();
         const district = resolveDistrictForAddress(db, req.user.organization_id, merged.address, merged.district);
+        const actualStartAt = merged.status === 'on_site'
+          ? (existing.actual_start_at || merged.actualStartAt || now)
+          : (merged.actualStartAt || existing.actual_start_at || '');
         const resolvedAt = ['resolved', 'closed'].includes(merged.status) ? (existing.resolved_at || now) : null;
         const closedAt = merged.status === 'closed' ? (existing.closed_at || now) : null;
         const update = db.prepare(`
-          UPDATE work_orders SET category = ?, description = ?, address = ?, district = ?, reporter_name = ?,
-            reporter_phone = ?, priority = ?, status = ?, assigned_crew_id = ?, source = ?,
-            latitude = ?, longitude = ?, asset_id = ?, service_account_id = ?,
-            assigned_dispatcher_id = ?, resolution_notes = ?, materials_used = ?, due_at = ?,
-            resolved_at = ?, closed_at = ?, updated_at = ?
+          UPDATE work_orders SET service_domain = ?, category = ?, subcategory = ?, work_type = ?,
+            description = ?, address = ?, district = ?, reporter_name = ?,
+            reporter_phone = ?, priority = ?, status = ?, assigned_crew_id = ?, responsible_master_id = ?,
+            source = ?, latitude = ?, longitude = ?, asset_id = ?, outage_id = ?, service_account_id = ?,
+            assigned_dispatcher_id = ?, resolution_notes = ?, materials_used = ?, equipment_required = ?,
+            field_observations = ?, hold_reason = ?, hold_notes = ?, follow_up_required = ?, follow_up_notes = ?,
+            supervisor_review_status = ?, supervisor_review_notes = ?, planned_start_at = ?, planned_end_at = ?,
+            actual_start_at = ?, due_at = ?, resolved_at = ?, closed_at = ?, updated_at = ?
           WHERE id = ? AND organization_id = ? AND revision = ?
         `).run(
-          merged.category, merged.description, merged.address, district, merged.reporterName,
-          merged.reporterPhone, merged.priority, merged.status, merged.assignedCrewId,
-          merged.source, merged.latitude, merged.longitude, merged.assetId,
+          merged.serviceDomain, merged.category, merged.subcategory, merged.workType,
+          merged.description, merged.address, district, merged.reporterName,
+          merged.reporterPhone, merged.priority, merged.status, merged.assignedCrewId, merged.responsibleMasterId,
+          merged.source, merged.latitude, merged.longitude, merged.assetId, merged.outageId,
           merged.serviceAccountId, merged.assignedDispatcherId, merged.resolutionNotes,
-          merged.materialsUsed, merged.dueAt, resolvedAt, closedAt, now,
+          merged.materialsUsed, merged.equipmentRequired, merged.fieldObservations,
+          merged.holdReason, merged.holdNotes, merged.followUpRequired ? 1 : 0, merged.followUpNotes,
+          merged.supervisorReviewStatus, merged.supervisorReviewNotes, merged.plannedStartAt, merged.plannedEndAt,
+          actualStartAt, merged.dueAt, resolvedAt, closedAt, now,
           existing.id, req.user.organization_id, expectedRevision
         );
         if (update.changes !== 1) return { status: 409, conflictId: existing.id };
@@ -1000,6 +1102,130 @@ function registerWorkOrderRoutes(app, ctx) {
     }).immediate();
     fs.rmSync(path.join(attachmentDirectory, row.stored_name), { force: true });
     res.sendStatus(204);
+  });
+
+  // Supervisory review (approve or request rework)
+  app.post('/api/work-orders/:id/review', authenticate, requireStaff, (req, res, next) => {
+    try {
+      if (!['supervisor', 'admin'].includes(req.user.role)) {
+        return res.status(403).json({ error: 'Supervisor or administrator role required for work order review.' });
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const expectedRevision = validate.requireRevision(body.expectedRevision);
+      const decision = ['approved', 'rework_requested'].includes(body.decision) ? body.decision : '';
+      if (!decision) return res.status(400).json({ error: 'Decision must be approved or rework_requested.' });
+      const notes = validate.optionalText(body.notes, 1000);
+      const outcome = db.transaction(() => {
+        const existing = db.prepare('SELECT * FROM work_orders WHERE id = ? AND organization_id = ?')
+          .get(req.params.id, req.user.organization_id);
+        if (!existing) return { status: 404, error: 'Work order not found.' };
+        if (Number(existing.revision) !== expectedRevision) return { status: 409, conflictId: existing.id };
+        const now = new Date().toISOString();
+        const nextStatus = decision === 'rework_requested' && ['resolved', 'closed'].includes(existing.status)
+          ? 'assigned'
+          : (decision === 'approved' && existing.status === 'resolved' ? 'closed' : existing.status);
+        const closedAt = nextStatus === 'closed' ? (existing.closed_at || now) : null;
+        const resolvedAt = ['resolved', 'closed'].includes(nextStatus) ? (existing.resolved_at || now) : null;
+        const upd = db.prepare(`
+          UPDATE work_orders
+          SET supervisor_review_status = ?, supervisor_reviewed_by = ?, supervisor_reviewed_at = ?,
+              supervisor_review_notes = ?, status = ?, resolved_at = ?, closed_at = ?, updated_at = ?
+          WHERE id = ? AND organization_id = ? AND revision = ?
+        `).run(decision, req.user.id, now, notes, nextStatus, resolvedAt, closedAt, now, existing.id, req.user.organization_id, expectedRevision);
+        if (upd.changes !== 1) return { status: 409, conflictId: existing.id };
+        writeAudit('work_order', existing.id, req.user.id, `review_${decision}`, { notes, nextStatus });
+        return { status: 200, id: existing.id };
+      }).immediate();
+      if (outcome.conflictId) return conflictResponse(res, outcome.conflictId);
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      res.json(serialize.workOrder(fetchWorkOrderRow(outcome.id)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Create linked follow-up work order inheriting address, district, asset, and incident
+  app.post('/api/work-orders/:id/follow-up', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const parent = db.prepare('SELECT * FROM work_orders WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.user.organization_id);
+      if (!parent) return res.status(404).json({ error: 'Parent work order not found.' });
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const description = validate.text(
+        body.description || `Follow-up for ${parent.reference}: ${parent.follow_up_notes || parent.description}`,
+        'Description', 5, 2000
+      );
+      const priority = validate.PRIORITIES.has(body.priority) ? body.priority : parent.priority;
+      const assignedCrewId = validate.optionalText(body.assignedCrewId, 80) || null;
+      if (assignedCrewId) {
+        const crewRow = db.prepare('SELECT id, status FROM crews WHERE id = ? AND organization_id = ?')
+          .get(assignedCrewId, req.user.organization_id);
+        if (!crewRow) return res.status(400).json({ error: 'Assigned crew does not belong to this organization.' });
+        if (crewRow.status === 'offline') return res.status(409).json({ error: 'An offline crew cannot receive a new assignment.' });
+      }
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      const ref = `WO-${now.slice(0, 10).replaceAll('-', '')}-${randomUUID().slice(0, 8).toUpperCase()}`;
+      const status = assignedCrewId ? 'assigned' : 'new';
+      db.transaction(() => {
+        db.prepare(`
+          INSERT INTO work_orders (
+            id, reference, service_domain, category, subcategory, work_type, description, address, district,
+            reporter_name, reporter_phone, priority, status, assigned_crew_id, responsible_master_id,
+            source, latitude, longitude, created_by, created_at, updated_at, organization_id,
+            asset_id, incident_id, outage_id, service_account_id, planned_start_at, due_at
+          ) VALUES (?, ?, ?, ?, ?, 'follow_up', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          id, ref, parent.service_domain || 'water_supply', parent.category, parent.subcategory || 'Follow-up',
+          description, parent.address, parent.district || '', parent.reporter_name, parent.reporter_phone,
+          priority, status, assignedCrewId, parent.responsible_master_id || null,
+          parent.latitude, parent.longitude, req.user.id, now, now, req.user.organization_id,
+          parent.asset_id || null, parent.incident_id || null, parent.outage_id || null,
+          parent.service_account_id || null, validate.optionalText(body.plannedStartAt, 40),
+          validate.optionalText(body.dueAt, 40)
+        );
+        writeAudit('work_order', parent.id, req.user.id, 'follow_up_created', { followUpId: id, followUpRef: ref });
+        writeAudit('work_order', id, req.user.id, 'created', { parentWorkOrderId: parent.id, workType: 'follow_up' });
+      }).immediate();
+      res.status(201).json(serialize.workOrder(fetchWorkOrderRow(id)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Bulk crew assignment for multiple work orders (staff only)
+  app.post('/api/work-orders/bulk-assign', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const ids = Array.isArray(body.workOrderIds) ? body.workOrderIds.slice(0, 50) : [];
+      if (!ids.length) return res.status(400).json({ error: 'Select at least one work order.' });
+      const crewId = validate.text(body.crewId, 'Crew', 2, 80);
+      const crew = db.prepare('SELECT id, name, status FROM crews WHERE id = ? AND organization_id = ?')
+        .get(crewId, req.user.organization_id);
+      if (!crew) return res.status(404).json({ error: 'Field crew not found.' });
+      if (crew.status === 'offline') return res.status(409).json({ error: 'An offline crew cannot receive assignments.' });
+      const now = new Date().toISOString();
+      const updated = [];
+      db.transaction(() => {
+        for (const id of ids) {
+          const wo = db.prepare("SELECT id, status FROM work_orders WHERE id = ? AND organization_id = ? AND status NOT IN ('resolved', 'closed')")
+            .get(String(id), req.user.organization_id);
+          if (!wo) continue;
+          const nextStatus = ['new', 'triaged'].includes(wo.status) ? 'assigned' : wo.status;
+          db.prepare('UPDATE work_orders SET assigned_crew_id = ?, status = ?, updated_at = ? WHERE id = ?')
+            .run(crew.id, nextStatus, now, wo.id);
+          writeAudit('work_order', wo.id, req.user.id, 'crew_dispatched', { crewId: crew.id, source: 'bulk_assign' });
+          updated.push(wo.id);
+        }
+        if (updated.length) {
+          db.prepare("UPDATE crews SET status = CASE WHEN status = 'available' THEN 'assigned' ELSE status END, updated_at = ? WHERE id = ?")
+            .run(now, crew.id);
+        }
+      }).immediate();
+      res.json({ assignedCount: updated.length, workOrderIds: updated, crewId: crew.id });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get('/api/work-orders/:id/audit', authenticate, requireStaff, (req, res) => {

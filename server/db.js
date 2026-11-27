@@ -576,6 +576,237 @@ function applyVersionedMigrations(db) {
     })();
     version = 16;
   }
+  if (version < 17) {
+    db.transaction(() => {
+      const tableExists = (table) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
+      );
+      const addCols = (table, cols) => {
+        if (!tableExists(table)) return;
+        for (const [col, def] of cols) {
+          if (!hasColumn(db, table, col)) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+          }
+        }
+      };
+
+      addCols('gis_addresses', [
+        ['external_id', "TEXT NOT NULL DEFAULT ''"],
+        ['street', "TEXT NOT NULL DEFAULT ''"],
+        ['house_number', "TEXT NOT NULL DEFAULT ''"],
+        ['coordinate_quality', "TEXT NOT NULL DEFAULT 'verified'"],
+        ['source_attribution', "TEXT NOT NULL DEFAULT ''"],
+        ['aliases_json', "TEXT NOT NULL DEFAULT '[]'"]
+      ]);
+
+      addCols('work_orders', [
+        ['service_domain', "TEXT NOT NULL DEFAULT 'water_supply'"],
+        ['subcategory', "TEXT NOT NULL DEFAULT ''"],
+        ['work_type', "TEXT NOT NULL DEFAULT 'emergency'"],
+        ['responsible_master_id', 'TEXT REFERENCES users(id) ON DELETE SET NULL'],
+        ['planned_start_at', "TEXT NOT NULL DEFAULT ''"],
+        ['planned_end_at', "TEXT NOT NULL DEFAULT ''"],
+        ['actual_start_at', "TEXT NOT NULL DEFAULT ''"],
+        ['hold_reason', "TEXT NOT NULL DEFAULT ''"],
+        ['hold_notes', "TEXT NOT NULL DEFAULT ''"],
+        ['equipment_required', "TEXT NOT NULL DEFAULT ''"],
+        ['field_observations', "TEXT NOT NULL DEFAULT ''"],
+        ['follow_up_required', 'INTEGER NOT NULL DEFAULT 0'],
+        ['follow_up_notes', "TEXT NOT NULL DEFAULT ''"],
+        ['supervisor_review_status', "TEXT NOT NULL DEFAULT 'not_required'"],
+        ['supervisor_reviewed_by', 'TEXT REFERENCES users(id) ON DELETE SET NULL'],
+        ['supervisor_reviewed_at', 'TEXT'],
+        ['supervisor_review_notes', "TEXT NOT NULL DEFAULT ''"],
+        ['outage_id', 'TEXT REFERENCES outages(id) ON DELETE SET NULL'],
+        ['source_channel_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      addCols('crews', [
+        ['specialization', "TEXT NOT NULL DEFAULT 'water_supply'"],
+        ['master_name', "TEXT NOT NULL DEFAULT ''"],
+        ['equipment_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['service_districts_json', "TEXT NOT NULL DEFAULT '[]'"]
+      ]);
+
+      addCols('outages', [
+        ['affected_service', "TEXT NOT NULL DEFAULT 'cold_water'"],
+        ['cause_category', "TEXT NOT NULL DEFAULT 'main_break'"],
+        ['responsible_master_id', 'TEXT REFERENCES users(id) ON DELETE SET NULL'],
+        ['water_tanker_required', 'INTEGER NOT NULL DEFAULT 0'],
+        ['water_tanker_schedule', "TEXT NOT NULL DEFAULT ''"],
+        ['public_notice', "TEXT NOT NULL DEFAULT ''"],
+        ['polygon_json', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      addCols('network_assets', [
+        ['district', "TEXT NOT NULL DEFAULT ''"],
+        ['manufacturer', "TEXT NOT NULL DEFAULT ''"],
+        ['model', "TEXT NOT NULL DEFAULT ''"],
+        ['specs_json', "TEXT NOT NULL DEFAULT '{}'"],
+        ['geometry_json', "TEXT NOT NULL DEFAULT ''"],
+        ['replacement_year', 'INTEGER'],
+        ['criticality', "TEXT NOT NULL DEFAULT 'medium'"]
+      ]);
+
+      addCols('service_accounts', [
+        ['billing_source', "TEXT NOT NULL DEFAULT 'unavailable'"],
+        ['service_types_json', "TEXT NOT NULL DEFAULT '[\"cold_water\",\"sewer\"]'"],
+        ['comm_preferences_json', "TEXT NOT NULL DEFAULT '{\"sms\":false,\"telegram\":true,\"app\":true}'"],
+        ['meter_history_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['notes', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_gis_org_lat_lng ON gis_addresses(organization_id, lat, lng);
+        CREATE INDEX IF NOT EXISTS idx_gis_org_street ON gis_addresses(organization_id, street);
+
+        CREATE TABLE IF NOT EXISTS outage_enquiries (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          outage_id TEXT NOT NULL REFERENCES outages(id) ON DELETE CASCADE,
+          source TEXT NOT NULL DEFAULT 'phone',
+          caller_name TEXT NOT NULL DEFAULT '',
+          caller_phone TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          note TEXT NOT NULL DEFAULT '',
+          thread_id TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_outage_enquiries_outage ON outage_enquiries(outage_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS asset_pm_schedules (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          asset_id TEXT NOT NULL REFERENCES network_assets(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          work_type TEXT NOT NULL DEFAULT 'preventive',
+          interval_days INTEGER NOT NULL DEFAULT 90 CHECK (interval_days >= 1 AND interval_days <= 3650),
+          checklist_json TEXT NOT NULL DEFAULT '[]',
+          assigned_crew_id TEXT REFERENCES crews(id) ON DELETE SET NULL,
+          next_due_at TEXT NOT NULL,
+          last_generated_at TEXT,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_schedules_org_due ON asset_pm_schedules(organization_id, active, next_due_at);
+
+        CREATE TABLE IF NOT EXISTS telegram_configs (
+          organization_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+          mode TEXT NOT NULL DEFAULT 'disabled' CHECK (mode IN ('disabled', 'demo', 'polling', 'webhook')),
+          bot_token TEXT NOT NULL DEFAULT '',
+          bot_username TEXT NOT NULL DEFAULT '',
+          bot_id TEXT NOT NULL DEFAULT '',
+          webhook_secret TEXT NOT NULL DEFAULT '',
+          last_update_id INTEGER NOT NULL DEFAULT 0,
+          last_poll_at TEXT,
+          last_error TEXT NOT NULL DEFAULT '',
+          updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS comm_threads (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          channel TEXT NOT NULL CHECK (channel IN ('telegram', 'mobile', 'phone', 'internal', 'work_order', 'incident')),
+          external_chat_id TEXT NOT NULL DEFAULT '',
+          participant_name TEXT NOT NULL,
+          participant_phone TEXT NOT NULL DEFAULT '',
+          participant_address TEXT NOT NULL DEFAULT '',
+          linked_work_order_id TEXT REFERENCES work_orders(id) ON DELETE SET NULL,
+          linked_incident_id TEXT REFERENCES incidents(id) ON DELETE SET NULL,
+          linked_outage_id TEXT REFERENCES outages(id) ON DELETE SET NULL,
+          assigned_staff_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'pending', 'resolved', 'closed')),
+          blocked INTEGER NOT NULL DEFAULT 0,
+          unread_count INTEGER NOT NULL DEFAULT 0,
+          last_message_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_comm_threads_org ON comm_threads(organization_id, status, last_message_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_comm_threads_ext
+          ON comm_threads(organization_id, channel, external_chat_id)
+          WHERE external_chat_id <> '';
+
+        CREATE TABLE IF NOT EXISTS comm_messages (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          thread_id TEXT NOT NULL REFERENCES comm_threads(id) ON DELETE CASCADE,
+          sender_type TEXT NOT NULL CHECK (sender_type IN ('resident', 'staff', 'system')),
+          sender_id TEXT NOT NULL DEFAULT '',
+          sender_name TEXT NOT NULL,
+          body TEXT NOT NULL,
+          visibility TEXT NOT NULL DEFAULT 'external' CHECK (visibility IN ('external', 'internal')),
+          delivery_status TEXT NOT NULL DEFAULT 'received' CHECK (delivery_status IN ('received', 'queued', 'sent', 'delivered', 'failed')),
+          delivery_error TEXT NOT NULL DEFAULT '',
+          external_message_id TEXT NOT NULL DEFAULT '',
+          external_update_id INTEGER,
+          attachments_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_comm_messages_thread ON comm_messages(thread_id, created_at ASC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_comm_messages_tg_update
+          ON comm_messages(organization_id, external_update_id)
+          WHERE external_update_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS shifts (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          shift_name TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          ended_at TEXT,
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'handed_over', 'closed')),
+          lead_dispatcher_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          staff_ids_json TEXT NOT NULL DEFAULT '[]',
+          summary_notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_shifts_org_status ON shifts(organization_id, status, started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS shift_handovers (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          from_shift_id TEXT REFERENCES shifts(id) ON DELETE SET NULL,
+          to_shift_id TEXT REFERENCES shifts(id) ON DELETE SET NULL,
+          outgoing_user_id TEXT NOT NULL REFERENCES users(id),
+          incoming_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          snapshot_json TEXT NOT NULL,
+          outgoing_notes TEXT NOT NULL DEFAULT '',
+          priorities_json TEXT NOT NULL DEFAULT '[]',
+          pending_decisions TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'acknowledged')),
+          submitted_at TEXT NOT NULL,
+          acknowledged_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_shift_handovers_org ON shift_handovers(organization_id, submitted_at DESC);
+
+        CREATE TABLE IF NOT EXISTS organization_categories (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          service_domain TEXT NOT NULL CHECK (service_domain IN ('water_supply', 'sewer', 'general')),
+          name_en TEXT NOT NULL,
+          name_ru TEXT NOT NULL,
+          subcategories_json TEXT NOT NULL DEFAULT '[]',
+          default_priority TEXT NOT NULL DEFAULT 'normal' CHECK (default_priority IN ('low', 'normal', 'high', 'critical')),
+          sla_minutes INTEGER NOT NULL DEFAULT 1440 CHECK (sla_minutes >= 15 AND sla_minutes <= 43200),
+          active INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_org_categories ON organization_categories(organization_id, service_domain, sort_order);
+      `);
+
+      // Strip any non-crew user_locations (dispatchers work at fixed desks)
+      db.exec(`DELETE FROM user_locations WHERE user_id IN (SELECT id FROM users WHERE role <> 'crew')`);
+
+      db.prepare('INSERT INTO schema_migrations VALUES (17, ?, ?)').run('cmms work orders, rudny gis metadata, pm schedules, telegram omnichannel, shifts, categories', now);
+    })();
+    version = 17;
+  }
 }
 
 function migrate(db) {

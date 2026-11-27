@@ -43,6 +43,10 @@ export const changePassword = (currentPassword, newPassword) => sessionClient.re
 
 export const getWorkOrders = () => sessionClient.request('/api/work-orders');
 export const getOutages = () => sessionClient.request('/api/outages');
+export const logOutageEnquiry = (outageId, payload) => sessionClient.request(
+  `/api/outages/${encodeURIComponent(outageId)}/enquiries`,
+  { method: 'POST', body: JSON.stringify(payload) }
+);
 export const getWorkspaceSettings = () => sessionClient.request('/api/workspace-settings');
 
 export const createWorkOrder = (payload, idempotencyKey = '') => {

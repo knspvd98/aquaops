@@ -18,6 +18,9 @@ const { registerOutageRoutes } = require('./domains/outages');
 const { registerMessagingRoutes } = require('./domains/messaging');
 const { registerNotificationRoutes } = require('./domains/notifications');
 const { registerAnalyticsRoutes } = require('./domains/analytics');
+const { registerTelegramAndCommunicationRoutes } = require('./domains/telegram');
+const { registerShiftRoutes } = require('./domains/shifts');
+const { registerCategoryAndAuditRoutes } = require('./domains/categories');
 
 function createApp(options = {}) {
   const db = options.db || openDatabase(options.databasePath);
@@ -36,7 +39,7 @@ function createApp(options = {}) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', process.env.AQUAOPS_TRUST_PROXY === 'true' ? 1 : false);
-  app.use(express.json({ limit: '128kb', strict: true }));
+  app.use(express.json({ limit: '256kb', strict: true }));
 
   app.use((req, res, next) => {
     const incomingRequestId = String(req.get('X-Request-ID') || '');
@@ -83,7 +86,8 @@ function createApp(options = {}) {
   registerAuthRoutes(app, ctx);
   registerNotificationRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
-  registerAddressRoutes(app, db, ctx.authenticate, ctx.requireStaff);
+  registerCategoryAndAuditRoutes(app, ctx);
+  registerAddressRoutes(app, db, ctx.authenticate, ctx.requireStaff, ctx.requireAdmin);
   const { notifyResidentsForOutage } = registerOutageRoutes(app, ctx);
   registerIncidents(app, db, ctx.authenticate, ctx.requireStaff, ctx.writeAudit, notifyResidentsForOutage);
   registerReportLog(app, db, ctx.authenticate, ctx.requireStaff, ctx.writeAudit);
@@ -93,6 +97,8 @@ function createApp(options = {}) {
   registerAnalyticsRoutes(app, ctx);
   registerWorkOrderRoutes(app, ctx);
   registerMessagingRoutes(app, ctx);
+  registerTelegramAndCommunicationRoutes(app, ctx);
+  registerShiftRoutes(app, ctx);
 
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }));
   app.use((error, req, res, _next) => {

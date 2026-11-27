@@ -2,17 +2,21 @@ import { appConfig } from './config.js';
 import { apiFetch, apiFetchBlob, getSessionToken } from './auth-service.js';
 import {
   demoAssets,
+  demoCommThreads,
   demoCrews,
   demoLocations,
   demoMessages,
   demoOutages,
+  demoPmSchedules,
+  demoRudnyAddresses,
   demoServiceAccounts,
+  demoShifts,
   demoWorkOrders
 } from './demo-data.js';
 import { normalizeOutage, normalizeWorkOrder } from './domain.js';
 
 const deploymentKey = `${appConfig.city.name}:${appConfig.city.center.join(',')}`.toLowerCase();
-const STORAGE_KEY = `aquaops.demo.v4:${deploymentKey}`;
+const STORAGE_KEY = `aquaops.demo.v5:${deploymentKey}`;
 const listeners = new Set();
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
@@ -20,61 +24,57 @@ function initialDemoIncidents() {
   const now = Date.now();
   return [
     {
-      id: 'demo-inc-1',
-      reference: 'INC-DEMO-001',
-      title: 'Central main pressure drop & curb leak',
-      description: 'Multiple resident reports along Central service district following valve cycling.',
-      category: 'Leak',
+      id: 'inc-rudny-lenina-107',
+      reference: 'INC-2026-0412',
+      title: 'Порыв магистрального водовода ДУ250 — ул. Ленина, 107 (1-й мкр.)',
+      description: 'Выход воды на проезжую часть у камеры ВК-14. Перекрыта задвижка на вводе в квартал, организован подвоз воды.',
+      category: 'Water Main Break',
       priority: 'critical',
       status: 'in_progress',
       allowedTransitions: ['awaiting_resources', 'resolved', 'assigned'],
       responsibleDispatcherId: 'demo-dispatcher',
-      responsibleDispatcherName: 'Demo Dispatcher',
-      address: demoWorkOrders[0]?.address || 'Central service district',
-      district: 'Central',
-      location: demoWorkOrders[0]?.location || null,
+      responsibleDispatcherName: 'Айгуль Смагулова (АДС)',
+      address: 'улица Ленина, 107',
+      district: '1-й микрорайон',
+      location: { lat: 52.96863, lng: 63.13384 },
       revision: 2,
-      createdAt: new Date(now - 95 * 60_000).toISOString(),
+      createdAt: new Date(now - 145 * 60_000).toISOString(),
       updatedAt: new Date(now - 12 * 60_000).toISOString(),
-      estimatedResolutionAt: new Date(now + 120 * 60_000).toISOString(),
+      estimatedResolutionAt: new Date(now + 180 * 60_000).toISOString(),
       actualResolutionAt: null,
       closedAt: null,
-      rootCause: 'Suspected joint gasket failure on 200mm main',
+      rootCause: 'Коррозийный продольный свищ 18 см на стальном водоводе ДУ250',
       resolutionSummary: '',
       work: demoWorkOrders.slice(0, 1).map((w) => ({
         id: w.id, reference: w.reference, category: w.category, priority: w.priority,
-        address: w.address, status: w.status, crewId: w.assignedCrewId, crewName: 'Central repair',
+        address: w.address, status: w.status, crewId: w.assignedCrewId, crewName: 'АВР-1 Водоснабжение (Центр)',
         revision: w.revision || 1, location: w.location
       })),
       assets: demoAssets.slice(0, 1).map((a) => ({
         id: a.id, code: a.code, type: a.type, name: a.name, status: a.status, condition: a.condition, address: a.address
       })),
       reports: [
-        { id: 'demo-rep-1', reference: demoWorkOrders[0]?.reference || 'WO-DEMO-1042', address: demoWorkOrders[0]?.address || 'Central service district', summary: 'Water surfacing near curb and flowing toward storm drain.', time: new Date(now - 45 * 60_000).toISOString() }
+        { id: 'demo-rep-1', reference: 'WO-RUD-2026-1001', address: 'улица Ленина, 107', summary: 'Выход воды на проезжую часть у ВК-14.', time: new Date(now - 140 * 60_000).toISOString() }
       ],
       handovers: [
-        { id: 1, authorId: 'demo-supervisor', author: 'Operations Supervisor', body: 'Isolation valve V-104 partially throttled. Confirm full pressure recovery before closing.', time: new Date(now - 35 * 60_000).toISOString(), canAccept: true, acceptedBy: null, acceptedAt: null }
+        { id: 1, authorId: 'demo-supervisor', author: 'Елена Соколова (Нач. АДС)', body: 'Задвижка ВК-14 перекрыта, автоцистерна АЦ-40 направлена во двор дома 107.', time: new Date(now - 35 * 60_000).toISOString(), canAccept: true, acceptedBy: null, acceptedAt: null }
       ],
       outages: [
         {
-          id: 'demo-out-inc-1',
-          title: 'Central main isolation',
+          id: 'out-rudny-lenina-107',
+          title: 'Аварийное отключение ХВС — ул. Ленина, 105–111',
           outageType: 'emergency',
           status: 'active',
-          startedAt: new Date(now - 70 * 60_000).toISOString(),
-          estimatedRestoreAt: new Date(now + 90 * 60_000).toISOString(),
-          addresses: [
-            { id: 101, address: 'Central District, Building 12', district: 'Central', restoredAt: new Date(now - 15 * 60_000).toISOString(), restoredBy: 'Demo Dispatcher' },
-            { id: 102, address: 'Central District, Building 14', district: 'Central', restoredAt: null, restoredBy: null },
-            { id: 103, address: 'Central District, Building 16', district: 'Central', restoredAt: null, restoredBy: null }
-          ],
-          restorationProgress: { restored: 1, total: 3, remaining: 2, partial: true, percent: 33 }
+          startedAt: new Date(now - 130 * 60_000).toISOString(),
+          estimatedRestoreAt: new Date(now + 180 * 60_000).toISOString(),
+          addresses: demoOutages[0].addresses,
+          restorationProgress: { restored: 1, total: 4, remaining: 3, partial: true, percent: 25 }
         }
       ],
-      affectedAddressesSummary: { total: 3, restored: 1, unrestored: 2 },
+      affectedAddressesSummary: { total: 4, restored: 1, unrestored: 3 },
       timeline: [
-        { id: 'ev-2', action: 'transition', details: { from: 'assigned', to: 'in_progress' }, actor: { displayName: 'Demo Dispatcher', role: 'dispatcher' }, createdAt: new Date(now - 50 * 60_000).toISOString() },
-        { id: 'ev-1', action: 'opened', details: { reference: 'INC-DEMO-001', priority: 'critical' }, actor: { displayName: 'Demo Dispatcher', role: 'dispatcher' }, createdAt: new Date(now - 95 * 60_000).toISOString() }
+        { id: 'ev-2', action: 'transition', details: { from: 'assigned', to: 'in_progress' }, actor: { displayName: 'Айгуль Смагулова (АДС)', role: 'dispatcher' }, createdAt: new Date(now - 95 * 60_000).toISOString() },
+        { id: 'ev-1', action: 'opened', details: { reference: 'INC-2026-0412', priority: 'critical' }, actor: { displayName: 'Айгуль Смагулова (АДС)', role: 'dispatcher' }, createdAt: new Date(now - 145 * 60_000).toISOString() }
       ]
     }
   ];
@@ -84,53 +84,55 @@ function initialDemoState() {
   const workOrders = clone(demoWorkOrders).map((w, idx) => ({
     ...w,
     revision: w.revision || 1,
-    district: idx === 0 ? 'Central' : idx === 1 ? 'East' : 'North',
-    incidentId: idx === 0 ? 'demo-inc-1' : '',
-    checklistTotal: idx === 0 ? 3 : 0,
-    checklistCompleted: idx === 0 ? 1 : 0,
-    resolutionNotes: '',
-    materialsUsed: ''
+    checklistTotal: idx === 0 ? 4 : 0,
+    checklistCompleted: idx === 0 ? 2 : 0
   }));
-  const outages = clone(demoOutages).map((o) => ({
-    ...o,
-    revision: o.revision || 1,
-    outageType: o.status === 'scheduled' ? 'planned' : 'emergency',
-    affectedDistricts: ['Central'],
-    restorationProgress: { restored: o.status === 'resolved' ? 1 : 0, total: 1, remaining: o.status === 'resolved' ? 0 : 1, partial: false, percent: o.status === 'resolved' ? 100 : 0 },
-    addresses: [],
-    notifications: []
-  }));
-  const crews = clone(demoCrews).map((c, idx) => ({
-    ...c,
-    shiftName: idx === 2 ? 'Night shift' : 'Day shift',
-    shiftStart: idx === 2 ? '20:00' : '08:00',
-    shiftEnd: idx === 2 ? '08:00' : '20:00',
-    homeDistrict: idx === 0 ? 'North' : idx === 1 ? 'Central' : 'South'
-  }));
+  const outages = clone(demoOutages).map((o) => {
+    const addrs = o.addresses || [];
+    const restored = addrs.filter((a) => a.restoredAt).length;
+    return {
+      ...o,
+      revision: o.revision || 1,
+      restorationProgress: {
+        restored,
+        total: addrs.length,
+        remaining: Math.max(0, addrs.length - restored),
+        partial: restored > 0 && restored < addrs.length,
+        percent: addrs.length ? Math.round((restored / addrs.length) * 100) : 0
+      },
+      notifications: []
+    };
+  });
+  const crews = clone(demoCrews);
   return {
     workOrders,
     incidents: initialDemoIncidents(),
     checklists: {
-      [workOrders[0]?.id || 'wo-1']: [
-        { id: 'chk-1', workOrderId: workOrders[0]?.id || 'wo-1', label: 'Isolate upstream gate valve', completed: true, completedByName: 'Central repair', completedAt: new Date(Date.now() - 25 * 60_000).toISOString() },
-        { id: 'chk-2', workOrderId: workOrders[0]?.id || 'wo-1', label: 'Excavate and inspect main joint', completed: false },
-        { id: 'chk-3', workOrderId: workOrders[0]?.id || 'wo-1', label: 'Flush line and verify static pressure', completed: false }
+      'wo-rudny-1001': [
+        { id: 'chk-1', workOrderId: 'wo-rudny-1001', label: 'Перекрыть задвижки в камерах ВК-14 и ВК-16', completed: true, completedByName: 'Серик Касымов (АВР-1)', completedAt: new Date(Date.now() - 110 * 60_000).toISOString() },
+        { id: 'chk-2', workOrderId: 'wo-rudny-1001', label: 'Откачать воду и оградить котлован', completed: true, completedByName: 'Серик Касымов (АВР-1)', completedAt: new Date(Date.now() - 75 * 60_000).toISOString() },
+        { id: 'chk-3', workOrderId: 'wo-rudny-1001', label: 'Смонтировать ремонтный хомут ДУ250 и опрессовать', completed: false },
+        { id: 'chk-4', workOrderId: 'wo-rudny-1001', label: 'Промыть линию и открыть подачу на дома 107–111', completed: false }
       ]
     },
     serviceAccounts: clone(demoServiceAccounts),
     assets: clone(demoAssets),
+    pmSchedules: clone(demoPmSchedules),
     outages,
     crews,
     locations: clone(demoLocations),
     messages: clone(demoMessages),
+    commThreads: clone(demoCommThreads),
+    telegramConfig: { mode: 'demo', status: 'demo', botUsername: 'rudny_vodokanal_ads_bot', hasToken: false, hasWebhookSecret: false, lastError: '' },
+    shifts: clone(demoShifts),
     supportThreads: [{
       id: 'demo-support-thread', status: 'open',
-      resident: { id: 'demo-resident-support', displayName: 'Sam Rivera', email: 'sam@example.net', phone: '+1 555 0144' },
+      resident: { id: 'usr-rudny-res1', displayName: 'Марат Байжанов', email: 'resident@rudny.kz', phone: '+7 701 555-01-07' },
       assignedStaff: null, unreadCount: 1,
       lastMessage: {
         id: 'demo-support-message', threadId: 'demo-support-thread',
-        author: { id: 'demo-resident-support', displayName: 'Sam Rivera', role: 'resident' },
-        body: 'Can you confirm whether my building is inside the planned interruption area?',
+        author: { id: 'usr-rudny-res1', displayName: 'Марат Байжанов', role: 'resident' },
+        body: 'Подскажите, до какого часа будет стоять автоцистерна во дворе ул. Ленина 107?',
         createdAt: new Date(Date.now() - 12 * 60_000).toISOString(), read: false
       },
       createdAt: new Date(Date.now() - 20 * 60_000).toISOString(),
@@ -139,17 +141,23 @@ function initialDemoState() {
     attachments: [],
     supportMessages: [{
       id: 'demo-support-message', threadId: 'demo-support-thread',
-      author: { id: 'demo-resident-support', displayName: 'Sam Rivera', role: 'resident' },
-      body: 'Can you confirm whether my building is inside the planned interruption area?',
+      author: { id: 'usr-rudny-res1', displayName: 'Марат Байжанов', role: 'resident' },
+      body: 'Подскажите, до какого часа будет стоять автоцистерна во дворе ул. Ленина 107?',
       createdAt: new Date(Date.now() - 12 * 60_000).toISOString(), read: false
     }],
     assetEvents: [{
-      id: 'demo-asset-event', assetId: 'asset-main-104', eventType: 'inspection',
-      summary: 'Joint movement confirmed', details: 'Monitor until scheduled repair window.',
+      id: 'demo-asset-event', assetId: 'ast-rudny-wm-107', eventType: 'inspection',
+      summary: 'Зафиксирована коррозия стенки в камере ВК-14', details: 'Требуется установка ремонтного хомута ДУ250 и плановая замена участка.',
       performedAt: new Date(Date.now() - 42_000 * 60_000).toISOString(),
-      author: { id: 'demo-supervisor', displayName: 'Operations Supervisor', role: 'supervisor' },
+      author: { id: 'demo-supervisor', displayName: 'Елена Соколова (Нач. АДС)', role: 'supervisor' },
       createdAt: new Date(Date.now() - 42_000 * 60_000).toISOString()
-    }]
+    }],
+    categories: [
+      { id: 'cat-1', serviceDomain: 'water_supply', nameEn: 'Water Main Break', nameRu: 'Порыв магистрального водовода', defaultPriority: 'critical', slaMinutes: 60, active: true, subcategories: ['Pipe burst', 'Joint leak'] },
+      { id: 'cat-2', serviceDomain: 'water_supply', nameEn: 'No water', nameRu: 'Отсутствие ХВС', defaultPriority: 'high', slaMinutes: 180, active: true, subcategories: ['Full building', 'Single riser'] },
+      { id: 'cat-3', serviceDomain: 'sewer', nameEn: 'Sewer Blockage', nameRu: 'Засор канализации', defaultPriority: 'high', slaMinutes: 240, active: true, subcategories: ['Yard collector', 'Building outlet'] },
+      { id: 'cat-4', serviceDomain: 'water_supply', nameEn: 'Valve / Hydrant Defect', nameRu: 'Неисправность задвижки / ПГ', defaultPriority: 'normal', slaMinutes: 720, active: true, subcategories: ['Valve stem', 'Hydrant leak'] }
+    ]
   };
 }
 
@@ -1135,4 +1143,482 @@ export async function logRelatedReport(orderId, values, submissionKey) {
     order.relatedReports.unshift({ ...values, id: submissionKey, createdAt: new Date().toISOString() });
     persistDemoState();
   }
+}
+
+
+// --- v17 Comprehensive Operations API & Demo-Mode Store ---
+
+function demoPointInPoly(lat, lng, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersect = ((yi > lng) !== (yj > lng)) && (lat < ((xj - xi) * (lng - yi)) / ((yj - yi) || 1e-12) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export async function getGisStats() {
+  if (getSessionToken()) return apiFetch('/api/gis/stats');
+  const dists = new Set(demoRudnyAddresses.map((a) => a.district));
+  return { addressCount: demoRudnyAddresses.length, districtCount: dists.size, streetCount: 6, bundledRudnyAvailable: true, sources: ['© OpenStreetMap contributors (ODbL 1.0)'] };
+}
+
+export async function importRudnyCatalog() {
+  if (!getSessionToken()) return { imported: demoRudnyAddresses.length, districts: 7, attribution: '© OpenStreetMap contributors (ODbL 1.0)', city: 'Rudny' };
+  return apiFetch('/api/gis/import-rudny', { method: 'POST' });
+}
+
+export async function getGisDistricts() {
+  if (getSessionToken()) return apiFetch('/api/gis/districts');
+  const map = new Map();
+  for (const a of demoRudnyAddresses) {
+    const cur = map.get(a.district) || { district: a.district, addressCount: 0, latSum: 0, lngSum: 0 };
+    cur.addressCount += 1;
+    cur.latSum += a.lat;
+    cur.lngSum += a.lng;
+    map.set(a.district, cur);
+  }
+  return [...map.values()].map((d) => ({
+    district: d.district,
+    addressCount: d.addressCount,
+    center: { lat: d.latSum / d.addressCount, lng: d.lngSum / d.addressCount }
+  }));
+}
+
+export async function getGisAddressesBbox(bbox, district = '') {
+  if (getSessionToken()) {
+    const qs = new URLSearchParams({ bbox, limit: '200' });
+    if (district) qs.set('district', district);
+    return apiFetch(`/api/gis/addresses?${qs}`);
+  }
+  const [s, w, n, e] = bbox.split(',').map(Number);
+  return clone(demoRudnyAddresses.filter((a) =>
+    a.lat >= s && a.lat <= n && a.lng >= w && a.lng <= e && (!district || a.district === district)
+  ));
+}
+
+export async function queryPolygonAddresses(polygon) {
+  if (getSessionToken()) {
+    return apiFetch('/api/gis/polygon-addresses', { method: 'POST', body: JSON.stringify({ polygon }) });
+  }
+  const matched = demoRudnyAddresses.filter((a) => demoPointInPoly(a.lat, a.lng, polygon));
+  return { count: matched.length, addresses: clone(matched) };
+}
+
+export async function getGisAddressContext({ address = '', lat = '', lng = '', district = '' } = {}) {
+  if (getSessionToken()) {
+    const qs = new URLSearchParams();
+    if (address) qs.set('address', address);
+    if (lat !== '') qs.set('lat', String(lat));
+    if (lng !== '') qs.set('lng', String(lng));
+    if (district) qs.set('district', district);
+    return apiFetch(`/api/gis/address-context?${qs}`);
+  }
+  const norm = String(address || '').toLowerCase().trim();
+  const catalogMatch = demoRudnyAddresses.find((a) => a.address.toLowerCase().includes(norm) || norm.includes(a.address.toLowerCase())) || null;
+  const effDist = catalogMatch?.district || district;
+  const activeOutages = demoState.outages.filter((o) =>
+    ['active', 'scheduled'].includes(o.status) && (
+      o.address.toLowerCase().includes(norm) ||
+      (o.addresses || []).some((a) => a.address.toLowerCase().includes(norm)) ||
+      (effDist && (o.affectedDistricts || []).includes(effDist))
+    )
+  );
+  const matchingOrders = demoState.workOrders.filter((w) => w.address.toLowerCase().includes(norm) || norm.includes(w.address.toLowerCase()));
+  const incidents = (demoState.incidents || []).filter((i) => i.address.toLowerCase().includes(norm) || (effDist && i.district === effDist));
+  const nearbyAssets = demoState.assets.filter((a) => a.address.toLowerCase().includes(norm) || (effDist && a.district === effDist));
+  const serviceAccounts = demoState.serviceAccounts.filter((a) => a.serviceAddress.toLowerCase().includes(norm));
+  return clone({
+    query: address,
+    catalogAddress: catalogMatch,
+    location: catalogMatch ? { lat: catalogMatch.lat, lng: catalogMatch.lng } : null,
+    district: effDist,
+    activeOutages,
+    activeWorkOrders: matchingOrders.filter((w) => !['resolved', 'closed'].includes(w.status)),
+    recentComplaints: matchingOrders,
+    incidents,
+    nearbyAssets,
+    serviceAccounts,
+    communications: (demoState.commThreads || []).filter((t) => (t.participantAddress || '').toLowerCase().includes(norm))
+  });
+}
+
+export async function logOutageEnquiry(outageId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/outages/${encodeURIComponent(outageId)}/enquiries`, {
+      method: 'POST', body: JSON.stringify(payload)
+    });
+  }
+  const outage = demoState.outages.find((o) => o.id === outageId);
+  if (!outage) throw new Error('Outage not found.');
+  outage.enquiries ??= [];
+  const item = { id: crypto.randomUUID(), ...payload, createdAt: new Date().toISOString() };
+  outage.enquiries.unshift(item);
+  outage.enquiryCount = outage.enquiries.length;
+  persistDemoState();
+  return clone(item);
+}
+
+export async function getCommThreads({ channel = 'all', status = 'all', q = '' } = {}) {
+  if (getSessionToken()) {
+    const qs = new URLSearchParams();
+    if (channel && channel !== 'all') qs.set('channel', channel);
+    if (status && status !== 'all') qs.set('status', status);
+    if (q) qs.set('q', q);
+    return apiFetch(`/api/communications/threads?${qs}`);
+  }
+  const needle = q.toLowerCase();
+  const threads = (demoState.commThreads || []).filter((t) =>
+    (channel === 'all' || t.channel === channel) &&
+    (status === 'all' || t.status === status) &&
+    (!needle || `${t.participantName} ${t.participantAddress} ${t.lastMessagePreview}`.toLowerCase().includes(needle))
+  );
+  return clone({ threads, telegram: demoState.telegramConfig });
+}
+
+export async function getCommMessages(threadId) {
+  if (getSessionToken()) return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}/messages`);
+  const thr = (demoState.commThreads || []).find((t) => t.id === threadId);
+  if (thr) {
+    thr.unreadCount = 0;
+    persistDemoState();
+  }
+  return clone(thr?.messages || []);
+}
+
+export async function sendCommMessage(threadId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}/messages`, {
+      method: 'POST', body: JSON.stringify(payload)
+    });
+  }
+  const thr = (demoState.commThreads || []).find((t) => t.id === threadId);
+  if (!thr) throw new Error('Conversation thread not found.');
+  const msg = {
+    id: crypto.randomUUID(),
+    senderType: 'staff',
+    senderName: 'Айгуль Смагулова (АДС)',
+    body: payload.body,
+    visibility: payload.visibility || 'external',
+    deliveryStatus: payload.visibility === 'internal' ? 'sent' : 'delivered',
+    createdAt: new Date().toISOString()
+  };
+  thr.messages.push(msg);
+  thr.lastMessagePreview = msg.body;
+  thr.lastMessageAt = msg.createdAt;
+  persistDemoState();
+  return clone(msg);
+}
+
+export async function updateCommThread(threadId, updates) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}`, {
+      method: 'PATCH', body: JSON.stringify(updates)
+    });
+  }
+  const thr = (demoState.commThreads || []).find((t) => t.id === threadId);
+  if (thr) { Object.assign(thr, updates); persistDemoState(); }
+  return clone(thr);
+}
+
+export async function createRequestFromCommThread(threadId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}/create-request`, {
+      method: 'POST', body: JSON.stringify(payload)
+    });
+  }
+  const thr = (demoState.commThreads || []).find((t) => t.id === threadId);
+  if (!thr) throw new Error('Thread not found.');
+  const woId = crypto.randomUUID();
+  const ref = `WO-RUD-${Math.floor(1000 + Math.random() * 9000)}`;
+  demoState.workOrders.unshift({
+    id: woId, reference: ref, revision: 1,
+    serviceDomain: payload.serviceDomain || 'water_supply',
+    category: payload.category || 'Leak', workType: 'emergency',
+    description: payload.description || thr.lastMessagePreview || 'Incoming resident request',
+    address: payload.address || thr.participantAddress || 'улица Мира, 34',
+    district: '3-й микрорайон', reporterName: thr.participantName, reporterPhone: thr.participantPhone,
+    priority: payload.priority || 'high', status: 'triaged', source: thr.channel,
+    location: { lat: 52.97045, lng: 63.12690 }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+  });
+  thr.linkedWorkOrder = { id: woId, reference: ref, status: 'triaged' };
+  persistDemoState();
+  return { workOrderId: woId, reference: ref, threadId };
+}
+
+export async function linkOutageToCommThread(threadId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}/link-outage`, {
+      method: 'POST', body: JSON.stringify(payload)
+    });
+  }
+  const thr = (demoState.commThreads || []).find((t) => t.id === threadId);
+  const outage = demoState.outages.find((o) => o.id === payload.outageId);
+  if (!thr || !outage) throw new Error('Thread or outage not found.');
+  thr.linkedOutage = { id: outage.id, title: outage.title, status: outage.status, estimatedRestoreAt: outage.estimatedRestoreAt };
+  if (payload.replyBody) await sendCommMessage(threadId, { body: payload.replyBody, visibility: 'external' });
+  await logOutageEnquiry(outage.id, { source: thr.channel, callerName: thr.participantName, callerPhone: thr.participantPhone, address: thr.participantAddress, note: 'Linked from comm center' });
+  return { enquiryId: crypto.randomUUID(), outageId: outage.id, threadId };
+}
+
+export async function getTelegramConfig() {
+  if (getSessionToken()) return apiFetch('/api/integrations/telegram');
+  return clone(demoState.telegramConfig);
+}
+
+export async function saveTelegramConfig(payload) {
+  if (getSessionToken()) {
+    return apiFetch('/api/admin/integrations/telegram', { method: 'PUT', body: JSON.stringify(payload) });
+  }
+  demoState.telegramConfig = { ...demoState.telegramConfig, ...payload, status: payload.mode };
+  persistDemoState();
+  return clone(demoState.telegramConfig);
+}
+
+export async function pollTelegramNow() {
+  if (getSessionToken()) return apiFetch('/api/integrations/telegram/poll', { method: 'POST' });
+  return { ingested: 0, message: 'Telegram is in local Demo mode. Configure a Bot API token in Administration to poll live updates.' };
+}
+
+export async function getCurrentShift() {
+  if (getSessionToken()) return apiFetch('/api/shifts/current');
+  const activeOutages = demoState.outages.filter((o) => ['active', 'scheduled'].includes(o.status));
+  const openWos = demoState.workOrders.filter((w) => !['resolved', 'closed'].includes(w.status));
+  return clone({
+    shift: demoState.shifts.current,
+    pendingHandover: demoState.shifts.handovers.find((h) => h.status === 'submitted') || null,
+    snapshot: {
+      counts: {
+        activeIncidents: (demoState.incidents || []).filter((i) => !['closed', 'cancelled'].includes(i.status)).length,
+        activeOutages: demoState.outages.filter((o) => o.status === 'active').length,
+        scheduledOutages: demoState.outages.filter((o) => o.status === 'scheduled').length,
+        overdueRestorations: 0,
+        openWorkOrders: openWos.length,
+        unassignedWorkOrders: openWos.filter((w) => !w.assignedCrewId).length,
+        unreadCommunications: (demoState.commThreads || []).reduce((s, t) => s + (t.unreadCount || 0), 0),
+        duePmSchedules: (demoState.pmSchedules || []).filter((p) => p.active).length
+      },
+      activeOutages,
+      urgentWorkOrders: openWos.filter((w) => w.priority === 'critical' || w.priority === 'high' || !w.assignedCrewId)
+    }
+  });
+}
+
+export async function startNewShift(payload) {
+  if (getSessionToken()) return apiFetch('/api/shifts/start', { method: 'POST', body: JSON.stringify(payload) });
+  demoState.shifts.current = { id: crypto.randomUUID(), shiftName: payload.shiftName, startedAt: new Date().toISOString(), status: 'active', leadDispatcherName: 'Айгуль Смагулова (АДС)', summaryNotes: '' };
+  persistDemoState();
+  return clone(demoState.shifts.current);
+}
+
+export async function submitShiftHandover(payload) {
+  if (getSessionToken()) return apiFetch('/api/shifts/handover', { method: 'POST', body: JSON.stringify(payload) });
+  const snap = (await getCurrentShift()).snapshot;
+  const h = { id: crypto.randomUUID(), outgoingUserName: 'Айгуль Смагулова (АДС)', incomingUserName: '', ...payload, snapshot: snap, status: 'submitted', submittedAt: new Date().toISOString() };
+  demoState.shifts.handovers.unshift(h);
+  persistDemoState();
+  return clone(h);
+}
+
+export async function acknowledgeShiftHandover(id) {
+  if (getSessionToken()) return apiFetch(`/api/shifts/handovers/${encodeURIComponent(id)}/acknowledge`, { method: 'POST', body: '{}' });
+  const h = demoState.shifts.handovers.find((item) => item.id === id);
+  if (h) { h.status = 'acknowledged'; h.incomingUserName = 'Елена Соколова (Нач. АДС)'; h.acknowledgedAt = new Date().toISOString(); persistDemoState(); }
+  return clone(h);
+}
+
+export async function getShiftHandovers() {
+  if (getSessionToken()) return apiFetch('/api/shifts/handovers');
+  return clone(demoState.shifts.handovers || []);
+}
+
+export async function exportShiftHandover(id, format = 'csv') {
+  if (getSessionToken()) {
+    const blob = await apiFetchBlob(`/api/shifts/handovers/${encodeURIComponent(id)}/export?format=${format}`);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `shift-handover-${id.slice(0, 8)}.${format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    return;
+  }
+  const h = demoState.shifts.handovers.find((item) => item.id === id);
+  const text = format === 'json' ? JSON.stringify(h, null, 2) : `Submitted,Outgoing,Status,Notes\n"${h?.submittedAt}","${h?.outgoingUserName}","${h?.status}","${(h?.outgoingNotes || '').replaceAll('"', '""')}"\n`;
+  const blob = new Blob([text], { type: format === 'json' ? 'application/json' : 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `shift-handover-demo.${format}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+export async function reviewWorkOrder(id, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/work-orders/${encodeURIComponent(id)}/review`, { method: 'POST', body: JSON.stringify(payload) });
+  }
+  const wo = demoState.workOrders.find((w) => w.id === id);
+  if (!wo) throw new Error('Work order not found.');
+  wo.supervisorReviewStatus = payload.decision;
+  wo.supervisorReviewNotes = payload.notes || '';
+  if (payload.decision === 'approved' && wo.status === 'resolved') wo.status = 'closed';
+  if (payload.decision === 'rework_requested') wo.status = 'assigned';
+  wo.revision = (wo.revision || 1) + 1;
+  persistDemoState();
+  return clone(wo);
+}
+
+export async function createFollowUpWorkOrder(id, payload = {}) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/work-orders/${encodeURIComponent(id)}/follow-up`, { method: 'POST', body: JSON.stringify(payload) });
+  }
+  const parent = demoState.workOrders.find((w) => w.id === id);
+  if (!parent) throw new Error('Parent work order not found.');
+  const created = {
+    ...clone(parent),
+    id: crypto.randomUUID(),
+    reference: `WO-RUD-FU-${Math.floor(100 + Math.random() * 900)}`,
+    revision: 1,
+    workType: 'follow_up',
+    status: payload.assignedCrewId ? 'assigned' : 'new',
+    assignedCrewId: payload.assignedCrewId || '',
+    description: payload.description || `Повторный выезд по ${parent.reference}: ${parent.followUpNotes || parent.description}`,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  demoState.workOrders.unshift(created);
+  persistDemoState();
+  return clone(created);
+}
+
+export async function getAssetHistory(assetId) {
+  if (getSessionToken()) return apiFetch(`/api/assets/${encodeURIComponent(assetId)}/history`);
+  const asset = demoState.assets.find((a) => a.id === assetId);
+  return clone({
+    asset,
+    events: demoState.assetEvents.filter((e) => e.assetId === assetId),
+    workOrders: demoState.workOrders.filter((w) => w.assetId === assetId),
+    incidents: (demoState.incidents || []).filter((i) => (i.assets || []).some((a) => a.id === assetId)),
+    pmSchedules: (demoState.pmSchedules || []).filter((p) => p.assetId === assetId)
+  });
+}
+
+export async function getPmSchedules() {
+  if (getSessionToken()) return apiFetch('/api/pm-schedules');
+  return clone(demoState.pmSchedules || []);
+}
+
+export async function createPmSchedule(assetId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/assets/${encodeURIComponent(assetId)}/pm-schedules`, { method: 'POST', body: JSON.stringify(payload) });
+  }
+  const asset = demoState.assets.find((a) => a.id === assetId);
+  const sched = { id: crypto.randomUUID(), assetId, assetCode: asset?.code || '', assetName: asset?.name || '', ...payload, active: true };
+  demoState.pmSchedules ??= [];
+  demoState.pmSchedules.unshift(sched);
+  persistDemoState();
+  return clone(sched);
+}
+
+export async function generateDuePmWorkOrders(payload = {}) {
+  if (getSessionToken()) {
+    return apiFetch('/api/pm-schedules/generate-due', { method: 'POST', body: JSON.stringify(payload) });
+  }
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const due = (demoState.pmSchedules || []).filter((p) => p.active && (!payload.scheduleId || p.id === payload.scheduleId) && String(p.nextDueAt).slice(0, 10) <= todayStr);
+  const generated = [];
+  for (const sched of due) {
+    const asset = demoState.assets.find((a) => a.id === sched.assetId);
+    const woId = crypto.randomUUID();
+    const ref = `PM-RUD-${Math.floor(1000 + Math.random() * 9000)}`;
+    demoState.workOrders.unshift({
+      id: woId, reference: ref, revision: 1, serviceDomain: asset?.type === 'pumping_station' ? 'sewer' : 'water_supply',
+      category: 'Planned Maintenance', workType: sched.workType || 'preventive',
+      description: `[PM ${sched.assetCode}] ${sched.title}`,
+      address: asset?.address || 'Рудный', district: asset?.district || '',
+      priority: 'normal', status: sched.assignedCrewId ? 'assigned' : 'new',
+      assignedCrewId: sched.assignedCrewId || '', assetId: sched.assetId, source: 'manual',
+      location: asset?.location || null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    });
+    sched.nextDueAt = new Date(Date.now() + (sched.intervalDays || 90) * 86_400_000).toISOString().slice(0, 10);
+    generated.push({ workOrderId: woId, reference: ref, assetCode: sched.assetCode, title: sched.title, nextDueAt: sched.nextDueAt });
+  }
+  persistDemoState();
+  return { generatedCount: generated.length, generated };
+}
+
+export async function recordMeterReading(accountId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/service-accounts/${encodeURIComponent(accountId)}/meter-reading`, { method: 'POST', body: JSON.stringify(payload) });
+  }
+  const acc = demoState.serviceAccounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error('Account not found.');
+  acc.meterReading = Number(payload.reading);
+  acc.lastReadAt = new Date().toISOString();
+  acc.meterHistory ??= [];
+  acc.meterHistory.unshift({ reading: acc.meterReading, recordedAt: acc.lastReadAt, source: payload.source || 'manual' });
+  persistDemoState();
+  return clone(acc);
+}
+
+export async function getCategories() {
+  if (getSessionToken()) return apiFetch('/api/categories');
+  return clone(demoState.categories || []);
+}
+
+export async function saveCategory(payload, id = '') {
+  if (getSessionToken()) {
+    return apiFetch(id ? `/api/admin/categories/${encodeURIComponent(id)}` : '/api/admin/categories', {
+      method: id ? 'PATCH' : 'POST', body: JSON.stringify(payload)
+    });
+  }
+  demoState.categories ??= [];
+  const item = { id: id || crypto.randomUUID(), ...payload, active: true };
+  if (id) {
+    const idx = demoState.categories.findIndex((c) => c.id === id);
+    if (idx >= 0) demoState.categories[idx] = item;
+  } else {
+    demoState.categories.push(item);
+  }
+  persistDemoState();
+  return clone(item);
+}
+
+export async function getAnalyticsDrilldown(metric, filters = {}) {
+  if (getSessionToken()) {
+    const qs = new URLSearchParams({ metric });
+    if (filters.priority && filters.priority !== 'all') qs.set('priority', filters.priority);
+    if (filters.category && filters.category !== 'all') qs.set('category', filters.category);
+    return apiFetch(`/api/analytics/drilldown?${qs}`);
+  }
+  if (metric === 'active_outages') {
+    const items = demoState.outages.filter((o) => o.status === 'active');
+    return clone({ metric, entityType: 'outage', total: items.length, items });
+  }
+  if (metric === 'active_incidents') {
+    const items = (demoState.incidents || []).filter((i) => !['closed', 'cancelled'].includes(i.status));
+    return clone({ metric, entityType: 'incident', total: items.length, items });
+  }
+  const items = demoState.workOrders.filter((w) => metric === 'resolved' ? ['resolved', 'closed'].includes(w.status) : !['resolved', 'closed'].includes(w.status));
+  return clone({ metric, entityType: 'work_order', total: items.length, items });
+}
+
+export async function getAdminAuditLogs(params = {}) {
+  if (!getSessionToken()) return { items: [], total: 0 };
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v));
+  return apiFetch(`/api/admin/audit-logs?${qs}`);
+}
+
+export async function downloadAdminBackup() {
+  if (!getSessionToken()) throw new Error('Sign in with an administrator account to download a live SQLite backup.');
+  const blob = await apiFetchBlob('/api/admin/backup');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aquaops-backup-${new Date().toISOString().slice(0, 10)}.sqlite`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

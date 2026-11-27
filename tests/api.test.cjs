@@ -523,7 +523,7 @@ test('organizations are onboarded independently and operational data stays tenan
       method: 'PUT', headers: dispatcherHeaders,
       body: JSON.stringify({ location: { lat: 51.11, lng: 71.41 }, accuracy: 15 })
     });
-    assert.equal(dispatcherLocation.response.status, 200);
+    assert.equal(dispatcherLocation.response.status, 403);
     const dispatcherSuggestion = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/dispatcher-suggestion`, { headers: firstHeaders });
     assert.equal(dispatcherSuggestion.body.recommended.user.id, northDispatcher.body.user.id);
     const routed = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/auto-route`, {
@@ -569,7 +569,7 @@ test('district import, forward and reverse lookup are scoped to dispatcher organ
     assert.throws(() => importFile(bad));
     db.prepare('INSERT INTO organizations VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       'org-other', 'Other utility', 'other-utility', 'active', 'trial', stamp, stamp);
-    db.prepare("INSERT INTO gis_addresses VALUES ('org-other','Other address','District','учебная улица 4','district',52.971,63.117)").run();
+    db.prepare("INSERT INTO gis_addresses (organization_id, address, district, address_key, district_key, lat, lng) VALUES ('org-other','Other address','District','учебная улица 4','district',52.971,63.117)").run();
     db.prepare(`INSERT INTO users (id,email,password_hash,display_name,role,created_at,updated_at)
       VALUES (?, ?, ?, ?, 'dispatcher', ?, ?)`).run(randomUUID(), 'gis@example.test', hashPassword('Dispatcher-test-pass!'), 'GIS Dispatcher', stamp, stamp);
     const login = await json(baseUrl, '/api/auth/login', { method: 'POST',

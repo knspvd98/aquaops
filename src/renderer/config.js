@@ -1,4 +1,5 @@
-const STORAGE_KEY = 'aquaops.deployment.v1';
+const STORAGE_KEY = 'aquaops.deployment.v2';
+const LEGACY_STORAGE_KEY = 'aquaops.deployment.v1';
 
 const numberFromEnv = (value, fallback) => {
   const parsed = Number(value);
@@ -25,26 +26,55 @@ function safeHttpUrl(value, { optional = false } = {}) {
 
 const networkDefaults = {
   networkUrl: '',
-  networkSourceName: 'No utility network configured',
-  networkSourceUrl: ''
+  networkSourceName: 'OpenStreetMap Rudny Address Catalog (ODbL 1.0)',
+  networkSourceUrl: 'https://www.openstreetmap.org/copyright'
 };
 
 /**
- * Presets are starting points, not a supported-city allow-list. Any deployment
- * can save its own city center and ArcGIS layer from Workspace settings.
+ * Municipal deployment presets. Rudny, Kazakhstan is the primary default deployment;
+ * multi-city support remains open via other presets or custom coordinates in Admin.
  */
 export const DEPLOYMENT_PRESETS = Object.freeze({
-  'seattle-demo': Object.freeze({
-    name: 'Seattle', region: 'Washington, USA', center: [47.6062, -122.3321], zoom: 13,
-    currency: 'USD',
-    networkUrl: 'https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/SPU_Water_Mains_and_Services/FeatureServer/1',
-    networkSourceName: 'Seattle Public Utilities',
-    networkSourceUrl: 'https://catalog.data.gov/dataset/water-mains'
+  rudny: Object.freeze({
+    name: 'Rudny',
+    region: 'Kostanay Region, Kazakhstan',
+    center: [52.9720, 63.1162],
+    zoom: 13,
+    currency: 'KZT',
+    ...networkDefaults
   }),
-  rudny: Object.freeze({ name: 'Rudny', region: 'Kazakhstan', center: [52.975, 63.125], zoom: 13, currency: 'KZT', ...networkDefaults }),
-  astana: Object.freeze({ name: 'Astana', region: 'Kazakhstan', center: [51.1694, 71.4491], zoom: 12, currency: 'KZT', ...networkDefaults }),
-  almaty: Object.freeze({ name: 'Almaty', region: 'Kazakhstan', center: [43.2389, 76.8897], zoom: 12, currency: 'KZT', ...networkDefaults }),
-  shymkent: Object.freeze({ name: 'Shymkent', region: 'Kazakhstan', center: [42.3417, 69.5901], zoom: 12, currency: 'KZT', ...networkDefaults })
+  kostanay: Object.freeze({
+    name: 'Kostanay',
+    region: 'Kostanay Region, Kazakhstan',
+    center: [53.2144, 63.6246],
+    zoom: 12,
+    currency: 'KZT',
+    ...networkDefaults
+  }),
+  astana: Object.freeze({
+    name: 'Astana',
+    region: 'Kazakhstan',
+    center: [51.1694, 71.4491],
+    zoom: 12,
+    currency: 'KZT',
+    ...networkDefaults
+  }),
+  almaty: Object.freeze({
+    name: 'Almaty',
+    region: 'Kazakhstan',
+    center: [43.2389, 76.8897],
+    zoom: 12,
+    currency: 'KZT',
+    ...networkDefaults
+  }),
+  shymkent: Object.freeze({
+    name: 'Shymkent',
+    region: 'Kazakhstan',
+    center: [42.3417, 69.5901],
+    zoom: 12,
+    currency: 'KZT',
+    ...networkDefaults
+  })
 });
 
 const environmentNetworkUrl = import.meta.env.VITE_WATER_NETWORK_URL === undefined
@@ -55,7 +85,7 @@ const environmentNetworkSourceUrl = import.meta.env.VITE_WATER_NETWORK_SOURCE_UR
   : String(import.meta.env.VITE_WATER_NETWORK_SOURCE_URL || '').trim();
 
 const environmentDeployment = {
-  profile: 'environment',
+  profile: 'rudny',
   name: import.meta.env.VITE_CITY_NAME || DEPLOYMENT_PRESETS.rudny.name,
   region: import.meta.env.VITE_CITY_REGION || DEPLOYMENT_PRESETS.rudny.region,
   center: [
@@ -65,14 +95,22 @@ const environmentDeployment = {
   zoom: numberFromEnv(import.meta.env.VITE_MAP_ZOOM, 13),
   currency: String(import.meta.env.VITE_CURRENCY || DEPLOYMENT_PRESETS.rudny.currency).toUpperCase(),
   networkUrl: environmentNetworkUrl,
-  networkSourceName: import.meta.env.VITE_WATER_NETWORK_SOURCE_NAME || (environmentNetworkUrl ? 'Utility network' : 'No utility network configured'),
+  networkSourceName: import.meta.env.VITE_WATER_NETWORK_SOURCE_NAME || networkDefaults.networkSourceName,
   networkSourceUrl: environmentNetworkSourceUrl
 };
 
 function storedDeployment() {
   try {
+    // Purge legacy Seattle demo overrides from earlier builds
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy && /seattle/i.test(legacy)) {
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    return saved && typeof saved === 'object' ? saved : null;
+    if (saved && typeof saved === 'object' && !/seattle/i.test(String(saved.profile || saved.name || ''))) {
+      return saved;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -84,7 +122,7 @@ function normalizeDeployment(value) {
   const latitude = Number(value.center?.[0] ?? value.latitude);
   const longitude = Number(value.center?.[1] ?? value.longitude);
   const zoom = Number(value.zoom);
-  const inferredCurrency = /kazakhstan/i.test(region) ? 'KZT' : (import.meta.env.VITE_CURRENCY || DEPLOYMENT_PRESETS.rudny.currency);
+  const inferredCurrency = /kazakhstan|казахстан/i.test(region) ? 'KZT' : (import.meta.env.VITE_CURRENCY || DEPLOYMENT_PRESETS.rudny.currency);
   const currency = String(value.currency || inferredCurrency).trim().toUpperCase();
   if (!name) throw new Error('City or service area name is required.');
   if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) throw new Error('Latitude must be between -90 and 90.');
@@ -101,7 +139,7 @@ function normalizeDeployment(value) {
     zoom,
     currency,
     networkUrl,
-    networkSourceName: String(value.networkSourceName || (networkUrl ? 'Utility network' : 'No utility network configured')).trim().slice(0, 120),
+    networkSourceName: String(value.networkSourceName || networkDefaults.networkSourceName).trim().slice(0, 120),
     networkSourceUrl
   };
 }
@@ -133,7 +171,7 @@ export function deploymentFromPreset(profile) {
 
 export const appConfig = Object.freeze({
   productName: import.meta.env.VITE_PRODUCT_NAME || 'AquaOps',
-  organizationName: import.meta.env.VITE_ORGANIZATION_NAME || 'Demo Water Utility',
+  organizationName: import.meta.env.VITE_ORGANIZATION_NAME || 'Rudny Vodokanal · АДС',
   city: Object.freeze({
     profile: activeDeployment.profile,
     name: activeDeployment.name,

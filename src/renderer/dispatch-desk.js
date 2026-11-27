@@ -9,11 +9,15 @@ import {
 } from './domain.js';
 import {
   addWorkOrderChecklistItem,
+  createFollowUpWorkOrder,
   getAddressHistory,
+  getGisAddressContext,
   getIncidentDetail,
   getWorkOrderAudit,
   getWorkOrderChecklist,
+  logOutageEnquiry,
   mutateIncident,
+  reviewWorkOrder,
   toggleWorkOrderChecklistItem
 } from './data-store.js';
 
@@ -33,11 +37,13 @@ export const deskMarkup = `
         <input id="desk-search" type="search" aria-label="Search open work" placeholder="Search address, ref, or caller (/)" />
       </div>
       <div class="desk-filters" role="group" aria-label="Queue filter">
-        <button type="button" data-scope="all" aria-pressed="true">All</button>
-        <button type="button" data-scope="waiting" aria-pressed="false">Unassigned</button>
-        <button type="button" data-scope="urgent" aria-pressed="false">High priority</button>
-        <button type="button" data-scope="overdue" aria-pressed="false">Overdue</button>
-        <button type="button" data-scope="mine" aria-pressed="false">My queue</button>
+        <button type="button" data-scope="all" aria-pressed="true" data-i18n="desk.all">All</button>
+        <button type="button" data-scope="waiting" aria-pressed="false" data-i18n="desk.waiting">Unassigned</button>
+        <button type="button" data-scope="urgent" aria-pressed="false" data-i18n="desk.urgent">High priority</button>
+        <button type="button" data-scope="overdue" aria-pressed="false" data-i18n="desk.overdue">Overdue</button>
+        <button type="button" data-scope="water_supply" aria-pressed="false" data-i18n="desk.waterSupply">Water (ХВС)</button>
+        <button type="button" data-scope="sewer" aria-pressed="false" data-i18n="desk.sewer">Sewer</button>
+        <button type="button" data-scope="mine" aria-pressed="false" data-i18n="desk.mine">My queue</button>
       </div>
       <div class="desk-list" id="desk-list"></div>
     </section>
@@ -45,6 +51,13 @@ export const deskMarkup = `
     <div class="desk-resizer" data-resize="queue" role="separator" aria-orientation="vertical" aria-label="Resize queue panel"></div>
 
     <section class="desk-map-pane" aria-label="Operational service map">
+      <div class="desk-addr360-bar">
+        <form id="desk-addr360-form" class="desk-addr360-form">
+          <input id="desk-addr360-input" type="search" data-i18n-placeholder="desk.addressLookupPlaceholder" placeholder="360° Rudny address lookup (e.g. Ленина 107, Парковая 48)…" aria-label="360 degree Rudny address lookup" />
+          <button type="submit" class="button button--secondary button--sm" data-i18n="desk.addressLookupBtn">Inspect address</button>
+        </form>
+        <div id="desk-addr360-card" class="desk-addr360-card" hidden></div>
+      </div>
       <div class="desk-map-bar">
         <div class="desk-map-layers" aria-label="Map layers">
           <label><input type="checkbox" data-desk-layer="workOrders" checked />Orders</label>
@@ -78,19 +91,25 @@ export const deskMarkup = `
         </div>
 
         <p id="desk-description"></p>
+        <div class="desk-cmms-tags" id="desk-cmms-tags"></div>
 
         <div class="desk-assignment">
           <div>
             <label for="desk-crew">Field crew</label>
             <select id="desk-crew"></select>
           </div>
-          <button class="button button--primary" id="desk-assign" type="button">Assign crew</button>
+          <button class="button button--primary" id="desk-assign" type="button" data-i18n="desk.assignCrew">Assign crew</button>
         </div>
 
         <div class="desk-toolbar">
-          <button class="button button--secondary button--sm" id="desk-edit" type="button">Open full record</button>
-          <button class="button button--ghost button--sm" id="desk-thread" type="button">Conversation</button>
-          <button class="button button--ghost button--sm" id="desk-open-incident" type="button">Incident</button>
+          <button class="button button--secondary button--sm" id="desk-edit" type="button" data-i18n="desk.openFull">Open full record</button>
+          <button class="button button--ghost button--sm" id="desk-thread" type="button" data-i18n="desk.conversation">Conversation</button>
+          <button class="button button--ghost button--sm" id="desk-open-incident" type="button" data-i18n="desk.incident">Incident</button>
+          <button class="button button--ghost button--sm" id="desk-followup" type="button" data-i18n="desk.followUp">Create follow-up</button>
+        </div>
+        <div class="desk-review-bar" id="desk-review-bar" hidden>
+          <button class="button button--primary button--sm" id="desk-approve-btn" type="button" data-i18n="desk.approve">Approve & close</button>
+          <button class="button button--secondary button--sm" id="desk-rework-btn" type="button" data-i18n="desk.rework">Request rework</button>
         </div>
 
         <div id="desk-duplicate-suggestions" hidden></div>
@@ -139,7 +158,7 @@ function escapeHtml(text) {
   return node.innerHTML;
 }
 
-export function mountDispatchDesk(section, { assign, edit, thread, openIncidents, onRefresh, getCurrentUserId }) {
+export function mountDispatchDesk(section, { assign, edit, thread, openIncidents, onRefresh, getCurrentUserId, onCreateAtAddress, onToast, getUserRole }) {
   const find = (id) => section.querySelector('#desk-' + id);
   const layout = find('layout');
   const list = find('list');
@@ -524,6 +543,8 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       (scope !== 'waiting' || !item.assignedCrewId) &&
       (scope !== 'urgent' || ['high', 'critical'].includes(item.priority)) &&
       (scope !== 'overdue' || isOverdue(item)) &&
+      (scope !== 'water_supply' || (item.serviceDomain || 'water_supply') === 'water_supply') &&
+      (scope !== 'sewer' || item.serviceDomain === 'sewer') &&
       (scope !== 'mine' || item.assignedDispatcherId === uid) &&
       (!districtFilter.value || item.district === districtFilter.value) &&
       [item.address, item.district, item.category, item.reference, item.description, item.reporterName]
@@ -637,6 +658,26 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     find('description').textContent = item.description;
     find('open-incident').textContent = item.incidentId ? 'Open linked incident' : 'Coordinate incident';
 
+    const cmmsTags = find('cmms-tags');
+    if (cmmsTags) {
+      const tags = [
+        `<span class="mini-tag ${item.serviceDomain === 'sewer' ? 'mini-tag--warn' : 'mini-tag--info'}">${item.serviceDomain === 'sewer' ? 'Sewer · Водоотведение' : 'Water · ХВС'}</span>`,
+        `<span class="mini-tag">${escapeHtml((item.workType || 'emergency').replaceAll('_', ' '))}</span>`,
+        `<span class="mini-tag">via ${escapeHtml(item.source || 'phone')}</span>`
+      ];
+      if (item.holdReason) tags.push(`<span class="mini-tag mini-tag--danger">HOLD: ${escapeHtml(item.holdReason.replaceAll('_', ' '))}</span>`);
+      if (item.followUpRequired) tags.push(`<span class="mini-tag mini-tag--warn">Follow-up flagged</span>`);
+      if (item.supervisorReviewStatus && item.supervisorReviewStatus !== 'not_required') {
+        tags.push(`<span class="mini-tag mini-tag--info">Review: ${escapeHtml(item.supervisorReviewStatus)}</span>`);
+      }
+      cmmsTags.innerHTML = tags.join('');
+    }
+    const reviewBar = find('review-bar');
+    if (reviewBar) {
+      const role = getUserRole?.() || 'dispatcher';
+      reviewBar.hidden = !(['supervisor', 'admin'].includes(role) && item.status === 'resolved');
+    }
+
     const key = JSON.stringify([item.id, item.assignedCrewId, item.revision, crews.map((c) => [c.id, c.name, c.status])]);
     if (key !== detailKey) {
       detailKey = key;
@@ -670,6 +711,100 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     if (item) edit(item);
   };
   find('thread').onclick = () => thread(selected);
+  find('followup').onclick = async () => {
+    const item = orders.find((r) => r.id === selected);
+    if (!item) return;
+    try {
+      const created = await createFollowUpWorkOrder(item.id, {});
+      onToast?.(`Follow-up work order ${created.reference} created.`);
+      await onRefresh?.();
+    } catch (e) { onToast?.(e.message, 'error'); }
+  };
+  find('approve-btn').onclick = async () => {
+    const item = orders.find((r) => r.id === selected);
+    if (!item) return;
+    try {
+      await reviewWorkOrder(item.id, { expectedRevision: item.revision, decision: 'approved', notes: 'Approved by supervisor' });
+      onToast?.(`${item.reference} approved and closed.`);
+      await onRefresh?.();
+    } catch (e) { onToast?.(e.message, 'error'); }
+  };
+  find('rework-btn').onclick = async () => {
+    const item = orders.find((r) => r.id === selected);
+    if (!item) return;
+    try {
+      await reviewWorkOrder(item.id, { expectedRevision: item.revision, decision: 'rework_requested', notes: 'Rework requested' });
+      onToast?.(`${item.reference} returned for rework.`);
+      await onRefresh?.();
+    } catch (e) { onToast?.(e.message, 'error'); }
+  };
+
+  // 360-degree Rudny Address Lookup Omnibox
+  const addr360Form = find('addr360-form');
+  const addr360Input = find('addr360-input');
+  const addr360Card = find('addr360-card');
+  addr360Form?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const q = addr360Input.value.trim();
+    if (q.length < 2) { addr360Card.hidden = true; return; }
+    try {
+      const ctx = await getGisAddressContext({ address: q });
+      const activeOut = ctx.activeOutages?.[0] || null;
+      if (ctx.location && map) {
+        map.setView([ctx.location.lat, ctx.location.lng], 16);
+      }
+      addr360Card.innerHTML = `
+        <div class="addr360-head">
+          <div>
+            <strong>${escapeHtml(ctx.catalogAddress?.address || q)}</strong>
+            <small>${escapeHtml(ctx.district || 'Рудный')}${ctx.catalogAddress ? ` · ${escapeHtml(ctx.catalogAddress.coordinateQuality)}` : ''}</small>
+          </div>
+          <button type="button" class="icon-button" id="addr360-close" aria-label="Close">×</button>
+        </div>
+        ${activeOut ? `
+          <div class="addr360-outage-alert">
+            <strong>⚠ Active Outage: ${escapeHtml(activeOut.title)}</strong>
+            <div>ETA: ${escapeHtml(activeOut.estimatedRestoreAt ? new Date(activeOut.estimatedRestoreAt).toLocaleString() : 'TBD')}${activeOut.waterTankerSchedule ? ` · ${escapeHtml(activeOut.waterTankerSchedule)}` : ''}</div>
+            <button type="button" class="button button--primary button--sm" id="addr360-log-enq">Log enquiry on outage (no duplicate WO)</button>
+          </div>
+        ` : '<div class="addr360-ok">✓ No active outage affecting this address.</div>'}
+        <div class="addr360-meta">
+          <span>Active WOs: <b>${ctx.activeWorkOrders?.length || 0}</b></span>
+          <span>Incidents: <b>${ctx.incidents?.length || 0}</b></span>
+          <span>Nearby assets: <b>${ctx.nearbyAssets?.length || 0}</b></span>
+          <span>Accounts: <b>${ctx.serviceAccounts?.length || 0}</b></span>
+        </div>
+        <div class="inline-actions" style="margin-top:8px">
+          <button type="button" class="button button--secondary button--sm" id="addr360-create-wo">Create work order here</button>
+        </div>
+      `;
+      addr360Card.hidden = false;
+      addr360Card.querySelector('#addr360-close')?.addEventListener('click', () => { addr360Card.hidden = true; });
+      addr360Card.querySelector('#addr360-log-enq')?.addEventListener('click', async () => {
+        if (!activeOut) return;
+        try {
+          await logOutageEnquiry(activeOut.id, {
+            source: 'phone',
+            callerName: 'Resident enquiry',
+            address: ctx.catalogAddress?.address || q,
+            note: 'Confirmed active outage & shared restoration ETA from 360° lookup.'
+          });
+          onToast?.('Resident enquiry recorded on active outage.');
+          await onRefresh?.();
+        } catch (e) { onToast?.(e.message, 'error'); }
+      });
+      addr360Card.querySelector('#addr360-create-wo')?.addEventListener('click', () => {
+        addr360Card.hidden = true;
+        onCreateAtAddress?.({
+          address: ctx.catalogAddress?.address || q,
+          district: ctx.district || '',
+          location: ctx.location || null
+        });
+      });
+    } catch (e) {
+      onToast?.(e.message, 'error');
+    }
+  });
   find('assign').onclick = async (event) => {
     const item = orders.find((r) => r.id === selected);
     if (!item) return;

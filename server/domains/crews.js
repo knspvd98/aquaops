@@ -80,14 +80,12 @@ function registerCrewRoutes(app, ctx) {
 
   app.get('/api/dispatchers', authenticate, requireStaff, (req, res) => {
     const rows = db.prepare(`
-      SELECT users.id, users.display_name, users.email, users.role,
-        user_locations.latitude, user_locations.longitude, user_locations.recorded_at,
+      SELECT users.id, users.display_name, users.email, users.role, users.phone,
         (SELECT COUNT(*) FROM work_orders
           WHERE work_orders.organization_id = users.organization_id
             AND work_orders.assigned_dispatcher_id = users.id
             AND work_orders.status NOT IN ('resolved', 'closed')) AS active_assignments
       FROM users
-      LEFT JOIN user_locations ON user_locations.user_id = users.id
       WHERE users.organization_id = ? AND users.role IN ('dispatcher', 'supervisor')
         AND users.account_status = 'active'
       ORDER BY users.display_name COLLATE NOCASE
@@ -96,18 +94,18 @@ function registerCrewRoutes(app, ctx) {
       id: row.id,
       displayName: row.display_name,
       email: row.email,
+      phone: row.phone || '',
       role: row.role,
-      activeAssignments: Number(row.active_assignments || 0),
-      location: Number.isFinite(row.latitude) && Number.isFinite(row.longitude)
-        ? { lat: row.latitude, lng: row.longitude }
-        : null,
-      locationRecordedAt: row.recorded_at || ''
+      activeAssignments: Number(row.active_assignments || 0)
     })));
   });
 
   app.put('/api/operations/location', authenticate, locationLimiter, (req, res, next) => {
     try {
-      if (req.user.role === 'resident') return res.status(403).json({ error: 'Operational role required.' });
+      // Dispatchers and office staff work at fixed desks; operational GPS sharing is restricted strictly to field crew accounts
+      if (req.user.role !== 'crew') {
+        return res.status(403).json({ error: 'Operational location sharing is restricted to active field crew accounts.' });
+      }
       const item = validate.operationalLocation(req.body);
       const recordedAt = new Date().toISOString();
       db.prepare(`
@@ -128,7 +126,9 @@ function registerCrewRoutes(app, ctx) {
   });
 
   app.delete('/api/operations/location', authenticate, (req, res) => {
-    if (req.user.role === 'resident') return res.status(403).json({ error: 'Operational role required.' });
+    if (req.user.role !== 'crew') {
+      return res.status(403).json({ error: 'Operational location sharing is restricted to active field crew accounts.' });
+    }
     db.prepare('DELETE FROM user_locations WHERE user_id = ?').run(req.user.id);
     res.sendStatus(204);
   });
@@ -151,7 +151,7 @@ function registerCrewRoutes(app, ctx) {
       FROM user_locations
       JOIN users ON users.id = user_locations.user_id
       LEFT JOIN crews ON crews.id = users.crew_id AND crews.organization_id = users.organization_id
-      WHERE users.organization_id = ? AND users.role <> 'resident'
+      WHERE users.organization_id = ? AND users.role = 'crew'
         AND user_locations.recorded_at >= ?
       ORDER BY user_locations.recorded_at DESC
     `).all(req.user.organization_id, cutoff);

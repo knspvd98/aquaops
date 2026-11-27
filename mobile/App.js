@@ -45,6 +45,7 @@ import {
   getWorkOrderChecklist,
   getWorkOrders,
   getWorkspaceSettings,
+  logOutageEnquiry,
   lookupOrganization,
   markAllNotificationsRead,
   markMessagesRead,
@@ -69,9 +70,9 @@ import {
   updateWorkOrder,
   uploadWorkOrderAttachment
 } from './src/api';
-import { demoCrewOrders, demoResidentOrders } from './src/demo';
+import { demoCrewOrders, demoOutages, demoResidentOrders } from './src/demo';
 
-const CITY_NAME = process.env.EXPO_PUBLIC_CITY_NAME || 'Your service area';
+const CITY_NAME = process.env.EXPO_PUBLIC_CITY_NAME || 'Рудный · Rudny Vodokanal';
 const ORGANIZATION_SLUG = process.env.EXPO_PUBLIC_ORGANIZATION_SLUG || '';
 const FIELD_LOCATION_TASK = 'aquaops-field-location';
 
@@ -131,7 +132,17 @@ const colors = {
   white: '#FFFFFF'
 };
 
-const categories = ['Leak', 'No water', 'Low pressure', 'Water quality', 'Meter issue', 'Street flooding', 'Other'];
+const categories = [
+  'Water Main Break', 'Leak', 'No water', 'Low pressure', 'Water quality',
+  'Sewer Blockage', 'Manhole / Chamber Defect', 'Meter issue', 'Other'
+];
+const HOLD_OPTIONS = [
+  ['', 'Active'],
+  ['awaiting_parts', 'Awaiting parts'],
+  ['awaiting_equipment', 'Equipment'],
+  ['access_denied', 'Access denied'],
+  ['awaiting_shutoff', 'Shutoff']
+];
 const statusLabels = {
   pending_sync: 'Waiting for connection',
   new: 'Received',
@@ -449,6 +460,9 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
   const [checklist, setChecklist] = useState([]);
   const [resolutionNotes, setResolutionNotes] = useState(item?.resolutionNotes || '');
   const [materialsUsed, setMaterialsUsed] = useState(item?.materialsUsed || '');
+  const [fieldObservations, setFieldObservations] = useState(item?.fieldObservations || '');
+  const [holdReason, setHoldReason] = useState(item?.holdReason || '');
+  const [followUpRequired, setFollowUpRequired] = useState(Boolean(item?.followUpRequired));
   const [conflictRecord, setConflictRecord] = useState(null);
   const [conflictIntendedStatus, setConflictIntendedStatus] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -457,13 +471,17 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     if (!item) return;
     setResolutionNotes(item.resolutionNotes || '');
     setMaterialsUsed(item.materialsUsed || '');
+    setFieldObservations(item.fieldObservations || '');
+    setHoldReason(item.holdReason || '');
+    setFollowUpRequired(Boolean(item.followUpRequired));
     setConflictRecord(null);
     setConflictIntendedStatus(null);
     if (demo) {
       setChecklist([
-        { id: 'd1', label: 'Isolate service valve and confirm safety perimeter', completed: true },
-        { id: 'd2', label: 'Complete repair and pressure-test connection', completed: false },
-        { id: 'd3', label: 'Flush line and document result photo', completed: false }
+        { id: 'd1', label: 'Перекрыть задвижки в камерах ВК-14 и ВК-16', completed: true },
+        { id: 'd2', label: 'Откачать воду и оградить котлован', completed: true },
+        { id: 'd3', label: 'Смонтировать ремонтный хомут ДУ250 и опрессовать', completed: false },
+        { id: 'd4', label: 'Промыть линию и открыть подачу на дома 107–111', completed: false }
       ]);
       return;
     }
@@ -552,6 +570,9 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
       status: targetStatus,
       resolutionNotes: resolutionNotes.trim(),
       materialsUsed: materialsUsed.trim(),
+      fieldObservations: fieldObservations.trim(),
+      holdReason,
+      followUpRequired,
       expectedRevision: overrideRevision ?? item.revision ?? 1
     };
     setBusy(true);
@@ -650,8 +671,34 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
             label="Materials used"
             value={materialsUsed}
             onChangeText={setMaterialsUsed}
-            placeholder="e.g. 200mm repair clamp, 2x EPDM gaskets"
+            placeholder="e.g. Хомут ДУ250, прокладки EPDM"
           />
+          <Field
+            label="Field observations"
+            value={fieldObservations}
+            onChangeText={setFieldObservations}
+            placeholder="Pipe condition, pressure reading, excavation notes"
+            multiline
+            numberOfLines={3}
+            textAlignVertical="top"
+          />
+          <Text style={styles.reportStep}>HOLD / BLOCK STATUS</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
+            {HOLD_OPTIONS.map(([code, label]) => (
+              <Pressable key={code || 'none'} onPress={() => setHoldReason(code)} style={[styles.categoryChip, holdReason === code && styles.categoryChipActive]}>
+                <Text style={[styles.categoryText, holdReason === code && styles.categoryTextActive]}>{label}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <Pressable
+            onPress={() => setFollowUpRequired((v) => !v)}
+            style={[styles.checkRow, followUpRequired && styles.checkRowDone]}
+          >
+            <View style={[styles.checkBox, followUpRequired && styles.checkBoxDone]}>
+              <Text style={styles.checkMark}>{followUpRequired ? '✓' : ''}</Text>
+            </View>
+            <Text style={styles.checkLabel}>Flag follow-up / permanent repair required</Text>
+          </Pressable>
           <Field
             label="Field resolution notes"
             value={resolutionNotes}
@@ -1073,12 +1120,18 @@ function ResidentHome({ user, orders, outages, syncSummary, sessionExpired, onOp
 }
 
 function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, onOpenJob, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
+  const [filter, setFilter] = useState('all');
   const critical = orders.filter((item) => item.priority === 'critical').length;
+  const visibleOrders = orders.filter((item) => {
+    if (filter === 'urgent') return item.priority === 'critical' || item.priority === 'high';
+    if (filter === 'in_progress') return item.status === 'en_route' || item.status === 'on_site';
+    return true;
+  });
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <View style={styles.shiftCard}>
         <View>
-          <Text style={styles.eyebrow}>ACTIVE FIELD SHIFT</Text>
+          <Text style={styles.eyebrow}>ACTIVE FIELD SHIFT · АДС РУДНЫЙ</Text>
           <Text style={styles.shiftTitle}>{orders.length} assigned job{orders.length === 1 ? '' : 's'}</Text>
         </View>
         <Pressable style={styles.shiftLive} onPress={onShareLocation}>
@@ -1093,10 +1146,17 @@ function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, 
           <Text style={styles.priorityBannerText}>Confirm valve isolation and site safety before work.</Text>
         </View>
       )}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
+        {[['all', `All (${orders.length})`], ['urgent', 'Urgent / High'], ['in_progress', 'In Progress']].map(([key, label]) => (
+          <Pressable key={key} onPress={() => setFilter(key)} style={[styles.categoryChip, filter === key && styles.categoryChipActive]}>
+            <Text style={[styles.categoryText, filter === key && styles.categoryTextActive]}>{label}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
       <SectionTitle title="Assigned work orders" action="Tap job for checklist" />
-      {orders.length
-        ? orders.map((item) => <OrderCard key={item.id} item={item} crew onOpenJob={onOpenJob} onStatus={onStatus} onMessage={onMessage} />)
-        : <EmptyState title="No active jobs" text="Dispatch assignments will appear here automatically." />}
+      {visibleOrders.length
+        ? visibleOrders.map((item) => <OrderCard key={item.id} item={item} crew onOpenJob={onOpenJob} onStatus={onStatus} onMessage={onMessage} />)
+        : <EmptyState title="No matching jobs" text="Dispatch assignments will appear here automatically." />}
     </ScrollView>
   );
 }
@@ -1133,7 +1193,7 @@ function AccountRow({ label, value }) {
   return <View style={styles.accountRow}><Text style={styles.accountLabel}>{label}</Text><Text numberOfLines={1} style={styles.accountValue}>{value}</Text></View>;
 }
 
-function ReportModal({ visible, onClose, onSubmit }) {
+function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnquiry }) {
   const [category, setCategory] = useState('Leak');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
@@ -1141,6 +1201,13 @@ function ReportModal({ visible, onClose, onSubmit }) {
   const [attachment, setAttachment] = useState(null);
   const [locating, setLocating] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const activeOutageMatch = (outages || []).find((o) =>
+    ['active', 'scheduled'].includes(o.status) && (
+      category === 'No water' ||
+      (address.trim().length >= 3 && String(o.address || '').toLowerCase().includes(address.trim().toLowerCase()))
+    )
+  );
 
   async function captureLocation() {
     setLocating(true);
@@ -1190,7 +1257,30 @@ function ReportModal({ visible, onClose, onSubmit }) {
                 </Pressable>
               ))}
             </ScrollView>
-            <Field label="Service address or landmark" value={address} onChangeText={setAddress} placeholder="Street and building number" />
+            <Field label="Service address or landmark" value={address} onChangeText={setAddress} placeholder="улица Ленина, 107 / 1-й мкр." />
+            {activeOutageMatch && (
+              <View style={styles.conflictBox}>
+                <Text style={styles.conflictTitle}>Active outage in Rudny: {activeOutageMatch.title}</Text>
+                <Text style={styles.conflictBody}>
+                  {activeOutageMatch.reason || activeOutageMatch.address}
+                  {activeOutageMatch.waterTankerSchedule ? `\nWater tanker: ${activeOutageMatch.waterTankerSchedule}` : ''}
+                </Text>
+                <PrimaryButton
+                  title="Log enquiry on this outage (avoid duplicate)"
+                  tone="ghost"
+                  disabled={busy}
+                  onPress={async () => {
+                    setBusy(true);
+                    try {
+                      await onLogOutageEnquiry?.(activeOutageMatch.id, address.trim() || activeOutageMatch.address, description.trim());
+                      setDescription(''); setAddress(''); onClose();
+                    } catch (e) {
+                      Alert.alert('Could not log enquiry', e.message);
+                    } finally { setBusy(false); }
+                  }}
+                />
+              </View>
+            )}
             <Field label="Description" value={description} onChangeText={setDescription} placeholder="Describe what you see, hear, or notice" multiline numberOfLines={5} textAlignVertical="top" />
             <Pressable style={[styles.locationButton, location && styles.locationButtonActive]} onPress={captureLocation}>
               <View>
@@ -1474,7 +1564,7 @@ function BottomNav({ role, active, onChange, unread = 0 }) {
 function MainApp({ user, demo, onExit, onReauthenticated }) {
   const [tab, setTab] = useState(user.role === 'resident' ? 'home' : 'jobs');
   const [orders, setOrders] = useState(demo ? (user.role === 'resident' ? demoResidentOrders : demoCrewOrders) : []);
-  const [outages, setOutages] = useState([]);
+  const [outages, setOutages] = useState(demo ? demoOutages : []);
   const [refreshing, setRefreshing] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [queueModalOpen, setQueueModalOpen] = useState(false);
@@ -1796,7 +1886,21 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
         {tab === 'account' && <Account user={user} demo={demo} onSignOut={confirmSignOut} />}
       </View>
       <BottomNav role={user.role} active={tab} onChange={setTab} unread={notifications.filter((item) => !item.read).length} />
-      <ReportModal visible={reporting} onClose={() => setReporting(false)} onSubmit={submitReport} />
+      <ReportModal
+        visible={reporting}
+        outages={outages}
+        onClose={() => setReporting(false)}
+        onSubmit={submitReport}
+        onLogOutageEnquiry={async (outageId, addr, note) => {
+          if (demo) {
+            Alert.alert('Enquiry logged', 'Your address has been registered against the active Rudny outage.');
+            return;
+          }
+          await logOutageEnquiry(outageId, { source: 'mobile', address: addr, note: note || 'Resident confirmed no water during active outage' });
+          Alert.alert('Enquiry logged', 'Dispatch has logged your enquiry on the active outage and will update you on restoration.');
+          await load();
+        }}
+      />
       <CrewJobModal
         item={selectedJob}
         demo={demo}

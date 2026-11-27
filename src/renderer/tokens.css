@@ -3,57 +3,57 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* Core Operational Control Palette */
-  --bg: #F4F6F8;
+  /* Precision Municipal Control-Room Palette */
+  --bg: #EFF3F6;
   --surface: #FFFFFF;
-  --surface-subtle: #F8FAFB;
-  --surface-hover: #F1F5F8;
-  --nav-bg: #172B36;
-  --nav-border: #243C4A;
-  --nav-hover: #213A48;
-  --nav-active: #274758;
-  --nav-text: #D3DFE6;
-  --nav-muted: #8FA4B0;
-  --nav-accent: #7CC6DF;
+  --surface-subtle: #F7FAFC;
+  --surface-hover: #EEF4F8;
+  --nav-bg: #0F212C;
+  --nav-border: #1C3444;
+  --nav-hover: #183040;
+  --nav-active: #1D4559;
+  --nav-text: #D7E4EC;
+  --nav-muted: #8AA3B2;
+  --nav-accent: #56C2DF;
 
-  --text: #16232C;
-  --muted-strong: #435561;
-  --muted: #647580;
-  --border: #DCE3E8;
-  --border-strong: #C3CFD7;
+  --text: #10202A;
+  --muted-strong: #3E5361;
+  --muted: #617482;
+  --border: #D6E0E7;
+  --border-strong: #B9C8D3;
 
-  --accent: #176B87;
-  --accent-hover: #11556C;
-  --accent-soft: #E8F3F7;
-  --accent-border: #B6D6E2;
+  --accent: #0F6C8A;
+  --accent-hover: #0B546D;
+  --accent-soft: #E5F4F8;
+  --accent-border: #ABD4E3;
 
   --danger: #B42318;
   --danger-soft: #FEF3F2;
   --danger-border: #F5C2BE;
 
-  --warning: #A66321;
+  --warning: #B45309;
   --warning-soft: #FEF6E7;
   --warning-border: #EED19F;
 
-  --success: #287D65;
-  --success-soft: #ECF8F4;
-  --success-border: #B7DFD2;
+  --success: #1D7A5F;
+  --success-soft: #ECF8F3;
+  --success-border: #B3DEC9;
 
-  --info: #2C5D8A;
-  --info-soft: #EDF4FB;
-  --info-border: #C2D8EC;
+  --info: #1D5E96;
+  --info-soft: #ECF4FC;
+  --info-border: #BDD7F0;
 
-  --radius-xs: 3px;
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 10px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 11px;
 
-  --shadow-sm: 0 1px 2px rgba(22, 35, 44, 0.06);
-  --shadow-md: 0 6px 20px rgba(22, 35, 44, 0.1);
-  --shadow-lg: 0 18px 48px rgba(22, 35, 44, 0.22);
+  --shadow-sm: 0 1px 2px rgba(16, 32, 42, 0.06);
+  --shadow-md: 0 6px 20px rgba(16, 32, 42, 0.09);
+  --shadow-lg: 0 18px 48px rgba(16, 32, 42, 0.22);
 
-  --rail-width: 200px;
-  --topbar-height: 54px;
+  --rail-width: 214px;
+  --topbar-height: 56px;
 }
 
 .app-shell.is-rail-collapsed {

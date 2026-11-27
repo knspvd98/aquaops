@@ -16,7 +16,9 @@ function sanitizeOutageForRole(outage, role) {
     ...outage,
     incidentId: null,
     linkedWorkOrderId: null,
+    responsibleMasterId: '',
     notifications: [],
+    enquiries: [],
     addresses: Array.isArray(outage.addresses)
       ? outage.addresses.map(({ id, address, district, restoredAt }) => ({ id, address, district, restoredAt }))
       : []
@@ -30,7 +32,8 @@ function registerOutageRoutes(app, ctx) {
     const row = db.prepare(`
       SELECT outages.*,
         (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id) AS total_address_count,
-        (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id AND restored_at IS NOT NULL) AS restored_address_count
+        (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id AND restored_at IS NOT NULL) AS restored_address_count,
+        (SELECT COUNT(*) FROM outage_enquiries WHERE outage_id = outages.id) AS enquiry_count
       FROM outages WHERE id = ? AND organization_id = ?
     `).get(id, organizationId);
     if (!row) return null;
@@ -49,7 +52,16 @@ function registerOutageRoutes(app, ctx) {
       WHERE n.outage_id = ?
       ORDER BY n.sent_at DESC LIMIT 50
     `).all(row.id);
-    return serialize.outage(row, addresses, notifications);
+    const enquiries = db.prepare(`
+      SELECT e.id, e.source, e.caller_name AS callerName, e.caller_phone AS callerPhone,
+        e.address, e.note, e.thread_id AS threadId, e.created_at AS createdAt,
+        u.display_name AS createdByName
+      FROM outage_enquiries e
+      LEFT JOIN users u ON u.id = e.created_by
+      WHERE e.outage_id = ?
+      ORDER BY e.created_at DESC LIMIT 100
+    `).all(row.id);
+    return serialize.outage(row, addresses, notifications, enquiries);
   }
 
   function notifyResidentsForOutage(outageId, title, address, kind, detailText, actor) {
@@ -99,11 +111,52 @@ function registerOutageRoutes(app, ctx) {
     }
   }
 
-  app.get('/api/outages', authenticate, (req, res) => {
+  // Public-safe active/planned outage feed for municipal status page / Telegram bot
+  app.get('/api/public/outages/:slug', (req, res) => {
+    const org = db.prepare('SELECT id, name, slug FROM organizations WHERE slug = ?').get(String(req.params.slug || '').trim().toLowerCase());
+    if (!org) return res.status(404).json({ error: 'Organization not found.' });
     const rows = db.prepare(`
       SELECT outages.*,
         (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id) AS total_address_count,
         (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id AND restored_at IS NOT NULL) AS restored_address_count
+      FROM outages
+      WHERE organization_id = ? AND status IN ('active', 'scheduled')
+      ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, start_at DESC
+      LIMIT 100
+    `).all(org.id);
+    res.json({
+      organization: org.name,
+      slug: org.slug,
+      updatedAt: new Date().toISOString(),
+      items: rows.map((row) => {
+        const s = serialize.outage(row);
+        return {
+          id: s.id,
+          title: s.title,
+          address: s.address,
+          outageType: s.outageType,
+          affectedService: s.affectedService,
+          status: s.status,
+          impactedCustomers: s.impactedCustomers,
+          startAt: s.startAt,
+          estimatedRestoreAt: s.revisedRestoreAt || s.estimatedRestoreAt,
+          waterTankerRequired: s.waterTankerRequired,
+          waterTankerSchedule: s.waterTankerSchedule,
+          publicNotice: s.publicNotice || s.reason,
+          affectedDistricts: s.affectedDistricts,
+          restorationProgress: s.restorationProgress,
+          location: s.location
+        };
+      })
+    });
+  });
+
+  app.get('/api/outages', authenticate, (req, res) => {
+    const rows = db.prepare(`
+      SELECT outages.*,
+        (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id) AS total_address_count,
+        (SELECT COUNT(*) FROM outage_addresses WHERE outage_id = outages.id AND restored_at IS NOT NULL) AS restored_address_count,
+        (SELECT COUNT(*) FROM outage_enquiries WHERE outage_id = outages.id) AS enquiry_count
       FROM outages WHERE organization_id = ?
       ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'scheduled' THEN 1 WHEN 'resolved' THEN 2 ELSE 3 END, start_at DESC
       LIMIT 1000
@@ -115,6 +168,63 @@ function registerOutageRoutes(app, ctx) {
     const item = fetchOutageWithDetails(req.params.id, req.user.organization_id);
     if (!item) return res.status(404).json({ error: 'Outage not found.' });
     res.json(sanitizeOutageForRole(item, req.user.role));
+  });
+
+  app.get('/api/outages/:id/enquiries', authenticate, requireStaff, (req, res) => {
+    const outage = db.prepare('SELECT id FROM outages WHERE id = ? AND organization_id = ?').get(req.params.id, req.user.organization_id);
+    if (!outage) return res.status(404).json({ error: 'Outage not found.' });
+    const rows = db.prepare(`
+      SELECT e.id, e.source, e.caller_name AS callerName, e.caller_phone AS callerPhone,
+        e.address, e.note, e.thread_id AS threadId, e.created_at AS createdAt,
+        u.display_name AS createdByName
+      FROM outage_enquiries e
+      LEFT JOIN users u ON u.id = e.created_by
+      WHERE e.outage_id = ? AND e.organization_id = ?
+      ORDER BY e.created_at DESC LIMIT 200
+    `).all(outage.id, req.user.organization_id);
+    res.json(rows);
+  });
+
+  // Register a resident "no water" enquiry directly against an existing outage (no duplicate WO created)
+  app.post('/api/outages/:id/enquiries', authenticate, (req, res, next) => {
+    try {
+      const outage = db.prepare('SELECT * FROM outages WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, req.user.organization_id);
+      if (!outage) return res.status(404).json({ error: 'Outage not found.' });
+      if (outage.status === 'cancelled') {
+        return res.status(409).json({ error: 'Cannot log enquiry against a cancelled outage.' });
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const isResident = req.user.role === 'resident';
+      const source = isResident ? 'mobile' : (['phone', 'telegram', 'mobile', 'walk_in', 'web'].includes(body.source) ? body.source : 'phone');
+      const callerName = isResident ? req.user.display_name : (validate.optionalText(body.callerName, 120) || 'Resident');
+      const callerPhone = isResident ? (req.user.phone || '') : validate.optionalText(body.callerPhone, 40);
+      const address = validate.optionalText(body.address, 240) || outage.address;
+      const note = validate.optionalText(body.note, 1000);
+      const threadId = isResident ? '' : validate.optionalText(body.threadId, 80);
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO outage_enquiries (
+          id, organization_id, outage_id, source, caller_name, caller_phone, address, note, thread_id, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, req.user.organization_id, outage.id, source, callerName, callerPhone, address, note, threadId, req.user.id, now);
+      writeAudit('outage', outage.id, req.user.id, 'enquiry_logged', { enquiryId: id, source, address });
+      res.status(201).json({
+        id,
+        outageId: outage.id,
+        source,
+        callerName,
+        callerPhone,
+        address,
+        note,
+        threadId,
+        createdAt: now,
+        estimatedRestoreAt: outage.revised_restore_at || outage.estimated_restore_at || ''
+      });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.post('/api/outages', authenticate, requireStaff, (req, res, next) => {
@@ -133,6 +243,9 @@ function registerOutageRoutes(app, ctx) {
       if (item.linkedWorkOrderId && !db.prepare('SELECT id FROM work_orders WHERE id = ? AND organization_id = ?').get(item.linkedWorkOrderId, req.user.organization_id)) {
         return res.status(400).json({ error: 'Linked work order does not belong to this organization.' });
       }
+      if (item.responsibleMasterId && !db.prepare('SELECT id FROM users WHERE id = ? AND organization_id = ?').get(item.responsibleMasterId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Responsible master does not belong to this organization.' });
+      }
       const now = new Date().toISOString();
       const id = randomUUID();
       const scheduledStartAt = item.outageType === 'planned' ? (item.scheduledStartAt || item.startAt) : item.scheduledStartAt;
@@ -142,21 +255,28 @@ function registerOutageRoutes(app, ctx) {
       db.transaction(() => {
         db.prepare(`
           INSERT INTO outages (
-            id, title, address, reason, outage_type, status, impacted_customers,
+            id, title, address, reason, outage_type, affected_service, cause_category,
+            responsible_master_id, water_tanker_required, water_tanker_schedule, public_notice, polygon_json,
+            status, impacted_customers,
             start_at, scheduled_start_at, actual_start_at, estimated_restore_at,
             revised_restore_at, actual_restore_at, affected_districts,
             incident_id, linked_work_order_id, latitude, longitude,
             created_by, created_at, updated_at, organization_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          id, item.title, item.address, item.reason, item.outageType, item.status, item.impactedCustomers,
+          id, item.title, item.address, item.reason, item.outageType, item.affectedService, item.causeCategory,
+          item.responsibleMasterId, item.waterTankerRequired ? 1 : 0, item.waterTankerSchedule, item.publicNotice,
+          item.polygon ? JSON.stringify(item.polygon) : '',
+          item.status, item.impactedCustomers,
           item.startAt, scheduledStartAt, actualStartAt, item.estimatedRestoreAt,
           item.revisedRestoreAt, actualRestoreAt, JSON.stringify(item.affectedDistricts),
           item.incidentId, item.linkedWorkOrderId, item.latitude, item.longitude,
           req.user.id, now, now, req.user.organization_id
         );
         insertOutageAddresses(id, req.user.organization_id, body.addresses, item.affectedDistricts);
-        writeAudit('outage', id, req.user.id, 'created', { outageType: item.outageType, status: item.status });
+        writeAudit('outage', id, req.user.id, 'created', {
+          outageType: item.outageType, status: item.status, affectedService: item.affectedService
+        });
       }).immediate();
 
       notifyResidentsForOutage(
@@ -201,11 +321,11 @@ function registerOutageRoutes(app, ctx) {
           return { status: 409, body: { error: 'Manage restoration and affected addresses in the incident register.' } };
         }
         const mergedInput = { ...serialize.outage(existing), ...body };
-        // Preserve fields omitted by partial PATCH payloads instead of wiping with empty strings
         if (body.scheduledStartAt === undefined) mergedInput.scheduledStartAt = existing.scheduled_start_at;
         if (body.actualStartAt === undefined) mergedInput.actualStartAt = existing.actual_start_at;
         if (body.actualRestoreAt === undefined) mergedInput.actualRestoreAt = existing.actual_restore_at;
         if (body.linkedWorkOrderId === undefined) mergedInput.linkedWorkOrderId = existing.linked_work_order_id;
+        if (body.responsibleMasterId === undefined) mergedInput.responsibleMasterId = existing.responsible_master_id;
         mergedInput.incidentId = existing.incident_id;
         const item = validate.outage(mergedInput);
 
@@ -232,15 +352,19 @@ function registerOutageRoutes(app, ctx) {
         const actualStartAt = item.status === 'active' ? (existing.actual_start_at || item.actualStartAt || now) : (item.actualStartAt || existing.actual_start_at || '');
         const actualRestoreAt = item.status === 'resolved' ? (existing.actual_restore_at || item.actualRestoreAt || now) : '';
         const update = db.prepare(`
-          UPDATE outages SET title = ?, address = ?, reason = ?, outage_type = ?, status = ?,
-            impacted_customers = ?, start_at = ?, scheduled_start_at = ?, actual_start_at = ?,
+          UPDATE outages SET title = ?, address = ?, reason = ?, outage_type = ?, affected_service = ?,
+            cause_category = ?, responsible_master_id = ?, water_tanker_required = ?,
+            water_tanker_schedule = ?, public_notice = ?, polygon_json = ?,
+            status = ?, impacted_customers = ?, start_at = ?, scheduled_start_at = ?, actual_start_at = ?,
             estimated_restore_at = ?, revised_restore_at = ?, actual_restore_at = ?,
             affected_districts = ?, linked_work_order_id = ?,
             latitude = ?, longitude = ?, updated_at = ?
           WHERE id = ? AND organization_id = ? AND revision = ?
         `).run(
-          item.title, item.address, item.reason, item.outageType, item.status,
-          item.impactedCustomers, item.startAt, item.scheduledStartAt, actualStartAt,
+          item.title, item.address, item.reason, item.outageType, item.affectedService,
+          item.causeCategory, item.responsibleMasterId, item.waterTankerRequired ? 1 : 0,
+          item.waterTankerSchedule, item.publicNotice, item.polygon ? JSON.stringify(item.polygon) : '',
+          item.status, item.impactedCustomers, item.startAt, item.scheduledStartAt, actualStartAt,
           item.estimatedRestoreAt, item.revisedRestoreAt, actualRestoreAt,
           JSON.stringify(item.affectedDistricts), item.linkedWorkOrderId,
           item.latitude, item.longitude, now, existing.id, req.user.organization_id, expectedRevision

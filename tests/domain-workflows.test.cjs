@@ -511,11 +511,11 @@ test('forward-only migrations v11 to v14 preserve existing incidents, outages, a
     legacy.prepare("INSERT INTO outage_addresses (outage_id, address, address_key, district, restored_at, restored_by) VALUES ('out-1', 'Abaya 12', 'abaya 12', 'Central', NULL, NULL)").run();
     legacy.close();
 
-    // Run forward-only upgrade v11 -> v16
+    // Run forward-only upgrade v11 -> v17
     const upgraded = openDatabase(databasePath);
     try {
       const maxVer = upgraded.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-      assert.equal(maxVer, 16);
+      assert.equal(maxVer, 17);
       const fkViolations = upgraded.prepare('PRAGMA foreign_key_check').all();
       assert.equal(fkViolations.length, 0);
 

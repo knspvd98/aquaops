@@ -107,6 +107,7 @@ function registerServiceAccountRoutes(app, ctx) {
           SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
           SUM(CASE WHEN status = 'past_due' THEN 1 ELSE 0 END) AS past_due,
           SUM(CASE WHEN status = 'disconnected' THEN 1 ELSE 0 END) AS disconnected,
+          SUM(CASE WHEN billing_source = 'external_sync' THEN 1 ELSE 0 END) AS synced_billing,
           SUM(CASE WHEN balance_cents > 0 THEN balance_cents ELSE 0 END) AS outstanding_cents
         FROM service_accounts WHERE organization_id = ?
       `).get(req.user.organization_id);
@@ -116,6 +117,7 @@ function registerServiceAccountRoutes(app, ctx) {
         page,
         pageSize,
         hasMore: page * pageSize < Number(total),
+        billingIntegration: Number(summary.synced_billing || 0) > 0 ? 'external_sync' : 'unavailable',
         summary: {
           total: Number(summary.total || 0),
           active: Number(summary.active || 0),
@@ -174,7 +176,44 @@ function registerServiceAccountRoutes(app, ctx) {
       WHERE organization_id = ? AND service_account_id = ?
       ORDER BY created_at DESC LIMIT 20
     `).all(req.user.organization_id, row.id).map(serialize.workOrder);
-    res.json({ ...serialize.serviceAccount(row), recentReports });
+    const affectedOutages = db.prepare(`
+      SELECT DISTINCT o.* FROM outages o
+      LEFT JOIN outage_addresses oa ON oa.outage_id = o.id
+      WHERE o.organization_id = ?
+        AND (LOWER(o.address) LIKE ? OR LOWER(COALESCE(oa.address, '')) LIKE ?)
+      ORDER BY o.start_at DESC LIMIT 10
+    `).all(
+      req.user.organization_id,
+      `%${String(row.service_address || '').toLowerCase()}%`,
+      `%${String(row.service_address || '').toLowerCase()}%`
+    ).map((o) => serialize.outage(o));
+    res.json({ ...serialize.serviceAccount(row), recentReports, affectedOutages });
+  });
+
+  app.post('/api/service-accounts/:id/meter-reading', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const existing = db.prepare(`
+        SELECT * FROM service_accounts WHERE id = ? AND organization_id = ?
+      `).get(req.params.id, req.user.organization_id);
+      if (!existing) return res.status(404).json({ error: 'Service account not found.' });
+      const reading = Number(req.body?.reading);
+      if (!Number.isFinite(reading) || reading < 0 || reading > 1_000_000_000) {
+        return res.status(400).json({ error: 'Meter reading must be a non-negative number.' });
+      }
+      const now = new Date().toISOString();
+      const recordedAt = validate.optionalText(req.body?.recordedAt, 40) || now;
+      const source = validate.optionalText(req.body?.source, 40) || 'manual';
+      const history = serialize.parseJsonArray(existing.meter_history_json);
+      history.unshift({ reading, recordedAt, source, recordedBy: req.user.display_name });
+      db.prepare(`
+        UPDATE service_accounts SET meter_reading = ?, last_read_at = ?, meter_history_json = ?, updated_at = ?
+        WHERE id = ? AND organization_id = ?
+      `).run(reading, recordedAt, JSON.stringify(history.slice(0, 60)), now, existing.id, req.user.organization_id);
+      writeAudit('service_account', existing.id, req.user.id, 'meter_reading_recorded', { reading, source });
+      res.json(serialize.serviceAccount(db.prepare('SELECT * FROM service_accounts WHERE id = ?').get(existing.id)));
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.post('/api/admin/service-accounts', authenticate, requireAdmin, (req, res, next) => {
@@ -190,18 +229,21 @@ function registerServiceAccountRoutes(app, ctx) {
       db.prepare(`
         INSERT INTO service_accounts (
           id, organization_id, account_number, customer_name, customer_type, status,
+          billing_source, service_types_json, comm_preferences_json, meter_history_json, notes,
           service_address, district, phone, email, contact_user_id, balance_cents,
           meter_serial, meter_reading, last_read_at, latitude, longitude,
           created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, req.user.organization_id, item.accountNumber, item.customerName,
-        item.customerType, item.status, item.serviceAddress, item.district, item.phone,
+        item.customerType, item.status, item.billingSource, JSON.stringify(item.serviceTypes),
+        JSON.stringify(item.commPreferences), JSON.stringify(item.meterHistory), item.notes,
+        item.serviceAddress, item.district, item.phone,
         item.email, item.contactUserId, item.balanceCents, item.meterSerial,
         item.meterReading, item.lastReadAt, item.latitude, item.longitude,
         req.user.id, now, now
       );
-      writeAudit('service_account', id, req.user.id, 'created', { accountNumber: item.accountNumber });
+      writeAudit('service_account', id, req.user.id, 'created', { accountNumber: item.accountNumber, billingSource: item.billingSource });
       res.status(201).json(serialize.serviceAccount(db.prepare('SELECT * FROM service_accounts WHERE id = ?').get(id)));
     } catch (error) {
       if (String(error.code).includes('SQLITE_CONSTRAINT_UNIQUE')) {
@@ -226,12 +268,16 @@ function registerServiceAccountRoutes(app, ctx) {
       const now = new Date().toISOString();
       db.prepare(`
         UPDATE service_accounts SET account_number = ?, customer_name = ?, customer_type = ?,
-          status = ?, service_address = ?, district = ?, phone = ?, email = ?,
+          status = ?, billing_source = ?, service_types_json = ?, comm_preferences_json = ?,
+          meter_history_json = ?, notes = ?,
+          service_address = ?, district = ?, phone = ?, email = ?,
           contact_user_id = ?, balance_cents = ?, meter_serial = ?, meter_reading = ?,
           last_read_at = ?, latitude = ?, longitude = ?, updated_at = ?
         WHERE id = ? AND organization_id = ?
       `).run(
         item.accountNumber, item.customerName, item.customerType, item.status,
+        item.billingSource, JSON.stringify(item.serviceTypes), JSON.stringify(item.commPreferences),
+        JSON.stringify(item.meterHistory), item.notes,
         item.serviceAddress, item.district, item.phone, item.email, item.contactUserId,
         item.balanceCents, item.meterSerial, item.meterReading, item.lastReadAt,
         item.latitude, item.longitude, now, existing.id, req.user.organization_id
