@@ -196,6 +196,24 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     assert.equal((await (await sessionRequest('/api/gis/stats')).json()).addressCount, 0);
     assert.equal((await sessionRequest('/api/work-orders/' + savedOrder.id + '/checklist')).status(), 404);
     assert.deepEqual(await (await sessionRequest('/api/work-orders')).json(), []);
+    await page.locator('[data-view=assets]').click();
+    await page.locator('#new-asset').click();
+    const asset = page.locator('#asset-form');
+    await asset.getByText('psi', { exact: true }).waitFor();
+    await asset.getByText('US gal', { exact: true }).waitFor();
+    await asset.locator('[name=code]').fill('HARBOR-001');
+    await asset.locator('[name=name]').fill('Harbor pressure vessel');
+    await asset.locator('[name=ratedPressureKpa]').fill('100');
+    await asset.locator('[name=storageCapacityM3]').fill('264.1720524');
+    await asset.locator('[type=submit]').click();
+    const assetRow = page.locator('[data-section=assets]').getByText('HARBOR-001', { exact: true });
+    await assetRow.waitFor();
+    const [storedAsset] = await (await sessionRequest('/api/assets')).json();
+    assert.ok(Math.abs(storedAsset.specs.ratedPressureKpa - 689.4757) < 0.001);
+    assert.equal(storedAsset.specs.storageCapacityM3, 1);
+    await assetRow.click();
+    assert.equal(await asset.locator('[name=ratedPressureKpa]').inputValue(), '100');
+    await page.locator('[data-close=asset-dialog]').click();
     await signOut();
 
     const login = page.locator('#login-page-form');

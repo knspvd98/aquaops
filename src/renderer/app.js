@@ -1,6 +1,6 @@
 import './app.css';
 import './dispatch-desk.css';
-import { formatQuantity, localDateTime, localDateTimeToIso } from '../../server/lib/regional.mjs';
+import { formatQuantity, localDateTime, localDateTimeToIso, quantityEditor } from '../../server/lib/regional.mjs';
 import { iconSvg } from './icons.js';
 import { mountWorkflowQueue, workflowQueueMarkup } from './workflow-queue.js';
 import {
@@ -607,6 +607,8 @@ function mountShell() {
           <label class="field"><span>Installed</span><input name="installedAt" type="date" /></label>
           <label class="field"><span>Last inspection</span><input name="lastInspectedAt" type="date" /></label>
           <label class="field"><span>Next service</span><input name="nextServiceAt" type="date" /></label>
+          <label class="field"><span><span data-i18n="assets.ratedPressure">Rated pressure</span> (<span data-asset-unit="ratedPressureKpa"></span>)</span><input name="ratedPressureKpa" type="number" min="0" step="any" /></label>
+          <label class="field"><span><span data-i18n="assets.storageCapacity">Storage capacity</span> (<span data-asset-unit="storageCapacityM3"></span>)</span><input name="storageCapacityM3" type="number" min="0" step="any" /></label>
           <label class="field"><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" /></label>
           <label class="field"><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" /></label>
           <label class="field field--wide"><span>Technical notes</span><textarea name="notes" rows="3" maxlength="2000"></textarea></label>
@@ -778,6 +780,7 @@ const ASSET_TYPE_LABELS = {
 const ASSET_STATUS_LABELS = {
   operational: 'Operational', maintenance: 'Maintenance', out_of_service: 'Out of service', retired: 'Retired'
 };
+const ASSET_MEASUREMENTS = { ratedPressureKpa: 'pressure', storageCapacityM3: 'volume' };
 
 function formatAssetDate(value) {
   if (!value) return '—';
@@ -2585,6 +2588,13 @@ function openAssetDialog(item = null) {
   form.elements.latitude.value = value.location?.lat ?? '';
   form.elements.longitude.value = value.location?.lng ?? '';
   form.elements.notes.value = value.notes || '';
+  for (const [field, kind] of Object.entries(ASSET_MEASUREMENTS)) {
+    const editor = quantityEditor(kind, appConfig.measurementSystem, getLang());
+    const control = form.elements[field];
+    control.value = editor.toDisplay(value.specs?.[field]);
+    control.dataset.initial = control.value;
+    form.querySelector(`[data-asset-unit="${field}"]`).textContent = editor.unit;
+  }
   document.querySelector('#asset-form-title').textContent = item ? `${value.code} · ${value.name}` : 'Register asset';
   document.querySelector('#asset-history').hidden = !item;
   document.querySelector('#asset-event-summary').value = '';
@@ -2618,8 +2628,18 @@ async function submitAsset(event) {
   const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
   try {
+    let specs;
+    for (const [field, kind] of Object.entries(ASSET_MEASUREMENTS)) {
+      const displayValue = data[field];
+      delete data[field];
+      if (displayValue === form.elements[field].dataset.initial) continue;
+      specs ??= { ...state.assets.find((item) => item.id === data.id)?.specs };
+      if (displayValue === '') delete specs[field];
+      else specs[field] = quantityEditor(kind, appConfig.measurementSystem, getLang()).toMetric(displayValue);
+    }
     await saveAsset({
       ...data,
+      specs,
       location: data.latitude && data.longitude ? { lat: data.latitude, lng: data.longitude } : null
     }, data.id);
     document.querySelector('#asset-dialog').close();

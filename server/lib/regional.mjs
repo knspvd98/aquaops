@@ -84,11 +84,28 @@ export function deadline(startAt, minutes, timeZone, calendar) {
   }
 }
 
+const metricUnits = { distance: [1, 'm', 'м'], volume: [1, 'm³', 'м³'], pressure: [1, 'kPa', 'кПа'] };
+const imperialUnits = { distance: [3.2808399, 'ft', 'фут'], volume: [264.1720524, 'US gal', 'галл. США'], pressure: [0.1450377377, 'psi', 'psi'] };
+
+export function quantityEditor(kind, units, language = 'en') {
+  const [factor, en, ru] = (units === 'imperial' ? imperialUnits : metricUnits)[kind];
+  return {
+    unit: language === 'ru' ? ru : en,
+    toDisplay(value) {
+      return value === null || value === undefined || value === '' || !Number.isFinite(Number(value))
+        ? '' : String(Number((Number(value) * factor).toPrecision(9)));
+    },
+    toMetric(value) {
+      const numeric = Number(value) / factor;
+      if (!Number.isFinite(numeric) || numeric < 0) throw new Error('Quantity must be a valid nonnegative number.');
+      return Number(numeric.toPrecision(12));
+    }
+  };
+}
+
 export function formatQuantity(value, kind, units, language = 'en') {
   if (value === null || value === '' || !Number.isFinite(Number(value))) return '—';
-  const metric = { distance: [1, 'm', 'м'], volume: [1, 'm³', 'м³'], pressure: [1, 'kPa', 'кПа'] };
-  const imperial = { distance: [3.2808399, 'ft', 'фут'], volume: [264.1720524, 'US gal', 'галл. США'], pressure: [0.1450377377, 'psi', 'psi'] };
-  let [factor, en, ru] = (units === 'imperial' ? imperial : metric)[kind];
+  let [factor, en, ru] = (units === 'imperial' ? imperialUnits : metricUnits)[kind];
   if (kind === 'distance' && Math.abs(Number(value) * factor) >= (units === 'imperial' ? 5280 : 1000)) {
     [factor, en, ru] = units === 'imperial' ? [1 / 1609.344, 'mi', 'мили'] : [0.001, 'km', 'км'];
   }

@@ -185,6 +185,8 @@ const DICT = {
     'workType.follow_up': 'Follow-up'
   },
   ru: {
+    'assets.ratedPressure': 'Номинальное давление',
+    'assets.storageCapacity': 'Объём хранения',
     'gis.addressNearCoordinates': 'Найти адрес по координатам',
     'gis.noCatalogMatch': 'В каталоге нет совпадений. Адрес можно ввести вручную.',
     'provider.configure': 'Настроить подключение',

@@ -633,6 +633,7 @@ export async function saveAsset(input, id = '') {
     lastInspectedAt: input.lastInspectedAt || '',
     nextServiceAt: input.nextServiceAt || '',
     notes: String(input.notes || '').trim(),
+    ...(input.specs && { specs: input.specs }),
     location: input.location || null
   };
   if (!getSessionToken()) {

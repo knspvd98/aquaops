@@ -157,7 +157,7 @@ test('organization workflow applies templates, protects approval, and raises eac
 });
 
 test('regional formats preserve names and calendar deadlines handle DST, overnight periods and closures', () => {
-  const { deadline, localDateTime, localDateTimeToIso, formatQuantity, formatStructuredAddress } = require('../server/lib/regional.mjs');
+  const { deadline, localDateTime, localDateTimeToIso, formatQuantity, formatStructuredAddress, quantityEditor } = require('../server/lib/regional.mjs');
   const zone = 'America/Los_Angeles';
   assert.throws(() => localDateTimeToIso('2026-03-08T02:30', zone), /valid local time/);
   assert.equal(localDateTimeToIso('2026-11-01T01:30', zone), '2026-11-01T08:30:00.000Z');
@@ -168,6 +168,9 @@ test('regional formats preserve names and calendar deadlines handle DST, overnig
   assert.equal(formatQuantity(1609.344, 'distance', 'imperial'), '1 mi');
   assert.equal(formatQuantity(1, 'volume', 'imperial'), '264.17 US gal');
   assert.equal(formatQuantity(68.94757, 'pressure', 'imperial'), '10 psi');
+  const pressureEditor = quantityEditor('pressure', 'imperial');
+  assert.equal(pressureEditor.unit, 'psi');
+  assert.equal(pressureEditor.toDisplay(pressureEditor.toMetric('100')), '100');
   assert.equal(formatStructuredAddress({ address: 'ул. Ленина, 107', street: 'ул. Ленина', houseNumber: '107' }, 'number_first'), '107 ул. Ленина');
   assert.equal(formatStructuredAddress({ address: '1420 Harbor Way, Unit 4', street: 'Harbor Way', houseNumber: '1420' }, 'street_first'), '1420 Harbor Way, Unit 4');
 });
