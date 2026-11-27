@@ -32,6 +32,7 @@ import {
   discardFailedCrewOp,
   discardFailedOfflineReport,
   discardOfflineConflict,
+  findOutageForAddress,
   flushOfflineCrewUpdates,
   flushOfflineReports,
   getMessages,
@@ -39,6 +40,7 @@ import {
   getOfflineCrewSummary,
   getOfflineReportSummary,
   getOutages,
+  getReportCategories,
   getSupportMessages,
   getSupportThreads,
   getWorkOrderAttachments,
@@ -57,6 +59,8 @@ import {
   registerResident,
   resetCorruptedOfflineQueue,
   restoreSession,
+  readOperationsCache,
+  writeOperationsCache,
   retryFailedCrewOp,
   retryFailedOfflineReport,
   retryOfflineConflict,
@@ -66,11 +70,13 @@ import {
   signIn,
   signOut,
   stopSharingOperationalLocation,
+  updatePreferredLanguage,
   toggleWorkOrderChecklist,
   updateWorkOrder,
   uploadWorkOrderAttachment
 } from './src/api';
 import { demoCrewOrders, demoOutages, demoResidentOrders } from './src/demo';
+import { getMobileLanguage, setMobileLanguage, tr } from './src/locale';
 
 const CITY_NAME = process.env.EXPO_PUBLIC_CITY_NAME || 'AquaOps Utility Operations';
 const ORGANIZATION_SLUG = process.env.EXPO_PUBLIC_ORGANIZATION_SLUG || '';
@@ -171,7 +177,7 @@ function Brand({ compact = false }) {
       </View>
       <View>
         <Text style={styles.brandName}>AquaOps</Text>
-        <Text style={styles.brandCaption}>Water Utility Operations</Text>
+        <Text style={styles.brandCaption}>{tr("Water Utility Operations")}</Text>
       </View>
     </View>
   );
@@ -197,35 +203,36 @@ function PrimaryButton({ title, onPress, disabled, tone = 'primary', style }) {
   );
 }
 
-function Welcome({ onDemo, onConnect }) {
+function Welcome({ onDemo, onConnect, onLanguage }) {
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.welcome}>
-        <Brand />
+        <View style={styles.languageRow}>
+          <Brand />
+          <LanguageSwitch onLanguage={onLanguage} />
+        </View>
         <View style={styles.welcomeServicePanel}>
-          <Text style={styles.welcomeEyebrow}>RESIDENT & FIELD OPERATIONS</Text>
-          <Text style={styles.welcomeTitle}>Water service coordination in one place.</Text>
-          <Text style={styles.welcomeCopy}>
-            Report water service issues, track outage restoration progress, or execute field work orders with checklists and offline reliability.
-          </Text>
+          <Text style={styles.welcomeEyebrow}>{tr("RESIDENT & FIELD OPERATIONS")}</Text>
+          <Text style={styles.welcomeTitle}>{tr("Water service coordination in one place.")}</Text>
+          <Text style={styles.welcomeCopy}>{tr("Report water service issues, track outage restoration progress, or execute field work orders with checklists and offline reliability.")} </Text>
           <View style={styles.welcomeCapabilities}>
-            <Text style={styles.welcomeCapability}>• Report issues with GPS and photos</Text>
-            <Text style={styles.welcomeCapability}>• Live outage & restoration tracking</Text>
-            <Text style={styles.welcomeCapability}>• Field checklists, materials & offline sync</Text>
+            <Text style={styles.welcomeCapability}>{tr("• Report issues with GPS and photos")}</Text>
+            <Text style={styles.welcomeCapability}>{tr("• Live outage & restoration tracking")}</Text>
+            <Text style={styles.welcomeCapability}>{tr("• Field checklists, materials & offline sync")}</Text>
           </View>
         </View>
-        <PrimaryButton title="Sign in or create account" onPress={onConnect} />
+        <PrimaryButton title={tr("Sign in or create account")} onPress={onConnect} />
         <View style={styles.demoRow}>
           <Pressable style={styles.demoChoice} onPress={() => onDemo('resident')}>
-            <Text style={styles.demoChoiceTitle}>Resident mode</Text>
-            <Text style={styles.demoChoiceText}>Report & track service issues</Text>
+            <Text style={styles.demoChoiceTitle}>{tr("Resident mode")}</Text>
+            <Text style={styles.demoChoiceText}>{tr("Report & track service issues")}</Text>
           </Pressable>
           <Pressable style={styles.demoChoice} onPress={() => onDemo('crew')}>
-            <Text style={styles.demoChoiceTitle}>Field crew mode</Text>
-            <Text style={styles.demoChoiceText}>Run jobs & field checklists</Text>
+            <Text style={styles.demoChoiceTitle}>{tr("Field crew mode")}</Text>
+            <Text style={styles.demoChoiceText}>{tr("Run jobs & field checklists")}</Text>
           </Pressable>
         </View>
-        <Text style={styles.demoNote}>Demo data stays on this device. Sign in to connect to your utility workspace.</Text>
+        <Text style={styles.demoNote}>{tr("Demo data stays on this device. Sign in to connect to your utility workspace.")}</Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -267,33 +274,33 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
           <View style={styles.sheetHandle} />
           <View style={styles.sheetHeader}>
             <View>
-              <Text style={styles.eyebrow}>SHARED WORKSPACE</Text>
-              <Text style={styles.sheetTitle}>{mode === 'login' ? 'Sign in' : 'Create resident account'}</Text>
+              <Text style={styles.eyebrow}>{tr("SHARED WORKSPACE")}</Text>
+              <Text style={styles.sheetTitle}>{mode === 'login' ? tr("Sign in") : tr("Create resident account")}</Text>
             </View>
             <Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable>
           </View>
           {mode === 'register' && (
             <>
               <Field
-                label="Utility Workspace ID"
+                label={tr("Utility Workspace ID")}
                 value={form.organizationSlug}
                 onChangeText={(value) => set('organizationSlug', value.toLowerCase())}
                 onBlur={verifyOrg}
                 autoCapitalize="none"
                 hint={orgPreview || 'Provided by your utility'}
               />
-              <Field label="Name" value={form.displayName} onChangeText={(value) => set('displayName', value)} autoComplete="name" />
-              <Field label="Phone (optional)" value={form.phone} onChangeText={(value) => set('phone', value)} keyboardType="phone-pad" />
+              <Field label={tr("Name")} value={form.displayName} onChangeText={(value) => set('displayName', value)} autoComplete="name" />
+              <Field label={tr("Phone (optional)")} value={form.phone} onChangeText={(value) => set('phone', value)} keyboardType="phone-pad" />
             </>
           )}
-          <Field label="Email" value={form.email} onChangeText={(value) => set('email', value)} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
-          <Field label="Password" value={form.password} onChangeText={(value) => set('password', value)} secureTextEntry autoComplete={mode === 'login' ? 'current-password' : 'new-password'} hint={mode === 'register' ? 'At least 12 characters' : undefined} />
+          <Field label={tr("Email")} value={form.email} onChangeText={(value) => set('email', value)} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
+          <Field label={tr("Password")} value={form.password} onChangeText={(value) => set('password', value)} secureTextEntry autoComplete={mode === 'login' ? 'current-password' : 'new-password'} hint={mode === 'register' ? tr("At least 12 characters") : undefined} />
           {!!error && <Text style={styles.errorText}>{error}</Text>}
-          <PrimaryButton title={mode === 'login' ? 'Sign in' : 'Create account'} onPress={submit} disabled={busy} style={styles.sheetButton} />
+          <PrimaryButton title={mode === 'login' ? tr("Sign in") : tr("Create account")} onPress={submit} disabled={busy} style={styles.sheetButton} />
           <Pressable onPress={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>
-            <Text style={styles.switchText}>{mode === 'login' ? 'New resident? Create an account' : 'Already registered? Sign in'}</Text>
+            <Text style={styles.switchText}>{mode === 'login' ? tr("New resident? Create an account") : tr("Already registered? Sign in")}</Text>
           </Pressable>
-          <Text style={styles.serverText}>Server: {API_URL}</Text>
+          <Text style={styles.serverText}>{tr("Server:")} {API_URL}</Text>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -323,15 +330,15 @@ function RequiredPasswordChange({ user, onComplete, onSignOut }) {
       <ScrollView contentContainerStyle={styles.passwordChangeScreen}>
         <Brand />
         <View style={styles.welcomeServicePanel}>
-          <Text style={styles.welcomeEyebrow}>ACCOUNT SECURITY</Text>
-          <Text style={styles.sheetTitle}>Change temporary password</Text>
-          <Text style={styles.welcomeCopy}>Set a private password before accessing reports or operational messages.</Text>
-          <Field label="Temporary password" value={currentPassword} onChangeText={setCurrentPassword} secureTextEntry autoComplete="current-password" />
-          <Field label="New password" value={newPassword} onChangeText={setNewPassword} secureTextEntry autoComplete="new-password" hint="At least 12 characters" />
-          <Field label="Confirm new password" value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry autoComplete="new-password" />
+          <Text style={styles.welcomeEyebrow}>{tr("ACCOUNT SECURITY")}</Text>
+          <Text style={styles.sheetTitle}>{tr("Change temporary password")}</Text>
+          <Text style={styles.welcomeCopy}>{tr("Set a private password before accessing reports or operational messages.")}</Text>
+          <Field label={tr("Temporary password")} value={currentPassword} onChangeText={setCurrentPassword} secureTextEntry autoComplete="current-password" />
+          <Field label={tr("New password")} value={newPassword} onChangeText={setNewPassword} secureTextEntry autoComplete="new-password" hint={tr("At least 12 characters")} />
+          <Field label={tr("Confirm new password")} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry autoComplete="new-password" />
           {!!error && <Text style={styles.errorText}>{error}</Text>}
-          <PrimaryButton title="Change password" onPress={submit} disabled={busy} />
-          <PrimaryButton title="Sign out" onPress={onSignOut} tone="ghost" style={styles.passwordSignOut} />
+          <PrimaryButton title={tr("Change password")} onPress={submit} disabled={busy} />
+          <PrimaryButton title={tr("Sign out")} onPress={onSignOut} tone="ghost" style={styles.passwordSignOut} />
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -342,10 +349,10 @@ function Field({ label, hint, ...inputProps }) {
   return (
     <View style={styles.field}>
       <View style={styles.fieldLabelRow}>
-        <Text style={styles.fieldLabel}>{label}</Text>
+        <Text style={styles.fieldLabel}>{tr(label)}</Text>
         {!!hint && <Text style={styles.fieldHint}>{hint}</Text>}
       </View>
-      <TextInput placeholderTextColor={colors.muted} style={styles.input} {...inputProps} />
+      <TextInput accessibilityLabel={label} placeholderTextColor={colors.muted} style={styles.input} {...inputProps} />
     </View>
   );
 }
@@ -361,7 +368,7 @@ function StatusChip({ status }) {
   return (
     <View style={[styles.statusChip, { backgroundColor: `${tone}18` }]}>
       <View style={[styles.statusDot, { backgroundColor: tone }]} />
-      <Text style={[styles.statusText, { color: tone }]}>{statusLabels[status] || status}</Text>
+      <Text style={[styles.statusText, { color: tone }]}>{tr(statusLabels[status] || status)}</Text>
     </View>
   );
 }
@@ -374,9 +381,9 @@ function OutageCard({ item, timeZone }) {
     <View style={[styles.noticeCard, item.status === 'cancelled' && { opacity: 0.65 }]}>
       <View style={styles.noticeTop}>
         <Text style={[styles.noticeEyebrow, isPlanned && { color: colors.accent }]}>
-          {item.status === 'cancelled' ? 'CANCELLED' : isPlanned ? 'PLANNED INTERRUPTION' : 'EMERGENCY OUTAGE'}
+          {item.status === 'cancelled' ? tr("CANCELLED") : isPlanned ? tr("PLANNED INTERRUPTION") : tr("EMERGENCY OUTAGE")}
         </Text>
-        <Text style={styles.noticeImpact}>{item.impactedCustomers} customers</Text>
+        <Text style={styles.noticeImpact}>{item.impactedCustomers} {tr("customers")}</Text>
       </View>
       <Text style={styles.noticeTitle}>{item.title}</Text>
       <Text style={styles.noticeText}>{item.address}</Text>
@@ -386,17 +393,17 @@ function OutageCard({ item, timeZone }) {
             <View style={[styles.progressFill, { width: `${progress.percent}%` }]} />
           </View>
           <Text style={styles.progressLabel}>
-            {progress.restored}/{progress.total} restored{progress.partial ? ' (partial)' : ''}
+            {progress.restored}/{progress.total} {tr("restored")}{progress.partial ? ` (${tr("partial")})` : ''}
           </Text>
         </View>
       )}
       <Text style={styles.noticeRestore}>
         {item.status === 'resolved'
-          ? 'Service restored'
+          ? tr("Service restored")
           : item.status === 'cancelled'
             ? (item.cancellationReason || 'Outage notice cancelled')
             : eta
-              ? `${item.revisedRestoreAt ? 'Revised' : 'Estimated'} restoration: ${new Date(eta).toLocaleString([], { timeZone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+              ? `${tr(item.revisedRestoreAt ? 'Revised restoration:' : 'Estimated restoration:')} ${new Date(eta).toLocaleString(getMobileLanguage(), { timeZone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
               : 'Restoration time pending'}
       </Text>
     </View>
@@ -411,13 +418,13 @@ function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
         <Text style={styles.reference}>{item.reference}</Text>
         <StatusChip status={item.status} />
       </View>
-      <Text style={styles.orderCategory}>{item.category}</Text>
+      <Text style={styles.orderCategory}>{tr(item.category)}</Text>
       <Text style={styles.orderAddress}>{item.address}</Text>
       <Text numberOfLines={2} style={styles.orderDescription}>{item.description}</Text>
       <View style={styles.metaBadges}>
-        {item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{item.attachmentCount} file{item.attachmentCount === 1 ? '' : 's'}</Text>}
+        {item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{item.attachmentCount} {tr("file")}{item.attachmentCount === 1 ? '' : 's'}</Text>}
         {crew && item.checklistTotal > 0 && (
-          <Text style={styles.attachmentCount}>Checklist {item.checklistCompleted || 0}/{item.checklistTotal}</Text>
+          <Text style={styles.attachmentCount}>{tr("Checklist")} {item.checklistCompleted || 0}/{item.checklistTotal}</Text>
         )}
       </View>
       {crew && (
@@ -430,16 +437,16 @@ function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
         <View style={styles.jobActions}>
           {item.location && (
             <Pressable onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`)}>
-              <Text style={styles.linkAction}>Navigate ↗</Text>
+              <Text style={styles.linkAction}>{tr("Navigate ↗")}</Text>
             </Pressable>
           )}
           <Pressable onPress={() => onOpenJob?.(item)}>
-            <Text style={styles.linkAction}>Job details</Text>
+            <Text style={styles.linkAction}>{tr("Job details")}</Text>
           </Pressable>
-          {onMessage && <Pressable onPress={() => onMessage(item)}><Text style={styles.linkAction}>Chat</Text></Pressable>}
+          {onMessage && <Pressable onPress={() => onMessage(item)}><Text style={styles.linkAction}>{tr("Chat")}</Text></Pressable>}
           {onStatus && ['assigned', 'en_route', 'on_site'].includes(item.status) && (
             <PrimaryButton
-              title={item.status === 'assigned' ? 'Start route' : item.status === 'en_route' ? 'Arrive' : 'Complete'}
+              title={item.status === 'assigned' ? tr("Start route") : item.status === 'en_route' ? tr("Arrive") : tr("Complete")}
               onPress={() => onStatus(item)}
               style={styles.smallAction}
             />
@@ -448,7 +455,7 @@ function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
       )}
       {!crew && onMessage && (
         <Pressable style={styles.messageLink} onPress={() => onMessage(item)}>
-          <Text style={styles.messageLinkText}>Message dispatch</Text>
+          <Text style={styles.messageLinkText}>{tr("Message dispatch")}</Text>
           <Text style={styles.messageLinkArrow}>→</Text>
         </Pressable>
       )}
@@ -503,7 +510,7 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
       if (error.status === 409 && error.current) {
         setConflictRecord(error.current);
         if (Array.isArray(error.checklist)) setChecklist(error.checklist);
-        Alert.alert('Work order updated', 'Another operator updated this job. Review the refreshed checklist and try again.');
+        Alert.alert(tr("Work order updated"), tr("Another operator updated this job. Review the refreshed checklist and try again."));
         await onUpdated?.();
       } else if (isNetworkFailure(error)) {
         try {
@@ -517,34 +524,32 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
             expectedRevision: item.revision ?? 1
           });
           onQueued?.(summary);
-          Alert.alert('Saved offline', 'Checklist change will synchronize when connection returns.');
+          Alert.alert(tr("Saved offline"), tr("Checklist change will synchronize when connection returns."));
         } catch (queueErr) {
           setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: checkItem.completed } : c));
-          Alert.alert('Queue limit reached', queueErr.message);
+          Alert.alert(tr("Queue limit reached"), queueErr.message);
         }
       } else {
         setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: checkItem.completed } : c));
-        Alert.alert('Update failed', error.message);
+        Alert.alert(tr("Update failed"), error.message);
       }
     }
   }
 
   async function addPhoto() {
     try {
-      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) return Alert.alert('Permission required', 'Allow photo library access to attach site evidence.');
       const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
       if (result.canceled) return;
       const asset = result.assets?.[0];
       if (!asset) return;
       if (asset.fileSize && asset.fileSize > 8 * 1024 * 1024) {
-        return Alert.alert('File too large', 'Site photos must be 8 MB or smaller.');
+        return Alert.alert(tr("File too large"), tr("Site photos must be 8 MB or smaller."));
       }
-      if (demo) return Alert.alert('Demo mode', 'Photo evidence attaches when connected to the server.');
+      if (demo) return Alert.alert(tr("Demo mode"), tr("Photo evidence attaches when connected to the server."));
       setBusy(true);
       try {
         await uploadWorkOrderAttachment(item.id, asset);
-        Alert.alert('Photo uploaded', 'Evidence attached to this work order.');
+        Alert.alert(tr("Photo uploaded"), tr("Evidence attached to this work order."));
         await onUpdated?.();
       } catch (uploadErr) {
         if (isNetworkFailure(uploadErr)) {
@@ -555,17 +560,17 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
             attachment: asset
           });
           onQueued?.(summary);
-          Alert.alert('Photo queued offline', 'Site photo is queued and will upload when connection returns.');
+          Alert.alert(tr("Photo queued offline"), tr("Site photo is queued and will upload when connection returns."));
         } else {
-          Alert.alert('Upload failed', uploadErr.message);
+          Alert.alert(tr("Upload failed"), uploadErr.message);
         }
       }
     } catch (error) {
-      Alert.alert('Upload failed', error.message);
+      Alert.alert(tr("Upload failed"), error.message);
     } finally { setBusy(false); }
   }
 
-  async function submitUpdate(targetStatus = item.status, overrideRevision = null) {
+  async function submitUpdate(targetStatus = item.status, overrideRevision = null, acceptAssignment = false) {
     const payload = {
       status: targetStatus,
       resolutionNotes: resolutionNotes.trim(),
@@ -573,7 +578,8 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
       fieldObservations: fieldObservations.trim(),
       holdReason,
       followUpRequired,
-      expectedRevision: overrideRevision ?? item.revision ?? 1
+      expectedRevision: overrideRevision ?? item.revision ?? 1,
+      ...(acceptAssignment ? { acceptAssignment: true } : {})
     };
     setBusy(true);
     setConflictRecord(null);
@@ -601,13 +607,13 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
             payload
           });
           onQueued?.(summary);
-          Alert.alert('Saved offline', 'Your field update is queued safely and will sync when online.');
+          Alert.alert(tr("Saved offline"), tr("Your field update is queued safely and will sync when online."));
           onClose();
         } catch (queueErr) {
-          Alert.alert('Queue limit reached', queueErr.message);
+          Alert.alert(tr("Queue limit reached"), queueErr.message);
         }
       } else {
-        Alert.alert('Could not update job', error.message);
+        Alert.alert(tr("Could not update job"), error.message);
       }
     } finally { setBusy(false); }
   }
@@ -616,13 +622,13 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.reportScreen}>
         <View style={styles.reportHeader}>
-          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close job details"><Text style={styles.cancelText}>Close</Text></Pressable>
+          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={tr("Close job details")}><Text style={styles.cancelText}>{tr("Close")}</Text></Pressable>
           <Text style={styles.reportHeaderTitle}>{item.reference}</Text>
-          <Pressable onPress={() => onMessage(item)} accessibilityRole="button" accessibilityLabel="Open job chat"><Text style={styles.linkAction}>Chat</Text></Pressable>
+          <Pressable onPress={() => onMessage(item)} accessibilityRole="button" accessibilityLabel={tr("Open job chat")}><Text style={styles.linkAction}>{tr("Chat")}</Text></Pressable>
         </View>
         <ScrollView contentContainerStyle={styles.reportForm}>
           <View style={styles.orderCardTop}>
-            <Text style={styles.orderCategory}>{item.category}</Text>
+            <Text style={styles.orderCategory}>{tr(item.category)}</Text>
             <StatusChip status={item.status} />
           </View>
           <Text style={styles.orderAddress}>{item.address}</Text>
@@ -630,27 +636,39 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
 
           {item.location && (
             <PrimaryButton
-              title="Open Turn-by-Turn Navigation ↗"
+              title={tr("Open Turn-by-Turn Navigation ↗")}
               tone="ghost"
-              onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`).catch(() => Alert.alert('Maps unavailable', 'Could not open turn-by-turn navigation.'))}
+              onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`).catch(() => Alert.alert(tr("Maps unavailable"), tr("Could not open turn-by-turn navigation.")))}
             />
           )}
 
           {conflictRecord && (
             <View style={styles.conflictBox}>
-              <Text style={styles.conflictTitle}>Concurrent update detected</Text>
+              <Text style={styles.conflictTitle}>{tr("Concurrent update detected")}</Text>
               <Text style={styles.conflictBody}>
                 Dispatch updated this work order to "{statusLabels[conflictRecord.status] || conflictRecord.status}" (rev {conflictRecord.revision}). Your typed notes and materials are preserved below.
               </Text>
               <PrimaryButton
-                title="Apply my changes on latest revision"
+                title={tr("Apply my changes on latest revision")}
                 onPress={() => submitUpdate(conflictIntendedStatus || conflictRecord.status, conflictRecord.revision)}
                 disabled={busy}
               />
             </View>
           )}
 
-          <Text style={styles.reportStep}>FIELD CHECKLIST</Text>
+          {item.approvalRequired && <Text style={styles.pageCopy}>
+            {item.supervisorReviewStatus === 'pending' ? tr("Awaiting supervisor review") : tr("Supervisor approval is required to close this job.")}
+          </Text>}
+          {!!item.crewAcceptedAt && <Text style={styles.pageCopy}>{tr("Assignment accepted")}</Text>}
+          {(item.requiredSkills?.length || item.requiredMaterials?.length || item.equipmentRequired) ? (
+            <View style={styles.noticeCard}>
+              <Text style={styles.reportStep}>{tr("JOB REQUIREMENTS")}</Text>
+              {!!item.requiredSkills?.length && <Text style={styles.pageCopy}>{tr("Skills:")} {item.requiredSkills.join(', ')}</Text>}
+              {!!item.requiredMaterials?.length && <Text style={styles.pageCopy}>{tr("Planned materials:")} {item.requiredMaterials.join(', ')}</Text>}
+              {!!item.equipmentRequired && <Text style={styles.pageCopy}>{item.equipmentRequired}</Text>}
+            </View>
+          ) : null}
+          <Text style={styles.reportStep}>{tr("FIELD CHECKLIST")}</Text>
           {checklist.length ? checklist.map((c) => (
             <Pressable
               key={c.id}
@@ -665,28 +683,28 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
               </View>
               <Text style={[styles.checkLabel, c.completed && styles.checkLabelDone]}>{c.label}</Text>
             </Pressable>
-          )) : <Text style={styles.pageCopy}>No checklist tasks assigned.</Text>}
+          )) : <Text style={styles.pageCopy}>{tr("No checklist tasks assigned.")}</Text>}
 
           <Field
-            label="Materials used"
+            label={tr("Materials used")}
             value={materialsUsed}
             onChangeText={setMaterialsUsed}
-            placeholder="e.g. repair clamp, EPDM gaskets"
+            placeholder={tr("e.g. repair clamp, EPDM gaskets")}
           />
           <Field
-            label="Field observations"
+            label={tr("Field observations")}
             value={fieldObservations}
             onChangeText={setFieldObservations}
-            placeholder="Pipe condition, pressure reading, excavation notes"
+            placeholder={tr("Pipe condition, pressure reading, excavation notes")}
             multiline
             numberOfLines={3}
             textAlignVertical="top"
           />
-          <Text style={styles.reportStep}>HOLD / BLOCK STATUS</Text>
+          <Text style={styles.reportStep}>{tr("HOLD / BLOCK STATUS")}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
             {HOLD_OPTIONS.map(([code, label]) => (
               <Pressable key={code || 'none'} onPress={() => setHoldReason(code)} style={[styles.categoryChip, holdReason === code && styles.categoryChipActive]}>
-                <Text style={[styles.categoryText, holdReason === code && styles.categoryTextActive]}>{label}</Text>
+                <Text style={[styles.categoryText, holdReason === code && styles.categoryTextActive]}>{tr(label)}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -697,22 +715,25 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
             <View style={[styles.checkBox, followUpRequired && styles.checkBoxDone]}>
               <Text style={styles.checkMark}>{followUpRequired ? '✓' : ''}</Text>
             </View>
-            <Text style={styles.checkLabel}>Flag follow-up / permanent repair required</Text>
+            <Text style={styles.checkLabel}>{tr("Flag follow-up / permanent repair required")}</Text>
           </Pressable>
           <Field
-            label="Field resolution notes"
+            label={tr("Field resolution notes")}
             value={resolutionNotes}
             onChangeText={setResolutionNotes}
-            placeholder="Record findings, pressure readings, and repair outcome"
+            placeholder={tr("Record findings, pressure readings, and repair outcome")}
             multiline
             numberOfLines={4}
             textAlignVertical="top"
           />
 
-          <PrimaryButton title="Attach Site Photo" tone="ghost" onPress={addPhoto} disabled={busy} />
-          <PrimaryButton title="Save Notes & Materials" tone="ghost" onPress={() => submitUpdate(item.status)} disabled={busy} />
+          <PrimaryButton title={tr("Attach Site Photo")} tone="ghost" onPress={addPhoto} disabled={busy} />
+          <PrimaryButton title={tr("Save Notes & Materials")} tone="ghost" onPress={() => submitUpdate(item.status)} disabled={busy} />
+          {!demo && item.status === 'assigned' && !item.crewAcceptedAt && (
+            <PrimaryButton title={tr("Accept assignment")} tone="ghost" onPress={() => submitUpdate(item.status, null, true)} disabled={busy} />
+          )}
           {nextStatus && (
-            <PrimaryButton title={nextLabel} onPress={() => submitUpdate(nextStatus)} disabled={busy} />
+            <PrimaryButton title={tr(nextLabel)} onPress={() => submitUpdate(nextStatus)} disabled={busy} />
           )}
         </ScrollView>
       </SafeAreaView>
@@ -756,7 +777,7 @@ function SyncStatusBanner({ summary, sessionExpired, onOpenQueue, onReauth }) {
                     : 'Offline queue waiting to sync'}
         </Text>
         <Text style={[styles.linkAction, urgent && { color: colors.critical }]}>
-          {sessionExpired || summary?.authSuspended ? 'Sign in' : 'Review →'}
+          {sessionExpired || summary?.authSuspended ? tr("Sign in") : 'Review →'}
         </Text>
       </View>
       <Text style={styles.offlineBannerText}>
@@ -775,6 +796,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
   const [busyId, setBusyId] = useState('');
   const [notesDrafts, setNotesDrafts] = useState({});
   const [materialsDrafts, setMaterialsDrafts] = useState({});
+  const [observationDrafts, setObservationDrafts] = useState({});
 
   if (!visible) return null;
   const conflicts = summary?.conflicts || [];
@@ -791,8 +813,10 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
         overrides.expectedRevision = latestRev;
         overrides.payload = {
           status: mut.payload?.status || conflict.currentServerRecord?.status,
-          resolutionNotes: notesDrafts[conflict.id] ?? mut.payload?.resolutionNotes ?? '',
-          materialsUsed: materialsDrafts[conflict.id] ?? mut.payload?.materialsUsed ?? ''
+          resolutionNotes: notesDrafts[conflict.id] ?? mut.payload?.resolutionNotes ?? conflict.currentServerRecord?.resolutionNotes ?? '',
+          materialsUsed: materialsDrafts[conflict.id] ?? mut.payload?.materialsUsed ?? conflict.currentServerRecord?.materialsUsed ?? '',
+          fieldObservations: observationDrafts[conflict.id] ?? mut.payload?.fieldObservations ??
+            conflict.currentServerRecord?.fieldObservations ?? ''
         };
       } else if (mut.kind === 'checklist_toggle') {
         overrides.expectedRevision = conflict.currentServerRecord?.revision ?? conflict.originalRevision;
@@ -801,18 +825,18 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
       await onSyncNow?.();
       await onRefreshSummary?.();
     } catch (err) {
-      Alert.alert('Retry failed', err.message);
+      Alert.alert(tr("Retry failed"), err.message);
     } finally { setBusyId(''); }
   }
 
   function handleDiscardConflict(conflict) {
     Alert.alert(
-      'Discard unsynced update?',
-      'This will permanently discard your queued offline change and keep the server version.',
+      tr("Discard unsynced update?"),
+      tr("This will permanently discard your queued offline change and keep the server version."),
       [
         { text: 'Keep', style: 'cancel' },
         {
-          text: 'Discard',
+          text: tr("Discard"),
           style: 'destructive',
           onPress: async () => {
             setBusyId(conflict.id);
@@ -831,7 +855,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
     if (result.canceled || !result.assets?.[0]) return;
     const asset = result.assets[0];
     if (asset.fileSize && asset.fileSize > 8 * 1024 * 1024) {
-      return Alert.alert('Photo is too large', 'Choose an image smaller than 8 MB.');
+      return Alert.alert(tr("Photo is too large"), tr("Choose an image smaller than 8 MB."));
     }
     setBusyId(item.id);
     try {
@@ -840,7 +864,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
       await onSyncNow?.();
       await onRefreshSummary?.();
     } catch (err) {
-      Alert.alert('Retry failed', err.message);
+      Alert.alert(tr("Retry failed"), err.message);
     } finally { setBusyId(''); }
   }
 
@@ -852,18 +876,18 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
       await onSyncNow?.();
       await onRefreshSummary?.();
     } catch (err) {
-      Alert.alert('Retry failed', err.message);
+      Alert.alert(tr("Retry failed"), err.message);
     } finally { setBusyId(''); }
   }
 
   function handleDiscardFailed(item) {
     Alert.alert(
-      'Discard failed operation?',
-      'This removes the failed offline item from this device permanently.',
+      tr("Discard failed operation?"),
+      tr("This removes the failed offline item from this device permanently."),
       [
-        { text: 'Cancel', style: 'cancel' },
+        { text: tr("Cancel"), style: 'cancel' },
         {
-          text: 'Discard',
+          text: tr("Discard"),
           style: 'destructive',
           onPress: async () => {
             setBusyId(item.id);
@@ -882,31 +906,31 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.reportScreen}>
         <View style={styles.reportHeader}>
-          <Pressable onPress={onClose}><Text style={styles.cancelText}>Close</Text></Pressable>
-          <Text style={styles.reportHeaderTitle}>Offline Sync & Conflicts</Text>
-          <Pressable onPress={() => onSyncNow?.()}><Text style={styles.linkAction}>Sync now</Text></Pressable>
+          <Pressable onPress={onClose}><Text style={styles.cancelText}>{tr("Close")}</Text></Pressable>
+          <Text style={styles.reportHeaderTitle}>{tr("Offline Sync & Conflicts")}</Text>
+          <Pressable onPress={() => onSyncNow?.()}><Text style={styles.linkAction}>{tr("Sync now")}</Text></Pressable>
         </View>
         <ScrollView contentContainerStyle={styles.reportForm}>
           <View style={styles.accountPanel}>
-            <AccountRow label="Queue capacity" value={`${summary?.totalCount || 0} / ${summary?.maxCapacity || 50}`} />
-            <AccountRow label="Pending sync" value={String(summary?.pendingCount || 0)} />
-            <AccountRow label="Conflicts requiring action" value={String(summary?.conflictCount || 0)} />
-            <AccountRow label="Failed operations" value={String(summary?.failedCount || 0)} />
+            <AccountRow label={tr("Queue capacity")} value={`${summary?.totalCount || 0} / ${summary?.maxCapacity || 50}`} />
+            <AccountRow label={tr("Pending sync")} value={String(summary?.pendingCount || 0)} />
+            <AccountRow label={tr("Conflicts requiring action")} value={String(summary?.conflictCount || 0)} />
+            <AccountRow label={tr("Failed operations")} value={String(summary?.failedCount || 0)} />
           </View>
 
           {summary?.storageCorrupted && (
             <View style={styles.failedBox}>
-              <Text style={[styles.conflictTitle, { color: colors.critical }]}>Storage corruption detected</Text>
+              <Text style={[styles.conflictTitle, { color: colors.critical }]}>{tr("Storage corruption detected")}</Text>
               <Text style={styles.conflictBody}>
                 {summary.storageError || 'Persisted offline queue JSON could not be parsed. The damaged payload has been preserved for recovery.'}
               </Text>
               <PrimaryButton
-                title="Archive damaged backup & reset queue"
+                title={tr("Archive damaged backup & reset queue")}
                 onPress={() => Alert.alert(
-                  'Reset corrupted offline queue?',
-                  'The damaged data stays preserved in the recovery backup key, and the active queue will be reset so you can resume offline work.',
+                  tr("Reset corrupted offline queue?"),
+                  tr("The damaged data stays preserved in the recovery backup key, and the active queue will be reset so you can resume offline work."),
                   [
-                    { text: 'Cancel', style: 'cancel' },
+                    { text: tr("Cancel"), style: 'cancel' },
                     {
                       text: 'Archive & reset',
                       style: 'destructive',
@@ -923,17 +947,17 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
 
           {(sessionExpired || summary?.authSuspended) && (
             <View style={styles.conflictBox}>
-              <Text style={styles.conflictTitle}>Synchronization suspended (401)</Text>
+              <Text style={styles.conflictTitle}>{tr("Synchronization suspended (401)")}</Text>
               <Text style={styles.conflictBody}>
                 {summary?.authSuspendedReason || 'Your session expired. Queued operations are preserved safely on this device.'}
               </Text>
-              <PrimaryButton title="Sign in to resume sync" onPress={onReauth} />
+              <PrimaryButton title={tr("Sign in to resume sync")} onPress={onReauth} />
             </View>
           )}
 
           {conflicts.length > 0 && (
             <>
-              <Text style={styles.reportStep}>CONFLICTS REQUIRING RECONCILIATION ({conflicts.length})</Text>
+              <Text style={styles.reportStep}>{tr("CONFLICTS REQUIRING RECONCILIATION (")}{conflicts.length})</Text>
               {conflicts.map((conflict) => {
                 const mut = conflict.originalMutation || {};
                 const srv = conflict.currentServerRecord;
@@ -941,11 +965,10 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
                   <View key={conflict.id} style={styles.conflictBox}>
                     <View style={styles.orderCardTop}>
                       <Text style={styles.conflictTitle}>{conflict.workOrderReference || conflict.workOrderId}</Text>
-                      <Text style={styles.fieldHint}>orig rev {conflict.originalRevision ?? '—'} → server rev {srv?.revision ?? '—'}</Text>
+                      <Text style={styles.fieldHint}>{tr("orig rev")} {conflict.originalRevision ?? '—'} {tr("→ server rev")} {srv?.revision ?? '—'}</Text>
                     </View>
                     <Text style={styles.conflictBody}>{conflict.conflictReason}</Text>
-                    <Text style={styles.fieldHint}>
-                      Intended: {mut.kind === 'work_order_patch'
+                    <Text style={styles.fieldHint}>{tr("Intended:")} {mut.kind === 'work_order_patch'
                         ? `status "${statusLabels[mut.payload?.status] || mut.payload?.status || 'unchanged'}"`
                         : mut.kind === 'checklist_toggle'
                           ? `checklist "${mut.itemLabel || mut.itemId}" → ${mut.completed ? 'completed' : 'open'}`
@@ -953,19 +976,28 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
                     </Text>
                     {srv && (
                       <Text style={styles.fieldHint}>
-                        Current on server: status "{statusLabels[srv.status] || srv.status}" · rev {srv.revision}
+                        {tr("Current on server")} · {tr(statusLabels[srv.status] || srv.status)} · {tr("Revision")} {srv.revision}
                       </Text>
                     )}
                     {mut.kind === 'work_order_patch' && (
                       <>
+                        {!!srv?.materialsUsed && <Text style={styles.fieldHint}>{tr("Server materials")}: {srv.materialsUsed}</Text>}
                         <Field
-                          label="Reconciled materials used"
-                          value={materialsDrafts[conflict.id] ?? mut.payload?.materialsUsed ?? ''}
+                          label={tr("Reconciled materials used")}
+                          value={materialsDrafts[conflict.id] ?? mut.payload?.materialsUsed ?? srv?.materialsUsed ?? ''}
                           onChangeText={(val) => setMaterialsDrafts((cur) => ({ ...cur, [conflict.id]: val }))}
                         />
+                        {!!srv?.fieldObservations && <Text style={styles.fieldHint}>{tr("Server field observations")}: {srv.fieldObservations}</Text>}
                         <Field
-                          label="Reconciled resolution notes"
-                          value={notesDrafts[conflict.id] ?? mut.payload?.resolutionNotes ?? ''}
+                          label={tr("Reconciled field observations")}
+                          value={observationDrafts[conflict.id] ?? mut.payload?.fieldObservations ?? srv?.fieldObservations ?? ''}
+                          onChangeText={(val) => setObservationDrafts((cur) => ({ ...cur, [conflict.id]: val }))}
+                          multiline
+                        />
+                        {!!srv?.resolutionNotes && <Text style={styles.fieldHint}>{tr("Server resolution notes")}: {srv.resolutionNotes}</Text>}
+                        <Field
+                          label={tr("Reconciled resolution notes")}
+                          value={notesDrafts[conflict.id] ?? mut.payload?.resolutionNotes ?? srv?.resolutionNotes ?? ''}
                           onChangeText={(val) => setNotesDrafts((cur) => ({ ...cur, [conflict.id]: val }))}
                           multiline
                           numberOfLines={3}
@@ -980,7 +1012,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
                         style={{ flex: 1 }}
                       />
                       <PrimaryButton
-                        title="Discard"
+                        title={tr("Discard")}
                         tone="ghost"
                         onPress={() => handleDiscardConflict(conflict)}
                         disabled={busyId === conflict.id}
@@ -994,7 +1026,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
 
           {failedItems.length > 0 && (
             <>
-              <Text style={styles.reportStep}>FAILED OPERATIONS ({failedItems.length})</Text>
+              <Text style={styles.reportStep}>{tr("FAILED OPERATIONS (")}{failedItems.length})</Text>
               {failedItems.map((item) => (
                 <View key={item.id} style={styles.failedBox}>
                   <View style={styles.orderCardTop}>
@@ -1005,14 +1037,12 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
                   </View>
                   <Text style={styles.conflictBody}>{item.errorMessage || 'Operation rejected by server.'}</Text>
                   {item.createdOrderId ? (
-                    <Text style={styles.fieldHint}>
-                      Report already created on server; only the photo attachment needs action.
-                    </Text>
+                    <Text style={styles.fieldHint}>{tr("Report already created on server; only the photo attachment needs action.")} </Text>
                   ) : null}
                   <View style={styles.queueActionRow}>
                     {(item.stage === 'upload_attachment' || item.kind === 'attachment') && (
                       <PrimaryButton
-                        title="Pick photo"
+                        title={tr("Pick photo")}
                         tone="ghost"
                         onPress={() => handleReattachPhoto(item)}
                         disabled={busyId === item.id}
@@ -1020,20 +1050,20 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
                     )}
                     {item.createdOrderId && item.stage === 'upload_attachment' && (
                       <PrimaryButton
-                        title="Finish w/o photo"
+                        title={tr("Finish w/o photo")}
                         tone="ghost"
                         onPress={() => handleRetryFailed(item, { dropAttachment: true })}
                         disabled={busyId === item.id}
                       />
                     )}
                     <PrimaryButton
-                      title="Retry"
+                      title={tr("Retry")}
                       onPress={() => handleRetryFailed(item)}
                       disabled={busyId === item.id}
                       style={{ flex: 1 }}
                     />
                     <PrimaryButton
-                      title="Discard"
+                      title={tr("Discard")}
                       tone="ghost"
                       onPress={() => handleDiscardFailed(item)}
                       disabled={busyId === item.id}
@@ -1046,12 +1076,12 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
 
           {pendingItems.length > 0 && (
             <>
-              <Text style={styles.reportStep}>PENDING QUEUE ({pendingItems.length})</Text>
+              <Text style={styles.reportStep}>{tr("PENDING QUEUE (")}{pendingItems.length})</Text>
               {pendingItems.map((item) => (
                 <View key={item.id} style={styles.orderCard}>
                   <View style={styles.orderCardTop}>
                     <Text style={styles.reference}>{item.workOrderReference || item.payload?.reference || item.kind}</Text>
-                    <Text style={styles.fieldHint}>Attempts: {item.attemptCount || 0}</Text>
+                    <Text style={styles.fieldHint}>{tr("Attempts:")} {item.attemptCount || 0}</Text>
                   </View>
                   <Text style={styles.orderDescription}>
                     {item.kind === 'resident_report'
@@ -1065,8 +1095,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
                             : `Message: ${item.body || ''}`}
                   </Text>
                   {item.nextRetryAt && (
-                    <Text style={styles.fieldHint}>
-                      Next retry: {new Date(item.nextRetryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    <Text style={styles.fieldHint}>{tr("Next retry:")} {new Date(item.nextRetryAt).toLocaleTimeString(getMobileLanguage(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                       {item.errorCategory === 'rate_limited' ? ' (rate-limited 429)' : ''}
                     </Text>
                   )}
@@ -1076,7 +1105,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
           )}
 
           {!conflicts.length && !failedItems.length && !pendingItems.length && !(sessionExpired || summary?.authSuspended) && (
-            <EmptyState title="All synchronized" text="No pending operations, conflicts, or failures on this device." />
+            <EmptyState title={tr("All synchronized")} text={tr("No pending operations, conflicts, or failures on this device.")} />
           )}
         </ScrollView>
       </SafeAreaView>
@@ -1089,32 +1118,32 @@ function ResidentHome({ user, orders, outages, timeZone, syncSummary, sessionExp
   const activeOutages = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
-      <Text style={styles.greeting}>Hello, {user.displayName?.split(' ')[0] || 'resident'}.</Text>
-      <Text style={styles.screenLead}>Water service dashboard</Text>
+      <Text style={styles.greeting}>{tr("Hello,")} {user.displayName?.split(' ')[0] || 'resident'}.</Text>
+      <Text style={styles.screenLead}>{tr("Water service dashboard")}</Text>
       <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
       <Pressable style={styles.reportHero} onPress={onReport}>
         <View style={styles.reportIcon}><Text style={styles.reportIconText}>+</Text></View>
         <View style={styles.reportCopy}>
-          <Text style={styles.reportTitle}>Report a water issue</Text>
-          <Text style={styles.reportText}>Leaks, pressure drops, water quality, or flooding</Text>
+          <Text style={styles.reportTitle}>{tr("Report a water issue")}</Text>
+          <Text style={styles.reportText}>{tr("Leaks, pressure drops, water quality, or flooding")}</Text>
         </View>
         <Text style={styles.reportArrow}>→</Text>
       </Pressable>
       <View style={styles.quickGrid}>
         <View style={styles.quickCard}>
           <Text style={styles.quickValue}>{active.length}</Text>
-          <Text style={styles.quickLabel}>Open reports</Text>
+          <Text style={styles.quickLabel}>{tr("Open reports")}</Text>
         </View>
         <Pressable style={styles.quickCard} onPress={onOpenOutages}>
           <Text style={[styles.quickValue, activeOutages.length > 0 && { color: colors.critical }]}>{activeOutages.length}</Text>
-          <Text style={styles.quickLabel}>Active / planned outages</Text>
+          <Text style={styles.quickLabel}>{tr("Active / planned outages")}</Text>
         </Pressable>
       </View>
       {activeOutages[0] && <OutageCard item={activeOutages[0]} timeZone={timeZone} />}
-      <SectionTitle title="Recent reports" action={orders.length ? `${orders.length} total` : ''} />
+      <SectionTitle title={tr("Recent reports")} action={orders.length ? `${tr("Total")}: ${orders.length}` : ''} />
       {orders.length
         ? orders.slice(0, 3).map((item) => <OrderCard key={item.id} item={item} onMessage={onMessage} />)
-        : <EmptyState title="No reports yet" text="Your submitted service reports will appear here." />}
+        : <EmptyState title={tr("No reports yet")} text={tr("Your submitted service reports will appear here.")} />}
     </ScrollView>
   );
 }
@@ -1131,32 +1160,32 @@ function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, 
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <View style={styles.shiftCard}>
         <View>
-          <Text style={styles.eyebrow}>ACTIVE FIELD SHIFT · UTILITY OPERATIONS</Text>
-          <Text style={styles.shiftTitle}>{orders.length} assigned job{orders.length === 1 ? '' : 's'}</Text>
+          <Text style={styles.eyebrow}>{tr("ACTIVE FIELD SHIFT · UTILITY OPERATIONS")}</Text>
+          <Text style={styles.shiftTitle}>{orders.length} {tr("assigned job")}{orders.length === 1 ? '' : 's'}</Text>
         </View>
         <Pressable style={styles.shiftLive} onPress={onShareLocation}>
           <View style={[styles.liveDot, !locationSharing && { backgroundColor: colors.muted }]} />
-          <Text style={styles.shiftLiveText}>{locationSharing ? 'GPS Active' : 'GPS Off'}</Text>
+          <Text style={styles.shiftLiveText}>{locationSharing ? 'GPS Active' : tr("GPS Off")}</Text>
         </Pressable>
       </View>
       <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
       {critical > 0 && (
         <View style={styles.priorityBanner}>
-          <Text style={styles.priorityBannerTitle}>{critical} critical assignment{critical > 1 ? 's' : ''}</Text>
-          <Text style={styles.priorityBannerText}>Confirm valve isolation and site safety before work.</Text>
+          <Text style={styles.priorityBannerTitle}>{critical} {tr("critical assignment")}{critical > 1 ? 's' : ''}</Text>
+          <Text style={styles.priorityBannerText}>{tr("Confirm valve isolation and site safety before work.")}</Text>
         </View>
       )}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
         {[['all', `All (${orders.length})`], ['urgent', 'Urgent / High'], ['in_progress', 'In Progress']].map(([key, label]) => (
           <Pressable key={key} onPress={() => setFilter(key)} style={[styles.categoryChip, filter === key && styles.categoryChipActive]}>
-            <Text style={[styles.categoryText, filter === key && styles.categoryTextActive]}>{label}</Text>
+            <Text style={[styles.categoryText, filter === key && styles.categoryTextActive]}>{tr(label)}</Text>
           </Pressable>
         ))}
       </ScrollView>
-      <SectionTitle title="Assigned work orders" action="Tap job for checklist" />
+      <SectionTitle title={tr("Assigned work orders")} action={tr("Tap job for checklist")} />
       {visibleOrders.length
         ? visibleOrders.map((item) => <OrderCard key={item.id} item={item} crew onOpenJob={onOpenJob} onStatus={onStatus} onMessage={onMessage} />)
-        : <EmptyState title="No matching jobs" text="Dispatch assignments will appear here automatically." />}
+        : <EmptyState title={tr("No matching jobs")} text={tr("Dispatch assignments will appear here automatically.")} />}
     </ScrollView>
   );
 }
@@ -1168,7 +1197,12 @@ function EmptyState({ title, text }) {
   return <View style={styles.empty}><Text style={styles.emptyTitle}>{title}</Text><Text style={styles.emptyText}>{text}</Text></View>;
 }
 
-function Account({ user, demo, onSignOut }) {
+function LanguageSwitch({ onLanguage }) {
+  const ru = getMobileLanguage() === 'ru';
+  return <PrimaryButton title={ru ? 'English' : 'Русский'} tone="ghost" onPress={() => onLanguage(ru ? 'en' : 'ru')} />;
+}
+
+function Account({ user, demo, onSignOut, onLanguage, connected }) {
   return (
     <ScrollView contentContainerStyle={styles.screenContent}>
       <View style={styles.accountHero}>
@@ -1176,24 +1210,25 @@ function Account({ user, demo, onSignOut }) {
           <Text style={styles.accountInitials}>{(user.displayName || 'Aqua User').split(' ').map((part) => part[0]).join('').slice(0, 2)}</Text>
         </View>
         <Text style={styles.accountName}>{user.displayName}</Text>
-        <Text style={styles.accountRole}>{user.role?.replace('_', ' ')}</Text>
+        <Text style={styles.accountRole}>{tr(user.role === 'crew' ? 'Field crew' : 'Resident')}</Text>
       </View>
       <View style={styles.accountPanel}>
-        <AccountRow label="Organization" value={demo ? 'On-device demo' : user.organization?.name || 'AquaOps workspace'} />
-        <AccountRow label="Workspace ID" value={demo ? 'demo' : user.organization?.slug || '—'} />
-        <AccountRow label="Synchronization" value={demo ? 'Local only' : 'Connected'} />
-        <AccountRow label="Server" value={demo ? 'Not connected' : API_URL} />
-        <AccountRow label="Privacy" value="Internal notes and staff positions are restricted by role" />
+        <AccountRow label={tr("Organization")} value={demo ? 'On-device demo' : user.organization?.name || 'AquaOps workspace'} />
+        <AccountRow label={tr("Workspace ID")} value={demo ? 'demo' : user.organization?.slug || '—'} />
+        <AccountRow label={tr("Synchronization")} value={demo ? tr('Local only') : tr(connected ? 'Connected' : 'Continue offline')} />
+        <AccountRow label={tr("Server")} value={demo ? 'Not connected' : API_URL} />
+        <AccountRow label={tr("Privacy")} value={tr("Internal notes and staff positions are restricted by role")} />
       </View>
-      <PrimaryButton title={demo ? 'Exit demo' : 'Sign out'} tone="ghost" onPress={onSignOut} />
+      <LanguageSwitch onLanguage={onLanguage} />
+      <PrimaryButton title={demo ? tr('Exit demo') : tr("Sign out")} tone="ghost" onPress={onSignOut} />
     </ScrollView>
   );
 }
 function AccountRow({ label, value }) {
-  return <View style={styles.accountRow}><Text style={styles.accountLabel}>{label}</Text><Text numberOfLines={1} style={styles.accountValue}>{value}</Text></View>;
+  return <View style={styles.accountRow}><Text style={styles.accountLabel}>{tr(label)}</Text><Text numberOfLines={1} style={styles.accountValue}>{value}</Text></View>;
 }
 
-function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnquiry }) {
+function ReportModal({ visible, demo, configuredCategories, outages = [], onClose, onSubmit, onLogOutageEnquiry }) {
   const [category, setCategory] = useState('Leak');
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
@@ -1201,13 +1236,28 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
   const [attachment, setAttachment] = useState(null);
   const [locating, setLocating] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [addressMatch, setAddressMatch] = useState(null);
+  const categoryOptions = configuredCategories?.length ? configuredCategories : categories.map((nameEn) => ({ nameEn, nameRu: tr(nameEn) }));
+  const selectedCategory = categoryOptions.find((option) => option.nameEn === category) || categoryOptions[0];
 
-  const activeOutageMatch = (outages || []).find((o) =>
-    ['active', 'scheduled'].includes(o.status) && (
-      category === 'No water' ||
-      (address.trim().length >= 3 && String(o.address || '').toLowerCase().includes(address.trim().toLowerCase()))
-    )
-  );
+  const cleanAddress = address.trim();
+  const activeOutageMatch = demo
+    ? outages.find((item) => ['active', 'scheduled'].includes(item.status) && cleanAddress &&
+        String(item.address || '').trim().toLowerCase() === cleanAddress.toLowerCase())
+    : addressMatch?.address === cleanAddress ? addressMatch.outage : null;
+
+  useEffect(() => {
+    if (!visible || demo || cleanAddress.length < 3) return undefined;
+    let active = true;
+    const lookup = setTimeout(() => {
+      findOutageForAddress(cleanAddress).then((outage) => {
+        if (active) setAddressMatch({ address: cleanAddress, outage });
+      }).catch(() => {
+        if (active) setAddressMatch(null);
+      });
+    }, 300);
+    return () => { active = false; clearTimeout(lookup); };
+  }, [cleanAddress, demo, visible]);
 
   async function captureLocation() {
     setLocating(true);
@@ -1216,7 +1266,7 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
       if (permission.status !== 'granted') throw new Error('Location permission was not granted.');
       const result = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       setLocation({ lat: result.coords.latitude, lng: result.coords.longitude });
-    } catch (error) { Alert.alert('Location unavailable', error.message); } finally { setLocating(false); }
+    } catch (error) { Alert.alert(tr("Location unavailable"), error.message); } finally { setLocating(false); }
   }
 
   async function selectPhoto() {
@@ -1224,19 +1274,19 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
     if (result.canceled) return;
     const asset = result.assets[0];
     if (asset.fileSize && asset.fileSize > 8 * 1024 * 1024) {
-      Alert.alert('Photo is too large', 'Choose an image smaller than 8 MB.');
+      Alert.alert(tr("Photo is too large"), tr("Choose an image smaller than 8 MB."));
       return;
     }
     setAttachment(asset);
   }
 
   async function submit() {
-    if (address.trim().length < 3 || description.trim().length < 5) return Alert.alert('More detail needed', 'Add an address and a short description.');
+    if (address.trim().length < 3 || description.trim().length < 5) return Alert.alert(tr("More detail needed"), tr("Add an address and a short description."));
     setBusy(true);
     try {
-      await onSubmit({ category, description, address, location, attachment });
+      await onSubmit({ category: selectedCategory.nameEn, description, address, location, attachment });
       setDescription(''); setAddress(''); setLocation(null); setAttachment(null); onClose();
-    } catch (error) { Alert.alert('Could not send report', error.message); } finally { setBusy(false); }
+    } catch (error) { Alert.alert(tr("Could not send report"), error.message); } finally { setBusy(false); }
   }
 
   return (
@@ -1244,29 +1294,29 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
       <SafeAreaView style={styles.reportScreen}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.reportHeader}>
-            <Pressable onPress={onClose}><Text style={styles.cancelText}>Cancel</Text></Pressable>
-            <Text style={styles.reportHeaderTitle}>New service report</Text>
+            <Pressable onPress={onClose}><Text style={styles.cancelText}>{tr("Cancel")}</Text></Pressable>
+            <Text style={styles.reportHeaderTitle}>{tr("New service report")}</Text>
             <View style={{ width: 50 }} />
           </View>
           <ScrollView contentContainerStyle={styles.reportForm}>
-            <Text style={styles.reportStep}>ISSUE CATEGORY</Text>
+            <Text style={styles.reportStep}>{tr("ISSUE CATEGORY")}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
-              {categories.map((item) => (
-                <Pressable key={item} onPress={() => setCategory(item)} style={[styles.categoryChip, category === item && styles.categoryChipActive]}>
-                  <Text style={[styles.categoryText, category === item && styles.categoryTextActive]}>{item}</Text>
+              {categoryOptions.map((item) => (
+                <Pressable key={item.id || item.nameEn} onPress={() => setCategory(item.nameEn)} accessibilityState={{ selected: selectedCategory.nameEn === item.nameEn }} style={[styles.categoryChip, selectedCategory.nameEn === item.nameEn && styles.categoryChipActive]}>
+                  <Text style={[styles.categoryText, selectedCategory.nameEn === item.nameEn && styles.categoryTextActive]}>{getMobileLanguage() === 'ru' ? item.nameRu : item.nameEn}</Text>
                 </Pressable>
               ))}
             </ScrollView>
-            <Field label="Service address or landmark" value={address} onChangeText={setAddress} placeholder="Street address, building, or landmark" />
+            <Field label={tr("Service address or landmark")} value={address} onChangeText={setAddress} placeholder={tr("Street address, building, or landmark")} />
             {activeOutageMatch && (
               <View style={styles.conflictBox}>
-                <Text style={styles.conflictTitle}>Active outage in your service area: {activeOutageMatch.title}</Text>
+                <Text style={styles.conflictTitle}>{tr("Active outage in your service area:")} {activeOutageMatch.title}</Text>
                 <Text style={styles.conflictBody}>
                   {activeOutageMatch.reason || activeOutageMatch.address}
                   {activeOutageMatch.waterTankerSchedule ? `\nWater tanker: ${activeOutageMatch.waterTankerSchedule}` : ''}
                 </Text>
                 <PrimaryButton
-                  title="Log enquiry on this outage (avoid duplicate)"
+                  title={tr("Log enquiry on this outage (avoid duplicate)")}
                   tone="ghost"
                   disabled={busy}
                   onPress={async () => {
@@ -1275,13 +1325,13 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
                       await onLogOutageEnquiry?.(activeOutageMatch.id, address.trim() || activeOutageMatch.address, description.trim());
                       setDescription(''); setAddress(''); onClose();
                     } catch (e) {
-                      Alert.alert('Could not log enquiry', e.message);
+                      Alert.alert(tr("Could not log enquiry"), e.message);
                     } finally { setBusy(false); }
                   }}
                 />
               </View>
             )}
-            <Field label="Description" value={description} onChangeText={setDescription} placeholder="Describe what you see, hear, or notice" multiline numberOfLines={5} textAlignVertical="top" />
+            <Field label={tr("Description")} value={description} onChangeText={setDescription} placeholder={tr("Describe what you see, hear, or notice")} multiline numberOfLines={5} textAlignVertical="top" />
             <Pressable style={[styles.locationButton, location && styles.locationButtonActive]} onPress={captureLocation}>
               <View>
                 <Text style={styles.locationTitle}>{location ? 'GPS coordinates attached' : 'Attach current GPS location'}</Text>
@@ -1297,9 +1347,9 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
               <Text style={styles.locationGlyph}>{attachment ? '✓' : '+'}</Text>
             </Pressable>
             <View style={styles.privacyNote}>
-              <Text style={styles.privacyText}>Your report and photos are visible only to authorized utility staff and the assigned field crew.</Text>
+              <Text style={styles.privacyText}>{tr("Your report and photos are visible only to authorized utility staff and the assigned field crew.")}</Text>
             </View>
-            <PrimaryButton title="Submit report" onPress={submit} disabled={busy} />
+            <PrimaryButton title={tr("Submit report")} onPress={submit} disabled={busy} />
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -1307,7 +1357,7 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
   );
 }
 
-function MessageModal({ item, user, demo, onClose, onQueued }) {
+function MessageModal({ item, user, demo, timeZone, onClose, onQueued }) {
   const [messages, setMessages] = useState([]);
   const [attachments, setAttachments] = useState([]);
   const [body, setBody] = useState('');
@@ -1332,7 +1382,7 @@ function MessageModal({ item, user, demo, onClose, onQueued }) {
     setAttachments(nextAttachments);
   }, [demo, item]);
 
-  useEffect(() => { load().catch((error) => Alert.alert('Messages unavailable', error.message)); }, [load]);
+  useEffect(() => { load().catch((error) => Alert.alert(tr("Messages unavailable"), error.message)); }, [load]);
 
   async function submit() {
     const text = body.trim();
@@ -1362,12 +1412,12 @@ function MessageModal({ item, user, demo, onClose, onQueued }) {
           });
           onQueued?.(summary);
           setBody('');
-          Alert.alert('Queued offline', 'Message will send automatically when online.');
+          Alert.alert(tr("Queued offline"), tr("Message will send automatically when online."));
         } catch (queueErr) {
-          Alert.alert('Queue limit reached', queueErr.message);
+          Alert.alert(tr("Queue limit reached"), queueErr.message);
         }
       } else {
-        Alert.alert('Message not sent', error.message);
+        Alert.alert(tr("Message not sent"), error.message);
       }
     } finally { setBusy(false); }
   }
@@ -1376,7 +1426,7 @@ function MessageModal({ item, user, demo, onClose, onQueued }) {
     <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.messageScreen}>
         <View style={styles.reportHeader}>
-          <Pressable onPress={onClose}><Text style={styles.cancelText}>Close</Text></Pressable>
+          <Pressable onPress={onClose}><Text style={styles.cancelText}>{tr("Close")}</Text></Pressable>
           <View style={styles.messageHeaderCopy}>
             <Text numberOfLines={1} style={styles.reportHeaderTitle}>{item?.reference || 'Messages'}</Text>
             <Text numberOfLines={1} style={styles.messageHeaderAddress}>{item?.address}</Text>
@@ -1397,23 +1447,23 @@ function MessageModal({ item, user, demo, onClose, onQueued }) {
               <View key={message.id} style={[styles.mobileMessage, own && styles.mobileMessageOwn, message.visibility === 'internal' && styles.mobileMessageInternal]}>
                 <View style={styles.mobileMessageMeta}>
                   <Text style={styles.mobileMessageAuthor}>{message.author.displayName}</Text>
-                  <Text style={styles.mobileMessageTime}>{message.visibility === 'internal' ? 'Internal · ' : ''}{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+                  <Text style={styles.mobileMessageTime}>{message.visibility === 'internal' ? 'Internal · ' : ''}{new Date(message.createdAt).toLocaleTimeString(getMobileLanguage(), { timeZone, hour: '2-digit', minute: '2-digit' })}</Text>
                 </View>
                 <Text style={styles.mobileMessageBody}>{message.body}</Text>
               </View>
             );
-          }) : <EmptyState title="No messages yet" text="Send an update to dispatch." />}
+          }) : <EmptyState title={tr("No messages yet")} text={tr("Send an update to dispatch.")} />}
         </ScrollView>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.mobileComposer}>
             {user.role !== 'resident' && (
               <View style={styles.visibilityRow}>
-                <Pressable onPress={() => setVisibility('shared')} style={[styles.visibilityChoice, visibility === 'shared' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>Customer update</Text></Pressable>
-                <Pressable onPress={() => setVisibility('internal')} style={[styles.visibilityChoice, visibility === 'internal' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>Internal crew/staff</Text></Pressable>
+                <Pressable onPress={() => setVisibility('shared')} style={[styles.visibilityChoice, visibility === 'shared' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>{tr("Customer update")}</Text></Pressable>
+                <Pressable onPress={() => setVisibility('internal')} style={[styles.visibilityChoice, visibility === 'internal' && styles.visibilityChoiceActive]}><Text style={styles.visibilityText}>{tr("Internal crew/staff")}</Text></Pressable>
               </View>
             )}
-            <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder="Write a message" placeholderTextColor={colors.muted} style={styles.messageInput} />
-            <PrimaryButton title="Send message" onPress={submit} disabled={busy || !body.trim()} />
+            <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder={tr("Write a message")} placeholderTextColor={colors.muted} style={styles.messageInput} />
+            <PrimaryButton title={tr("Send message")} onPress={submit} disabled={busy || !body.trim()} />
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -1421,13 +1471,12 @@ function MessageModal({ item, user, demo, onClose, onQueued }) {
   );
 }
 
-function SupportScreen({ user, demo }) {
+function SupportScreen({ user, demo, timeZone }) {
   const [thread, setThread] = useState(null);
   const [messages, setMessages] = useState([]);
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-
   const load = useCallback(async () => {
     if (demo) {
       const demoThread = { id: 'demo-support', status: 'open' };
@@ -1451,7 +1500,7 @@ function SupportScreen({ user, demo }) {
   }, [demo]);
 
   useEffect(() => {
-    load().catch((error) => { setLoading(false); Alert.alert('Support unavailable', error.message); });
+    load().catch((error) => { setLoading(false); Alert.alert(tr("Support unavailable"), error.message); });
     if (demo) return undefined;
     const timer = setInterval(() => load().catch(() => {}), 10_000);
     return () => clearInterval(timer);
@@ -1474,7 +1523,7 @@ function SupportScreen({ user, demo }) {
       }
       setBody('');
     } catch (error) {
-      Alert.alert('Message not sent', error.message);
+      Alert.alert(tr("Message not sent"), error.message);
     } finally { setBusy(false); }
   }
 
@@ -1482,12 +1531,12 @@ function SupportScreen({ user, demo }) {
     <View style={styles.supportScreen}>
       <View style={styles.supportHeader}>
         <View>
-          <Text style={styles.pageTitle}>Dispatch support</Text>
-          <Text style={styles.pageCopy}>General water service questions</Text>
+          <Text style={styles.pageTitle}>{tr("Dispatch support")}</Text>
+          <Text style={styles.pageCopy}>{tr("General water service questions")}</Text>
         </View>
         <View style={styles.supportState}>
           <View style={styles.liveDot} />
-          <Text style={styles.supportStateText}>{thread?.status === 'closed' ? 'Closed' : 'Open'}</Text>
+          <Text style={styles.supportStateText}>{thread?.status === 'closed' ? tr("Closed") : 'Open'}</Text>
         </View>
       </View>
       <ScrollView style={styles.supportMessageScroll} contentContainerStyle={styles.messageList}>
@@ -1497,33 +1546,33 @@ function SupportScreen({ user, demo }) {
             <View key={message.id} style={[styles.mobileMessage, own && styles.mobileMessageOwn]}>
               <View style={styles.mobileMessageMeta}>
                 <Text style={styles.mobileMessageAuthor}>{message.author.displayName}</Text>
-                <Text style={styles.mobileMessageTime}>{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+                <Text style={styles.mobileMessageTime}>{new Date(message.createdAt).toLocaleTimeString(getMobileLanguage(), { timeZone, hour: '2-digit', minute: '2-digit' })}</Text>
               </View>
               <Text style={styles.mobileMessageBody}>{message.body}</Text>
             </View>
           );
-        }) : <EmptyState title="Start a conversation" text="Ask dispatch about service, meters, or outages." />}
+        }) : <EmptyState title={tr("Start a conversation")} text={tr("Ask dispatch about service, meters, or outages.")} />}
       </ScrollView>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.mobileComposer}>
-          <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder="Write to dispatch" placeholderTextColor={colors.muted} style={styles.messageInput} />
-          <PrimaryButton title="Send message" onPress={submit} disabled={busy || loading || !body.trim()} />
+          <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder={tr("Write to dispatch")} placeholderTextColor={colors.muted} style={styles.messageInput} />
+          <PrimaryButton title={tr("Send message")} onPress={submit} disabled={busy || loading || !body.trim()} />
         </View>
       </KeyboardAvoidingView>
     </View>
   );
 }
 
-function NotificationsScreen({ notifications, onOpen, onReadAll }) {
+function NotificationsScreen({ notifications, timeZone, onOpen, onReadAll }) {
   const unread = notifications.filter((item) => !item.read).length;
   return (
     <ScrollView contentContainerStyle={styles.screenContent}>
       <View style={styles.notificationsHeader}>
         <View>
-          <Text style={styles.pageTitle}>Notifications</Text>
+          <Text style={styles.pageTitle}>{tr("Notifications")}</Text>
           <Text style={styles.pageCopy}>{unread ? `${unread} unread update${unread === 1 ? '' : 's'}` : 'All caught up.'}</Text>
         </View>
-        {unread > 0 && <Pressable onPress={onReadAll}><Text style={styles.sectionAction}>Mark all read</Text></Pressable>}
+        {unread > 0 && <Pressable onPress={onReadAll}><Text style={styles.sectionAction}>{tr("Mark all read")}</Text></Pressable>}
       </View>
       {notifications.length ? notifications.map((item) => (
         <Pressable key={item.id} onPress={() => onOpen(item)} style={[styles.notificationItem, !item.read && styles.notificationItemUnread]}>
@@ -1531,12 +1580,12 @@ function NotificationsScreen({ notifications, onOpen, onReadAll }) {
           <View style={styles.notificationCopy}>
             <View style={styles.notificationTop}>
               <Text style={styles.notificationTitle}>{item.title}</Text>
-              <Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
+              <Text style={styles.notificationTime}>{new Date(item.createdAt).toLocaleString(getMobileLanguage(), { timeZone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
             </View>
             <Text style={styles.notificationBody}>{item.body}</Text>
           </View>
         </Pressable>
-      )) : <EmptyState title="No notifications" text="Updates and outage alerts will appear here." />}
+      )) : <EmptyState title={tr("No notifications")} text={tr("Updates and outage alerts will appear here.")} />}
     </ScrollView>
   );
 }
@@ -1550,7 +1599,7 @@ function BottomNav({ role, active, onChange, unread = 0 }) {
       {tabs.map(([key, label]) => (
         <Pressable key={key} onPress={() => onChange(key)} style={styles.navTab}>
           <View style={[styles.navPill, active === key && styles.navPillActive]}>
-            <Text style={[styles.navText, active === key && styles.navTextActive]}>{label}</Text>
+            <Text style={[styles.navText, active === key && styles.navTextActive]}>{tr(label)}</Text>
             {key === 'alerts' && unread > 0 && (
               <View style={styles.navBadge}><Text style={styles.navBadgeText}>{Math.min(unread, 99)}</Text></View>
             )}
@@ -1561,7 +1610,7 @@ function BottomNav({ role, active, onChange, unread = 0 }) {
   );
 }
 
-function MainApp({ user, demo, onExit, onReauthenticated }) {
+function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganizationLanguage }) {
   const [tab, setTab] = useState(user.role === 'resident' ? 'home' : 'jobs');
   const [orders, setOrders] = useState(demo ? (user.role === 'resident' ? demoResidentOrders : demoCrewOrders) : []);
   const [outages, setOutages] = useState(demo ? demoOutages : []);
@@ -1580,8 +1629,10 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
     entityType: 'work_order', entityId: (user.role === 'resident' ? demoResidentOrders : demoCrewOrders)[0]?.id || '',
     read: false, createdAt: new Date(Date.now() - 18 * 60_000).toISOString()
   }] : []);
-  const [serviceArea, setServiceArea] = useState(CITY_NAME);
+  const [serviceArea, setServiceArea] = useState(user.organization?.name || CITY_NAME);
   const [timeZone, setTimeZone] = useState('UTC');
+  const [reportCategories, setReportCategories] = useState([]);
+  const [connected, setConnected] = useState(!user.offlineBoot);
   const isResident = user.role === 'resident';
 
   const refreshQueueSummary = useCallback(async () => {
@@ -1613,8 +1664,9 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
       setSessionExpired(true);
       return;
     }
-    const [nextOrders, nextOutages, nextNotifications, workspaceSettings] = await Promise.all([
-      getWorkOrders(), getOutages(), getNotifications(), getWorkspaceSettings()
+    const [nextOrders, nextOutages, nextNotifications, workspaceSettings, nextCategories] = await Promise.all([
+      getWorkOrders(), getOutages(), getNotifications(), getWorkspaceSettings(),
+      isResident ? getReportCategories() : Promise.resolve([])
     ]);
     const queuedOrders = isResident
       ? (outbox.items || []).filter((i) => !i.createdOrderId).map((item) => ({
@@ -1625,9 +1677,13 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
     setOrders([...queuedOrders, ...nextOrders]);
     setOutages(nextOutages);
     setNotifications(nextNotifications);
+    setReportCategories(nextCategories);
+    setConnected(true);
+    if (workspaceSettings?.defaultLanguage) onOrganizationLanguage(workspaceSettings.defaultLanguage);
+    void writeOperationsCache({ orders: nextOrders.slice(0, 30), outages: nextOutages.slice(0, 12), workspaceSettings, reportCategories: nextCategories });
     if (workspaceSettings?.name) setServiceArea(workspaceSettings.name);
     setTimeZone(workspaceSettings?.timezone || 'UTC');
-  }, [demo, isResident, refreshQueueSummary, sessionExpired]);
+  }, [demo, isResident, onOrganizationLanguage, refreshQueueSummary, sessionExpired]);
 
   useEffect(() => {
     load().catch((error) => {
@@ -1638,13 +1694,27 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
         return;
       }
       refreshQueueSummary().catch(() => {});
-      if (!isNetworkFailure(error)) Alert.alert('Sync failed', error.message);
+      if (!isNetworkFailure(error)) {
+        Alert.alert(tr("Sync failed"), error.message);
+      } else {
+        setConnected(false);
+        readOperationsCache().then((cached) => {
+          if (!cached) return;
+          setOrders(cached.orders || []);
+          setOutages(cached.outages || []);
+          setReportCategories(cached.reportCategories || []);
+          setServiceArea(cached.workspaceSettings?.name || user.organization?.name || CITY_NAME);
+          setTimeZone(cached.workspaceSettings?.timezone || 'UTC');
+          if (cached.workspaceSettings?.defaultLanguage) onOrganizationLanguage(cached.workspaceSettings.defaultLanguage);
+        });
+      }
     });
-  }, [load, refreshQueueSummary]);
+  }, [load, onOrganizationLanguage, refreshQueueSummary, user.organization?.name]);
   useEffect(() => {
     if (demo) return undefined;
     const timer = setInterval(() => load().catch((error) => {
       if (error?.status === 401) setSessionExpired(true);
+      if (isNetworkFailure(error)) setConnected(false);
     }), 10_000);
     return () => clearInterval(timer);
   }, [demo, load]);
@@ -1705,7 +1775,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
             updatedAt: queued.queuedAt, attachmentCount: attachment ? 1 : 0
           }, ...current]);
         }
-        Alert.alert('Saved offline', 'This report is stored safely and will synchronize automatically when connection returns.');
+        Alert.alert(tr("Saved offline"), tr("This report is stored safely and will synchronize automatically when connection returns."));
       }
     }
   }
@@ -1724,7 +1794,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
     } catch (error) {
       if (error.status === 409 && error.current) {
         Alert.alert(
-          'Work order updated by dispatch',
+          tr("Work order updated by dispatch"),
           `Current status is "${statusLabels[error.current.status] || error.current.status}". Reloading latest job state.`
         );
         await load();
@@ -1737,12 +1807,12 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
             payload
           });
           setSyncSummary(summary);
-          Alert.alert('Queued offline', 'Status change saved locally and will sync when connection returns.');
+          Alert.alert(tr("Queued offline"), tr("Status change saved locally and will sync when connection returns."));
         } catch (queueErr) {
-          Alert.alert('Queue limit reached', queueErr.message);
+          Alert.alert(tr("Queue limit reached"), queueErr.message);
         }
       } else {
-        Alert.alert('Could not update status', error.message);
+        Alert.alert(tr("Could not update status"), error.message);
       }
     }
   }
@@ -1750,10 +1820,10 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
   function confirmSignOut() {
     if (!demo && ((syncSummary?.totalCount || 0) > 0 || syncSummary?.storageCorrupted)) {
       Alert.alert(
-        'Unsynchronized work on device',
+        tr("Unsynchronized work on device"),
         `You have ${syncSummary.totalCount || 0} unsynchronized item${syncSummary.totalCount === 1 ? '' : 's'}. You can keep them safely isolated for your next sign-in or permanently discard them.`,
         [
-          { text: 'Cancel', style: 'cancel' },
+          { text: tr("Cancel"), style: 'cancel' },
           { text: 'Sign out & keep queued work', onPress: () => onExit({ unsyncedPolicy: 'preserve' }) },
           { text: 'Sign out & discard', style: 'destructive', onPress: () => onExit({ unsyncedPolicy: 'discard_confirmed' }) }
         ]
@@ -1795,9 +1865,9 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
         });
       }
       setLocationSharing(true);
-      Alert.alert('GPS shift tracking active', demo ? 'Demo mode does not transmit coordinates.' : 'Authorized dispatchers can view your shift position until you stop sharing.');
+      Alert.alert(tr("GPS shift tracking active"), demo ? 'Demo mode does not transmit coordinates.' : 'Authorized dispatchers can view your shift position until you stop sharing.');
     } catch (error) {
-      Alert.alert('Location unavailable', error.message);
+      Alert.alert(tr("Location unavailable"), error.message);
     }
   }
 
@@ -1817,7 +1887,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
   }
 
   async function readAllNotifications() {
-    if (!demo) await markAllNotificationsRead().catch((error) => Alert.alert('Notifications unavailable', error.message));
+    if (!demo) await markAllNotificationsRead().catch((error) => Alert.alert(tr("Notifications unavailable"), error.message));
     setNotifications((current) => current.map((item) => ({ ...item, read: true })));
   }
 
@@ -1855,20 +1925,20 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
         )}
         {isResident && tab === 'requests' && (
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
-            <Text style={styles.pageTitle}>My reports</Text>
-            <Text style={styles.pageCopy}>Status updates and dispatch messages for your service reports.</Text>
+            <Text style={styles.pageTitle}>{tr("My reports")}</Text>
+            <Text style={styles.pageCopy}>{tr("Status updates and dispatch messages for your service reports.")}</Text>
             <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={() => setQueueModalOpen(true)} onReauth={() => setReauthOpen(true)} />
-            {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title="No reports yet" text="Tap Report on the Home tab to submit an issue." />}
+            {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title={tr("No reports yet")} text={tr("Tap Report on the Home tab to submit an issue.")} />}
           </ScrollView>
         )}
         {tab === 'outages' && (
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
-            <Text style={styles.pageTitle}>Service outages</Text>
-            <Text style={styles.pageCopy}>Active, planned, and recently restored interruptions.</Text>
-            {outages.length ? outages.map((item) => <OutageCard key={item.id} item={item} timeZone={timeZone} />) : <EmptyState title="No active outages" text="Normal water service across monitored areas." />}
+            <Text style={styles.pageTitle}>{tr("Service outages")}</Text>
+            <Text style={styles.pageCopy}>{tr("Active, planned, and recently restored interruptions.")}</Text>
+            {outages.length ? outages.map((item) => <OutageCard key={item.id} item={item} timeZone={timeZone} />) : <EmptyState title={tr("No active outages")} text={tr("Normal water service across monitored areas.")} />}
           </ScrollView>
         )}
-        {isResident && tab === 'support' && <SupportScreen user={user} demo={demo} />}
+        {isResident && tab === 'support' && <SupportScreen user={user} demo={demo} timeZone={timeZone} />}
         {!isResident && tab === 'jobs' && (
           <CrewJobs
             orders={orders}
@@ -1885,22 +1955,24 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
             onRefresh={refresh}
           />
         )}
-        {tab === 'alerts' && <NotificationsScreen notifications={notifications} onOpen={openNotification} onReadAll={readAllNotifications} />}
-        {tab === 'account' && <Account user={user} demo={demo} onSignOut={confirmSignOut} />}
+        {tab === 'alerts' && <NotificationsScreen notifications={notifications} timeZone={timeZone} onOpen={openNotification} onReadAll={readAllNotifications} />}
+        {tab === 'account' && <Account user={user} demo={demo} onSignOut={confirmSignOut} onLanguage={onLanguage} connected={connected} />}
       </View>
       <BottomNav role={user.role} active={tab} onChange={setTab} unread={notifications.filter((item) => !item.read).length} />
       <ReportModal
         visible={reporting}
+        demo={demo}
+        configuredCategories={reportCategories}
         outages={outages}
         onClose={() => setReporting(false)}
         onSubmit={submitReport}
         onLogOutageEnquiry={async (outageId, addr, note) => {
           if (demo) {
-            Alert.alert('Enquiry logged', 'Your address has been registered against the active outage.');
+            Alert.alert(tr("Enquiry logged"), tr("Your address has been registered against the active outage."));
             return;
           }
           await logOutageEnquiry(outageId, { source: 'mobile', address: addr, note: note || 'Resident confirmed no water during active outage' });
-          Alert.alert('Enquiry logged', 'Dispatch has logged your enquiry on the active outage and will update you on restoration.');
+          Alert.alert(tr("Enquiry logged"), tr("Dispatch has logged your enquiry on the active outage and will update you on restoration."));
           await load();
         }}
       />
@@ -1938,7 +2010,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
           load({ forceFlush: true }).catch(() => {});
         }}
       />
-      <MessageModal item={messageItem} user={user} demo={demo} onClose={() => setMessageItem(null)} onQueued={setSyncSummary} />
+      <MessageModal timeZone={timeZone} item={messageItem} user={user} demo={demo} onClose={() => setMessageItem(null)} onQueued={setSyncSummary} />
     </SafeAreaView>
   );
 }
@@ -1948,6 +2020,15 @@ export default function App() {
   const [demo, setDemo] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [language, setLanguage] = useState('en');
+  const [overrideLanguage, setOverrideLanguage] = useState('');
+  setMobileLanguage(overrideLanguage || user?.preferredLanguage || language);
+  const organizationLanguage = useCallback((next) => setLanguage(next === 'ru' ? 'ru' : 'en'), []);
+
+  async function chooseLanguage(next) {
+    setOverrideLanguage(next);
+    if (!demo && user) await updatePreferredLanguage(next).catch(() => {});
+  }
 
   useEffect(() => {
     restoreSession().then((restored) => { if (restored) setUser(restored); }).finally(() => setLoading(false));
@@ -1963,7 +2044,7 @@ export default function App() {
       await stopSharingOperationalLocation().catch(() => {});
       await signOut(options);
     }
-    setUser(null); setDemo(false);
+    setUser(null); setDemo(false); setLanguage('en'); setOverrideLanguage('');
   }
 
   return (
@@ -1973,14 +2054,14 @@ export default function App() {
       ) : user ? (
         user.mustChangePassword && !demo
           ? <RequiredPasswordChange user={user} onComplete={setUser} onSignOut={handleExit} />
-          : <MainApp user={user} demo={demo} onExit={handleExit} onReauthenticated={setUser} />
+          : <MainApp key={user.organization?.id + ':' + user.id} user={user} demo={demo} onExit={handleExit} onReauthenticated={setUser} onLanguage={chooseLanguage} onOrganizationLanguage={organizationLanguage} />
       ) : (
         <>
-          <Welcome onConnect={() => setAuthOpen(true)} onDemo={(role) => {
+          <Welcome onLanguage={chooseLanguage} onConnect={() => setAuthOpen(true)} onDemo={(role) => {
             setDemo(true);
             setUser({ id: `demo-${role}`, role, displayName: role === 'crew' ? 'Central Repair Crew' : 'Demo Resident' });
           }} />
-          <AuthModal visible={authOpen} onClose={() => setAuthOpen(false)} onAuthenticated={(authenticated) => { setDemo(false); setUser(authenticated); }} />
+          <AuthModal visible={authOpen} onClose={() => setAuthOpen(false)} onAuthenticated={(authenticated) => { setDemo(false); setOverrideLanguage(''); setLanguage('en'); setUser(authenticated); }} />
         </>
       )}
     </SafeAreaProvider>
@@ -1998,6 +2079,7 @@ const styles = StyleSheet.create({
   brandName: { fontSize: 16, fontWeight: '700', color: colors.text, letterSpacing: -0.3 },
   brandCaption: { fontSize: 11, color: colors.muted },
   welcome: { padding: 24, gap: 18 },
+  languageRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   welcomeServicePanel: { backgroundColor: colors.panel, borderRadius: 10, borderWidth: 1, borderColor: colors.border, padding: 20, gap: 12 },
   welcomeEyebrow: { fontSize: 11, fontWeight: '700', color: colors.accent, letterSpacing: 0.6 },
   welcomeTitle: { fontSize: 24, fontWeight: '700', color: colors.text, letterSpacing: -0.5 },

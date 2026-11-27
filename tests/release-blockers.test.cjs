@@ -1050,17 +1050,19 @@ test('Edge-3: Per-user isolated mobile queues prevent logout/account-switch data
     const asyncStorage = createFileAsyncStorage(path.join(directory, 'mobile-multiuser.json'));
 
     let delayNextPatch = false;
+    let offline = false;
     let patchStartedResolve;
     const patchStarted = new Promise((r) => { patchStartedResolve = r; });
     let releasePatch;
     const patchGate = new Promise((r) => { releasePatch = r; });
     const authHeadersSeenByPatch = [];
 
-    const client = createMobileSessionClient({
+    const openMobileClient = () => createMobileSessionClient({
       apiUrl: baseUrl,
       secureStore,
       asyncStorage,
       fetchImpl: async (url, options = {}) => {
+        if (offline) throw new Error('QA connection interrupted');
         if (delayNextPatch && String(url).includes(`/api/work-orders/${woA.body.id}`) && options.method === 'PATCH') {
           authHeadersSeenByPatch.push(options.headers?.Authorization || '');
           delayNextPatch = false;
@@ -1072,7 +1074,15 @@ test('Edge-3: Per-user isolated mobile queues prevent logout/account-switch data
     });
 
     // 1. Crew A signs in and queues offline update
+    const client = openMobileClient();
     await client.signIn('crew-a@test.local', pass);
+    const snapshot = { orders: [{ ...woA.body, address: 'Ленина 19' }] };
+    await client.writeOperationsCache(snapshot);
+    offline = true;
+    const restarted = openMobileClient();
+    assert.equal((await restarted.restoreSession()).offlineBoot, true);
+    assert.deepEqual(await restarted.readOperationsCache(), snapshot);
+    offline = false;
     await client.getQueueManager().enqueueCrewUpdate({
       kind: 'work_order_patch',
       workOrderId: woA.body.id,
@@ -1097,6 +1107,7 @@ test('Edge-3: Per-user isolated mobile queues prevent logout/account-switch data
 
     // 4. Crew B signs in -> Crew B sees ZERO items from Crew A, and Crew A's isolated queue is NOT wiped
     await client.signIn('crew-b@test.local', pass);
+    assert.equal(await client.readOperationsCache(), null);
     const sumB = await client.getQueueManager().getCrewSummary();
     assert.equal(sumB.totalCount, 0, 'Crew B must never see Crew A queued work');
     await client.signOut({ unsyncedPolicy: 'preserve' });

@@ -5,6 +5,9 @@ const PROFILE_KEY = 'aquaops.mobile.profile';
 const PUSH_TOKEN_KEY = 'aquaops.mobile.push-token';
 const LEGACY_REPORT_KEY = 'aquaops.mobile.report-outbox';
 const LEGACY_CREW_KEY = 'aquaops.mobile.crew-outbox';
+const CACHE_PREFIX = 'aquaops.mobile.operations.v1.';
+const CACHE_HOURS = 24;
+const CACHE_CHUNKS = 120;
 
 function sanitizeScopePart(value) {
   return String(value || '').trim().replace(/[^A-Za-z0-9._-]/g, '_');
@@ -22,6 +25,16 @@ function createMobileSessionClient({
   secureStore,
   asyncStorage,
   fetchImpl = (...args) => fetch(...args),
+  uploadFetchImpl = fetchImpl,
+  makeAttachmentBody = (asset) => {
+    const form = new FormData();
+    form.append('file', {
+      uri: asset.uri,
+      name: asset.fileName || `report-${Date.now()}.jpg`,
+      type: asset.mimeType || 'image/jpeg'
+    });
+    return form;
+  },
   verifyAttachmentUri = null,
   queueOptions = {}
 }) {
@@ -31,6 +44,7 @@ function createMobileSessionClient({
   let activeScopeId = '';
   let authGeneration = 0;
   let activeQueueManager = null;
+  let cacheWrites = Promise.resolve();
 
   async function readCachedProfile() {
     try {
@@ -55,6 +69,87 @@ function createMobileSessionClient({
     }
   }
 
+  async function cacheManifest(key) {
+    const raw = await secureStore.getItemAsync(key);
+    const entry = raw ? JSON.parse(raw) : null;
+    return entry && /^[a-z0-9]+$/.test(entry.generation) && Number.isInteger(entry.count) &&
+      entry.count > 0 && entry.count <= CACHE_CHUNKS ? entry : null;
+  }
+
+  async function removeCacheChunks(key, manifest) {
+    if (!manifest) return;
+    await Promise.all(Array.from({ length: manifest.count }, (_, i) =>
+      secureStore.deleteItemAsync(`${key}.${manifest.generation}.${i}`).catch(() => {})));
+  }
+
+  function cacheKey() {
+    return activeScopeId ? CACHE_PREFIX + activeScopeId : '';
+  }
+
+  async function readCache(key) {
+    try {
+      if (!key) return null;
+      const entry = await cacheManifest(key);
+      if (!entry || Date.now() - entry.savedAt > CACHE_HOURS * 3_600_000 || entry.baseUrl !== baseUrl) return null;
+      const chunks = await Promise.all(Array.from({ length: entry.count }, (_, i) =>
+        secureStore.getItemAsync(`${key}.${entry.generation}.${i}`)));
+      return chunks.every((chunk) => typeof chunk === 'string') ? JSON.parse(chunks.join('')) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeOperationsCache(update) {
+    const key = cacheKey();
+    const version = authGeneration;
+    if (!key || !activeToken) return Promise.resolve();
+    cacheWrites = cacheWrites.then(async () => {
+      if (version !== authGeneration) return;
+      const before = await cacheManifest(key);
+      const existing = await readCache(key);
+      const data = { ...existing, ...update };
+      if (update.checklists) {
+        const checklists = { ...existing?.checklists, ...update.checklists };
+        data.checklists = Object.fromEntries(Object.entries(checklists).slice(-20));
+      }
+      const characters = Array.from(JSON.stringify(data));
+      const count = Math.ceil(characters.length / 500);
+      if (count > CACHE_CHUNKS) return;
+      const generation = Date.now().toString(36) + Math.random().toString(36).slice(2);
+      const entry = { count, generation, savedAt: Date.now(), baseUrl };
+      const access = { keychainAccessible: secureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+      try {
+        await Promise.all(Array.from({ length: count }, (_, i) => secureStore.setItemAsync(
+          `${key}.${generation}.${i}`, characters.slice(i * 500, (i + 1) * 500).join(''), access
+        )));
+        if (version !== authGeneration) {
+          await removeCacheChunks(key, entry);
+          return;
+        }
+        await secureStore.setItemAsync(key, JSON.stringify(entry), access);
+        await removeCacheChunks(key, before);
+      } catch {
+        await removeCacheChunks(key, entry);
+      }
+    }).catch(() => {});
+    return cacheWrites;
+  }
+
+  async function readOperationsCache() {
+    const version = authGeneration;
+    const data = await readCache(cacheKey());
+    return version === authGeneration ? data : null;
+  }
+
+  async function clearOperationsCache(key) {
+    if (!key) return;
+    await cacheWrites;
+    try {
+      await removeCacheChunks(key, await cacheManifest(key));
+      await secureStore.deleteItemAsync(key);
+    } catch { /* secure storage may be temporarily unavailable */ }
+  }
+
   async function rawRequest(path, options = {}, pinnedToken = null, pinnedAuthGen = null) {
     if (pinnedAuthGen !== null && pinnedAuthGen !== authGeneration) {
       const err = new Error('Authentication session changed before request could be sent.');
@@ -65,7 +160,8 @@ function createMobileSessionClient({
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
     let response;
     try {
-      response = await fetchImpl(`${baseUrl}${path}`, {
+      const send = isFormData ? uploadFetchImpl : fetchImpl;
+      response = await send(`${baseUrl}${path}`, {
         ...options,
         headers: {
           ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
@@ -85,6 +181,11 @@ function createMobileSessionClient({
       throw err;
     }
     const payload = await response.json().catch(() => ({}));
+    if (pinnedAuthGen !== null && pinnedAuthGen !== authGeneration) {
+      const err = new Error('Authentication session changed while reading the response.');
+      err.code = 'AUTH_BOUNDARY_CROSSED';
+      throw err;
+    }
     if (!response.ok) {
       const err = new Error(payload.error || `Request failed (${response.status}).`);
       err.status = response.status;
@@ -95,6 +196,14 @@ function createMobileSessionClient({
       throw err;
     }
     return payload;
+  }
+
+  function uploadAttachment(id, asset, key, pinnedToken = activeToken, pinnedGen = authGeneration) {
+    return rawRequest(`/api/work-orders/${encodeURIComponent(id)}/attachments`, {
+      method: 'POST',
+      body: makeAttachmentBody(asset),
+      headers: key ? { 'Idempotency-Key': key } : {}
+    }, pinnedToken, pinnedGen);
   }
 
   function makeScopedKeys(scopeId) {
@@ -142,19 +251,7 @@ function createMobileSessionClient({
             headers: idemp ? { 'Idempotency-Key': idemp } : {}
           }, pinnedToken, pinnedGen);
         },
-        uploadWorkOrderAttachment: (id, asset, key) => {
-          const form = new FormData();
-          form.append('file', {
-            uri: asset.uri,
-            name: asset.fileName || `report-${Date.now()}.jpg`,
-            type: asset.mimeType || 'image/jpeg'
-          });
-          return rawRequest(`/api/work-orders/${encodeURIComponent(id)}/attachments`, {
-            method: 'POST',
-            body: form,
-            headers: key ? { 'Idempotency-Key': key } : {}
-          }, pinnedToken, pinnedGen);
-        },
+        uploadWorkOrderAttachment: (id, asset, key) => uploadAttachment(id, asset, key, pinnedToken, pinnedGen),
         updateWorkOrder: (id, payload) => rawRequest(`/api/work-orders/${encodeURIComponent(id)}`, {
           method: 'PATCH',
           body: JSON.stringify(payload)
@@ -238,6 +335,7 @@ function createMobileSessionClient({
         // Suspend sync without destroying the user's isolated offline queue
         authGeneration += 1;
         activeToken = '';
+        await clearOperationsCache(cachedScope ? CACHE_PREFIX + cachedScope : '');
         await secureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
         if (cached && cachedScope) {
           activeProfile = cached;
@@ -262,6 +360,7 @@ function createMobileSessionClient({
   async function signIn(email, password) {
     // Advance authGeneration BEFORE switching so any in-flight flush from a previous session aborts safely
     const previousManager = activeQueueManager;
+    const previousKey = cacheKey();
     const payload = await rawRequest('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password })
@@ -277,6 +376,7 @@ function createMobileSessionClient({
     });
     const nextProfile = { ...payload.user, organization: payload.organization, sessionExpired: false };
     const nextScope = scopeIdForProfile(nextProfile);
+    if (previousKey && previousKey !== CACHE_PREFIX + nextScope) await clearOperationsCache(previousKey);
     activeProfile = nextProfile;
     activeScopeId = nextScope;
     // Per-user isolated queues: switching accounts NEVER destroys the previous user's unsynced work and NEVER leaks it to the new user
@@ -303,6 +403,7 @@ function createMobileSessionClient({
     }
 
     const managerToDrain = activeQueueManager;
+    const previousKey = cacheKey();
     const tokenToRevoke = activeToken;
     // Immediately invalidate auth boundary so no in-flight flush can send or persist across logout
     authGeneration += 1;
@@ -311,6 +412,7 @@ function createMobileSessionClient({
     activeScopeId = '';
     activeQueueManager = null;
 
+    await clearOperationsCache(previousKey);
     if (managerToDrain) {
       await managerToDrain.waitForIdle().catch(() => {});
       if (unsyncedPolicy === 'discard_confirmed') {
@@ -334,12 +436,15 @@ function createMobileSessionClient({
   }
 
   return {
-    request: (path, options) => rawRequest(path, options),
+    request: (path, options) => rawRequest(path, options, activeToken, authGeneration),
+    uploadAttachment,
     getToken: () => activeToken,
     getActiveProfile: () => activeProfile,
     getActiveScopeId: () => activeScopeId,
     getQueueManager: requireQueueManager,
     getUnsyncedWorkSummary,
+    readOperationsCache,
+    writeOperationsCache,
     restoreSession,
     signIn,
     signOut

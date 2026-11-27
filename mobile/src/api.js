@@ -1,5 +1,8 @@
 import * as SecureStore from 'expo-secure-store';
+import { File } from 'expo-file-system';
+import { fetch as expoFetch } from 'expo/fetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import { createMobileSessionClient } from './session-client';
 
 export const API_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
@@ -9,6 +12,7 @@ const PUSH_TOKEN_KEY = 'aquaops.mobile.push-token';
 async function verifyLocalAttachmentUri(uri) {
   if (!uri) return false;
   try {
+    if (Platform.OS !== 'web') return new File(uri).exists;
     const res = await fetch(uri);
     return res.ok || res.status === 0;
   } catch {
@@ -16,17 +20,30 @@ async function verifyLocalAttachmentUri(uri) {
   }
 }
 
+const nativeUpload = Platform.OS === 'web' ? {} : {
+  uploadFetchImpl: expoFetch,
+  makeAttachmentBody(asset) {
+    const form = new FormData();
+    const file = new File(asset.uri);
+    form.append('file', file, asset.fileName || file.name);
+    return form;
+  }
+};
+
 const sessionClient = createMobileSessionClient({
   apiUrl: API_URL,
   secureStore: SecureStore,
   asyncStorage: AsyncStorage,
-  verifyAttachmentUri: verifyLocalAttachmentUri
+  verifyAttachmentUri: verifyLocalAttachmentUri,
+  ...nativeUpload
 });
 
 export const restoreSession = () => sessionClient.restoreSession();
 export const signIn = (email, password) => sessionClient.signIn(email, password);
 export const signOut = (options) => sessionClient.signOut(options);
 export const getUnsyncedWorkSummary = () => sessionClient.getUnsyncedWorkSummary();
+export const readOperationsCache = () => sessionClient.readOperationsCache();
+export const writeOperationsCache = (snapshot) => sessionClient.writeOperationsCache(snapshot);
 
 export const lookupOrganization = (slug) => sessionClient.request(
   `/api/organizations/${encodeURIComponent(String(slug || '').trim().toLowerCase())}`
@@ -42,12 +59,17 @@ export const changePassword = (currentPassword, newPassword) => sessionClient.re
 });
 
 export const getWorkOrders = () => sessionClient.request('/api/work-orders');
+export const getReportCategories = () => sessionClient.request('/api/categories');
 export const getOutages = () => sessionClient.request('/api/outages');
+export const findOutageForAddress = (address) => sessionClient.request(`/api/outages/for-address?address=${encodeURIComponent(address)}`);
 export const logOutageEnquiry = (outageId, payload) => sessionClient.request(
   `/api/outages/${encodeURIComponent(outageId)}/enquiries`,
   { method: 'POST', body: JSON.stringify(payload) }
 );
 export const getWorkspaceSettings = () => sessionClient.request('/api/workspace-settings');
+export const updatePreferredLanguage = (preferredLanguage) => sessionClient.request('/api/auth/preferences', {
+  method: 'PATCH', body: JSON.stringify({ preferredLanguage })
+});
 
 export const createWorkOrder = (payload, idempotencyKey = '') => {
   const key = idempotencyKey || payload.clientRequestId || payload.reference;
@@ -63,7 +85,16 @@ export const updateWorkOrder = (id, payload) => sessionClient.request(`/api/work
   body: JSON.stringify(payload)
 });
 
-export const getWorkOrderChecklist = (id) => sessionClient.request(`/api/work-orders/${encodeURIComponent(id)}/checklist`);
+export async function getWorkOrderChecklist(id) {
+  try {
+    const items = await sessionClient.request(`/api/work-orders/${encodeURIComponent(id)}/checklist`);
+    void writeOperationsCache({ checklists: { [id]: items } });
+    return items;
+  } catch (error) {
+    if (!error.isNetworkError) throw error;
+    return (await readOperationsCache())?.checklists?.[id] || [];
+  }
+}
 
 export const toggleWorkOrderChecklist = (workOrderId, itemId, completed, expectedRevision) => sessionClient.request(
   `/api/work-orders/${encodeURIComponent(workOrderId)}/checklist/${encodeURIComponent(itemId)}`,
@@ -92,19 +123,8 @@ export const attachmentImageSource = (id) => {
   };
 };
 
-export const uploadWorkOrderAttachment = (id, asset, idempotencyKey = '') => {
-  const form = new FormData();
-  form.append('file', {
-    uri: asset.uri,
-    name: asset.fileName || `report-${Date.now()}.jpg`,
-    type: asset.mimeType || 'image/jpeg'
-  });
-  return sessionClient.request(`/api/work-orders/${encodeURIComponent(id)}/attachments`, {
-    method: 'POST',
-    body: form,
-    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}
-  });
-};
+export const uploadWorkOrderAttachment = (id, asset, idempotencyKey = '') =>
+  sessionClient.uploadAttachment(id, asset, idempotencyKey);
 
 export const queueOfflineReport = (payload, attachment = null) => sessionClient.getQueueManager().enqueueReport(payload, attachment);
 export const flushOfflineReports = (options) => sessionClient.getQueueManager().flushReports(options);
