@@ -953,7 +953,8 @@ export async function exportOperationsAnalytics(format = 'csv', days = 30, filte
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     return;
   }
-  const qs = new URLSearchParams({ format, days: String(days) });
+  const lang = typeof localStorage !== 'undefined' ? (localStorage.getItem('aquaops.lang.v1') || 'en') : 'en';
+  const qs = new URLSearchParams({ format, days: String(days), lang });
   if (filters.priority && filters.priority !== 'all') qs.set('priority', filters.priority);
   if (filters.category && filters.category !== 'all') qs.set('category', filters.category);
   if (filters.district && filters.district !== 'all') qs.set('district', filters.district);
@@ -1207,41 +1208,60 @@ export async function queryPolygonAddresses(polygon) {
   return { count: matched.length, addresses: clone(matched) };
 }
 
-export async function getGisAddressContext({ address = '', lat = '', lng = '', district = '' } = {}) {
+function demoCanonKey(raw) {
+  const generic = new Set(['улица', 'ул', 'проспект', 'пр', 'просп', 'переулок', 'пер', 'бульвар', 'д', 'дом', 'street', 'ave']);
+  const tokens = String(raw || '').toLowerCase().replaceAll('ё', 'е').match(/[\p{L}\p{N}]+(?:\/[\p{L}\p{N}]+)?/gu) || [];
+  return tokens.filter((t) => !generic.has(t)).join(' ');
+}
+
+export async function getGisAddressContext({ address = '', lat = '', lng = '', district = '', gisAddressId = '' } = {}) {
   if (getSessionToken()) {
     const qs = new URLSearchParams();
     if (address) qs.set('address', address);
+    if (gisAddressId) qs.set('gisAddressId', gisAddressId);
     if (lat !== '') qs.set('lat', String(lat));
     if (lng !== '') qs.set('lng', String(lng));
     if (district) qs.set('district', district);
     return apiFetch(`/api/gis/address-context?${qs}`);
   }
-  const norm = String(address || '').toLowerCase().trim();
-  const catalogMatch = demoRudnyAddresses.find((a) => a.address.toLowerCase().includes(norm) || norm.includes(a.address.toLowerCase())) || null;
+  const canon = demoCanonKey(address);
+  const catalogMatch = demoRudnyAddresses.find((a) => (gisAddressId && a.externalId === gisAddressId) || (canon && demoCanonKey(a.address) === canon)) || null;
+  const effCanon = catalogMatch ? demoCanonKey(catalogMatch.address) : canon;
   const effDist = catalogMatch?.district || district;
-  const activeOutages = demoState.outages.filter((o) =>
-    ['active', 'scheduled'].includes(o.status) && (
-      o.address.toLowerCase().includes(norm) ||
-      (o.addresses || []).some((a) => a.address.toLowerCase().includes(norm)) ||
-      (effDist && (o.affectedDistricts || []).includes(effDist))
-    )
-  );
-  const matchingOrders = demoState.workOrders.filter((w) => w.address.toLowerCase().includes(norm) || norm.includes(w.address.toLowerCase()));
-  const incidents = (demoState.incidents || []).filter((i) => i.address.toLowerCase().includes(norm) || (effDist && i.district === effDist));
-  const nearbyAssets = demoState.assets.filter((a) => a.address.toLowerCase().includes(norm) || (effDist && a.district === effDist));
-  const serviceAccounts = demoState.serviceAccounts.filter((a) => a.serviceAddress.toLowerCase().includes(norm));
+  const activeOutages = [];
+  const restoredOutages = [];
+  for (const o of demoState.outages) {
+    if (!['active', 'scheduled'].includes(o.status)) continue;
+    const addrMatch = (o.addresses || []).find((a) => demoCanonKey(a.address) === effCanon);
+    if (addrMatch) {
+      if (addrMatch.restoredAt) restoredOutages.push({ ...o, buildingRestored: true, buildingRestoredAt: addrMatch.restoredAt });
+      else activeOutages.push({ ...o, matchScope: 'exact_building', buildingRestored: false });
+    } else if (!(o.addresses || []).length && demoCanonKey(o.address) === effCanon) {
+      activeOutages.push({ ...o, matchScope: 'exact_building', buildingRestored: false });
+    }
+  }
+  const matchingOrders = demoState.workOrders.filter((w) => effCanon && demoCanonKey(w.address) === effCanon);
+  const incidents = (demoState.incidents || []).filter((i) => (effCanon && demoCanonKey(i.address) === effCanon) || (effDist && i.district === effDist));
+  const nearbyAssets = demoState.assets.filter((a) => (effCanon && demoCanonKey(a.address) === effCanon) || (effDist && a.district === effDist));
+  const serviceAccounts = demoState.serviceAccounts.filter((a) => effCanon && demoCanonKey(a.serviceAddress) === effCanon);
   return clone({
     query: address,
+    matchType: catalogMatch ? 'exact_building' : 'unmatched',
+    ambiguous: false,
+    ambiguousMatches: [],
     catalogAddress: catalogMatch,
     location: catalogMatch ? { lat: catalogMatch.lat, lng: catalogMatch.lng } : null,
     district: effDist,
+    currentlyWithoutWater: activeOutages.some((o) => o.status === 'active'),
     activeOutages,
+    restoredOutages,
     activeWorkOrders: matchingOrders.filter((w) => !['resolved', 'closed'].includes(w.status)),
     recentComplaints: matchingOrders,
+    historical: { workOrders: matchingOrders.filter((w) => ['resolved', 'closed'].includes(w.status)), totalWorkOrders: matchingOrders.filter((w) => ['resolved', 'closed'].includes(w.status)).length, outages: restoredOutages, incidents: [] },
     incidents,
     nearbyAssets,
     serviceAccounts,
-    communications: (demoState.commThreads || []).filter((t) => (t.participantAddress || '').toLowerCase().includes(norm))
+    communications: (demoState.commThreads || []).filter((t) => effCanon && demoCanonKey(t.participantAddress) === effCanon)
   });
 }
 
@@ -1382,6 +1402,15 @@ export async function pollTelegramNow() {
   return { ingested: 0, message: 'Telegram is in local Demo mode. Configure a Bot API token in Administration to poll live updates.' };
 }
 
+export async function flushTelegramOutbox() {
+  if (getSessionToken()) return apiFetch('/api/integrations/telegram/flush-outbox', { method: 'POST' });
+  return { outbound: { dispatched: 0, failed: 0, retrying: 0, skipped: true } };
+}
+
+export async function fetchCommAttachmentBlob(attachmentId) {
+  return apiFetchBlob(`/api/communications/attachments/${encodeURIComponent(attachmentId)}/content`);
+}
+
 export async function getCurrentShift() {
   if (getSessionToken()) return apiFetch('/api/shifts/current');
   const activeOutages = demoState.outages.filter((o) => ['active', 'scheduled'].includes(o.status));
@@ -1422,8 +1451,13 @@ export async function submitShiftHandover(payload) {
   return clone(h);
 }
 
-export async function acknowledgeShiftHandover(id) {
-  if (getSessionToken()) return apiFetch(`/api/shifts/handovers/${encodeURIComponent(id)}/acknowledge`, { method: 'POST', body: '{}' });
+export async function acknowledgeShiftHandover(id, payload = {}) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/shifts/handovers/${encodeURIComponent(id)}/acknowledge`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
   const h = demoState.shifts.handovers.find((item) => item.id === id);
   if (h) { h.status = 'acknowledged'; h.incomingUserName = 'Елена Соколова (Нач. АДС)'; h.acknowledgedAt = new Date().toISOString(); persistDemoState(); }
   return clone(h);
@@ -1434,9 +1468,9 @@ export async function getShiftHandovers() {
   return clone(demoState.shifts.handovers || []);
 }
 
-export async function exportShiftHandover(id, format = 'csv') {
+export async function exportShiftHandover(id, format = 'csv', lang = 'en') {
   if (getSessionToken()) {
-    const blob = await apiFetchBlob(`/api/shifts/handovers/${encodeURIComponent(id)}/export?format=${format}`);
+    const blob = await apiFetchBlob(`/api/shifts/handovers/${encodeURIComponent(id)}/export?format=${format}&lang=${encodeURIComponent(lang)}`);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1506,9 +1540,59 @@ export async function getAssetHistory(assetId) {
   });
 }
 
-export async function getPmSchedules() {
-  if (getSessionToken()) return apiFetch('/api/pm-schedules');
+export async function getPmSchedules(status = 'all') {
+  if (getSessionToken()) {
+    const qs = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+    return apiFetch(`/api/pm-schedules${qs}`);
+  }
   return clone(demoState.pmSchedules || []);
+}
+
+export async function getPmCalendar(days = 60) {
+  if (getSessionToken()) return apiFetch(`/api/pm-schedules/calendar?days=${encodeURIComponent(String(days))}`);
+  const today = new Date().toISOString().slice(0, 10);
+  const scheds = clone(demoState.pmSchedules || []);
+  return {
+    today,
+    horizonEnd: new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10),
+    summary: {
+      totalSchedules: scheds.length,
+      activeSchedules: scheds.filter((s) => s.active).length,
+      pausedSchedules: scheds.filter((s) => !s.active).length,
+      cancelledSchedules: 0,
+      overdueCount: scheds.filter((s) => s.active && String(s.nextDueAt).slice(0, 10) < today).length,
+      dueTodayCount: scheds.filter((s) => s.active && String(s.nextDueAt).slice(0, 10) === today).length,
+      missedOccurrences: 0,
+      completedOccurrences: 0
+    },
+    overdue: scheds.filter((s) => s.active && String(s.nextDueAt).slice(0, 10) < today),
+    upcoming: scheds.filter((s) => s.active).map((s) => ({
+      scheduleId: s.id, assetId: s.assetId, assetCode: s.assetCode, assetName: s.assetName,
+      title: s.title, workType: s.workType || 'preventive', plannedDate: String(s.nextDueAt).slice(0, 10),
+      isOverdue: String(s.nextDueAt).slice(0, 10) < today, isDueToday: String(s.nextDueAt).slice(0, 10) === today
+    })),
+    history: []
+  };
+}
+
+export async function updatePmSchedule(scheduleId, payload) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/pm-schedules/${encodeURIComponent(scheduleId)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+  }
+  const sched = (demoState.pmSchedules || []).find((p) => p.id === scheduleId);
+  if (!sched) throw new Error('PM schedule not found.');
+  Object.assign(sched, payload);
+  if (payload.status) sched.active = payload.status === 'active';
+  persistDemoState();
+  return clone(sched);
+}
+
+export async function deleteCategory(id) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/admin/categories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+  demoState.categories = (demoState.categories || []).filter((c) => c.id !== id);
+  persistDemoState();
 }
 
 export async function createPmSchedule(assetId, payload) {

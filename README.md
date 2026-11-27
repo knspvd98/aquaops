@@ -1,6 +1,6 @@
 # AquaOps · Water Utility Operations Platform
 
-AquaOps is a full-stack operations platform for water supply (ХВС) and wastewater (водоотведение) utilities, grounded in **Rudny, Kazakhstan** while preserving strict multi-organization isolation. It combines a bilingual (**RU / EN**) Electron + Vite dispatcher workstation, an operational GIS canvas backed by real Rudny OpenStreetMap building data, an omnichannel Communication Center with Telegram Bot API integration, shift management & handover, CMMS work orders & preventive maintenance schedules, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v17`).
+AquaOps is a full-stack operations platform for water supply (ХВС) and wastewater (водоотведение) utilities, grounded in **Rudny, Kazakhstan** while preserving strict multi-organization isolation. It combines a bilingual (**RU / EN**) Electron + Vite dispatcher workstation, an operational GIS canvas backed by real Rudny OpenStreetMap building data, an omnichannel Communication Center with an operational Telegram Bot API service, hardened shift management & handover, CMMS work orders & full preventive maintenance lifecycle, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v18`).
 
 ![AquaOps Dispatch Desk — Rudny 360° address lookup, active outage alert, queue filters, clustered map, and contextual CMMS inspector](docs/assets/dispatch-desk.png)
 
@@ -65,14 +65,14 @@ flowchart LR
   Telegram["Telegram Bot API (Polling / Webhook)"] --> API
   API --> Domains["Domain Modules: Work Orders (CMMS), Incidents, Outages, Crews, Assets/PM, Comms, Shifts, Categories, Analytics, GIS"]
   Domains --> Policy["Tenant Isolation + RBAC + Mandatory Optimistic Concurrency"]
-  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v17)")]
+  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v18)")]
   API --> Push["Expo Push Service"]
   GIS["Rudny OpenStreetMap Catalog (3,121 buildings, ODbL 1.0)"] --> API
 ```
 
-Backend domain boundaries are decomposed under `server/domains/` (`auth`, `admin`, `work-orders`, `incidents`, `outages`, `crews`, `assets`, `service-accounts`, `messaging`, `telegram`, `shifts`, `categories`, `notifications`, `analytics`, `duplicate-detection`) and `server/gis/` with a thin composition root in [server/app.js](server/app.js).
+Backend domain boundaries are decomposed under `server/domains/` (`auth`, `admin`, `work-orders`, `incidents`, `outages`, `crews`, `assets`, `service-accounts`, `messaging`, `telegram`, `shifts`, `categories`, `notifications`, `analytics`, `duplicate-detection`) and `server/gis/` (`address-match`, `routes`, `import_addresses.py`) with a thin composition root in [server/app.js](server/app.js).
 
-SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v17`, consistent online backups) is suited for single-utility and pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) for operational boundaries and the PostgreSQL scaling path.
+SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v18`, consistent online backups) is suited for single-utility and pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md), and [docs/MOBILE_DEVICE_QA.md](docs/MOBILE_DEVICE_QA.md) for operational boundaries, physical mobile device QA, and the PostgreSQL scaling path.
 
 ## Quick start & Rudny operational demo
 
@@ -137,7 +137,7 @@ npm run database:backup -- /secure/backups/aquaops-backup.db
 ## Verification & quality checks
 
 ```bash
-npm run check                                       # ESLint + 31 API/domain/CMMS/GIS/Telegram/shift/migration tests + Vite build
+npm run check                                       # ESLint + 35 API/domain/CMMS/GIS/Telegram/shift/PM/acceptance/migration tests + Vite build
 npm run test:desk                                   # 3 Playwright E2E suites (lifecycle, onboarding/restart, 409 conflict recovery)
 npm run pack                                        # Unpacked Electron desktop app bundle (host OS)
 cd mobile && ./node_modules/.bin/expo-doctor && ./node_modules/.bin/expo export --platform android --output-dir dist-android

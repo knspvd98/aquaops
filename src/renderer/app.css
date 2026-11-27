@@ -204,7 +204,9 @@ a:hover { text-decoration: underline; }
   padding: 6px 8px;
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.04);
+  min-width: 0;
 }
+.sync-card > div { min-width: 0; overflow: hidden; flex: 1; }
 .sync-card i {
   width: 7px;
   height: 7px;
@@ -212,7 +214,7 @@ a:hover { text-decoration: underline; }
   border-radius: 50%;
   background: #5EC2A3;
 }
-.sync-card strong { display: block; font-size: 11px; color: #FFFFFF; }
+.sync-card strong { display: block; font-size: 11px; color: #FFFFFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-card small { display: block; font-size: 10px; color: var(--nav-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .profile-button {
@@ -227,10 +229,12 @@ a:hover { text-decoration: underline; }
   color: inherit;
   text-align: left;
   cursor: pointer;
+  min-width: 0;
 }
+.profile-button > div { min-width: 0; overflow: hidden; flex: 1; }
 .profile-button:hover { background: var(--nav-hover); }
 .profile-button strong { display: block; font-size: 11.5px; color: #FFFFFF; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.profile-button small { display: block; font-size: 10px; color: var(--nav-muted); text-transform: capitalize; }
+.profile-button small { display: block; font-size: 10px; color: var(--nav-muted); text-transform: capitalize; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar {
   width: 28px;
   height: 28px;
@@ -1614,8 +1618,11 @@ td small { display: block; color: var(--muted); font-size: 11px; }
 .shifts-banner p { margin: 0; color: var(--muted); font-size: 12.5px; }
 .shifts-snapshot-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+}
+@media (max-width: 960px) {
+  .shifts-snapshot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .shift-kpi {
   background: var(--surface);
@@ -1735,3 +1742,55 @@ td small { display: block; color: var(--muted); font-size: 11px; }
   .comm-context { display: none; }
   .shifts-columns, .admin-extras-grid { grid-template-columns: 1fr; }
 }
+
+/* Visual polish & operational component refinements */
+.topbar__title { min-width: 0; overflow: hidden; }
+.topbar__title h1,
+.topbar__title p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+.comm-tg-health { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.comm-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+.addr360-ambiguous { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.addr360-restored {
+  margin-top: 8px; padding: 8px 10px; border-radius: var(--radius-sm);
+  background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; font-size: 12px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+
+.pm-tabs {
+  display: flex; gap: 4px; padding: 8px 14px 0; border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.pm-tabs button {
+  padding: 6px 11px; border: 0; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
+  cursor: pointer; border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+.pm-tabs button.is-active {
+  color: var(--accent); border-bottom-color: var(--accent); background: var(--surface-subtle);
+}
+.pm-auto-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted-strong); }
+
+.account-report-history__header {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px;
+}
+.account-report-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 12px; width: 100%; padding: 8px 10px; text-align: left;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface-subtle); cursor: pointer; margin-bottom: 6px;
+}
+.account-report-row:hover { border-color: var(--accent); background: var(--surface); }
+.billing-boundary-note {
+  padding: 8px 10px; border-radius: var(--radius-sm); font-size: 12px;
+  background: #FEF3C7; border: 1px solid #FDE68A; color: #92400E; margin: 8px 0 12px;
+}
+.account-meter-section {
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.meter-reading-form {
+  display: flex; gap: 8px; align-items: center; margin: 8px 0;
+}
+.meter-reading-form input { flex: 1; min-width: 110px; }
+.account-service-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }

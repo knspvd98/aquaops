@@ -1,6 +1,6 @@
 import { getRelatedReports, logRelatedReport } from './data-store.js';
 
-export const reportLogMarkup = `<details class="report-log"><summary>Related resident reports</summary>
+export const reportLogMarkup = `<details class="report-log"><summary data-i18n="desk.relatedReports">Related resident reports</summary>
   <p class="report-log-feedback" role="status"></p>
   <form><label>Reported address<input name="address" maxlength="240" required></label>
     <label>Caller’s report<textarea name="summary" rows="2" maxlength="2000" required></textarea></label>

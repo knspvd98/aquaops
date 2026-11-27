@@ -7,6 +7,7 @@ import {
   STATUS_LABELS,
   formatRelativeTime
 } from './domain.js';
+import { getLang } from './i18n.js';
 import {
   addWorkOrderChecklistItem,
   createFollowUpWorkOrder,
@@ -28,13 +29,13 @@ export const deskMarkup = `
     <section class="desk-inbox" aria-label="Work order queue">
       <header class="desk-queue-head">
         <div class="desk-queue-head__left">
-          <h2>Open work</h2>
+          <h2 data-i18n="desk.openWork">Open work</h2>
           <output id="desk-count">0</output>
         </div>
-        <button id="incident-register" type="button" class="text-button">Incidents</button>
+        <button id="incident-register" type="button" class="text-button" data-i18n="desk.incidents">Incidents</button>
       </header>
       <div class="desk-search-wrap">
-        <input id="desk-search" type="search" aria-label="Search open work" placeholder="Search address, ref, or caller (/)" />
+        <input id="desk-search" type="search" aria-label="Search open work" data-i18n-placeholder="desk.searchPlaceholder" placeholder="Search address, ref, or caller (/)" />
       </div>
       <div class="desk-filters" role="group" aria-label="Queue filter">
         <button type="button" data-scope="all" aria-pressed="true" data-i18n="desk.all">All</button>
@@ -69,7 +70,7 @@ export const deskMarkup = `
           <select id="desk-district-filter" class="desk-map-district" aria-label="Filter map by district">
             <option value="">All districts</option>
           </select>
-          <button class="desk-map-expand" type="button" id="desk-expand">Expand map</button>
+          <button class="desk-map-expand" type="button" id="desk-expand" data-i18n="desk.expandMap">Expand map</button>
         </div>
       </div>
       <div class="desk-map" id="desk-map" aria-label="Map of open work orders"></div>
@@ -95,7 +96,7 @@ export const deskMarkup = `
 
         <div class="desk-assignment">
           <div>
-            <label for="desk-crew">Field crew</label>
+            <label for="desk-crew" data-i18n="desk.fieldCrew">Field crew</label>
             <select id="desk-crew"></select>
           </div>
           <button class="button button--primary" id="desk-assign" type="button" data-i18n="desk.assignCrew">Assign crew</button>
@@ -116,20 +117,20 @@ export const deskMarkup = `
 
         <div class="desk-section" id="desk-checklist-section">
           <div class="desk-section__head">
-            <h3>Field checklist</h3>
+            <h3 data-i18n="desk.fieldChecklist">Field checklist</h3>
             <span id="desk-checklist-progress" class="mono" style="font-size:11px;color:var(--muted)">0/0</span>
           </div>
           <div class="checklist-items" id="desk-checklist-items"></div>
           <form class="checklist-add" id="desk-checklist-form">
-            <input name="label" maxlength="200" placeholder="Add field task…" aria-label="Add checklist item" />
-            <button type="submit" class="button button--ghost button--sm">Add</button>
+            <input name="label" maxlength="200" data-i18n-placeholder="desk.addTaskPlaceholder" placeholder="Add field task…" aria-label="Add checklist item" />
+            <button type="submit" class="button button--ghost button--sm" data-i18n="desk.addBtn">Add</button>
           </form>
         </div>
 
         ${reportLogMarkup}
 
         <details class="report-log" id="desk-audit-details">
-          <summary>Activity timeline</summary>
+          <summary data-i18n="desk.activityTimeline">Activity timeline</summary>
           <div class="timeline-list" id="desk-audit-list" style="margin-top:8px"></div>
         </details>
       </div>
@@ -739,43 +740,85 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     } catch (e) { onToast?.(e.message, 'error'); }
   };
 
-  // 360-degree Rudny Address Lookup Omnibox
+  // 360-degree Rudny Address Lookup Omnibox (canonical, ambiguous-aware, partial-restoration-safe)
   const addr360Form = find('addr360-form');
   const addr360Input = find('addr360-input');
   const addr360Card = find('addr360-card');
-  addr360Form?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const q = addr360Input.value.trim();
-    if (q.length < 2) { addr360Card.hidden = true; return; }
+
+  async function inspectAddress360({ address, gisAddressId = '', district = '' }) {
+    const ru = getLang() === 'ru';
     try {
-      const ctx = await getGisAddressContext({ address: q });
+      const ctx = await getGisAddressContext({ address, gisAddressId, district });
       const activeOut = ctx.activeOutages?.[0] || null;
+      const restoredOut = ctx.restoredOutages?.[0] || null;
       if (ctx.location && map) {
         map.setView([ctx.location.lat, ctx.location.lng], 16);
       }
+
+      if (ctx.ambiguous && (ctx.ambiguousMatches || []).length > 1) {
+        addr360Card.innerHTML = `
+          <div class="addr360-head">
+            <div>
+              <strong>${escapeHtml(ru ? 'Уточните район (неоднозначный адрес)' : 'Disambiguate address (multiple districts)')}</strong>
+              <small>${escapeHtml(address)}</small>
+            </div>
+            <button type="button" class="icon-button" id="addr360-close" aria-label="Close">×</button>
+          </div>
+          <div class="addr360-ambiguous">
+            ${ctx.ambiguousMatches.map((m) => `
+              <button type="button" class="button button--secondary button--sm" data-pick-gis="${escapeHtml(m.canonicalId || m.externalId)}" data-pick-dist="${escapeHtml(m.district)}" data-pick-addr="${escapeHtml(m.address)}">
+                ${escapeHtml(m.address)} · <b>${escapeHtml(m.district)}</b> (${escapeHtml(m.districtGroup || '')})
+              </button>
+            `).join('')}
+          </div>
+        `;
+        addr360Card.hidden = false;
+        addr360Card.querySelector('#addr360-close')?.addEventListener('click', () => { addr360Card.hidden = true; });
+        addr360Card.querySelectorAll('[data-pick-gis]').forEach((btn) => {
+          btn.addEventListener('click', () => inspectAddress360({
+            address: btn.dataset.pickAddr,
+            gisAddressId: btn.dataset.pickGis,
+            district: btn.dataset.pickDist
+          }));
+        });
+        return;
+      }
+
+      const histWoCount = ctx.historical?.totalWorkOrders ?? ctx.historical?.workOrders?.length ?? 0;
+      const districtOutCount = ctx.districtWideEvents?.outages?.length || 0;
+      const nearbyWoCount = ctx.nearbyOperational?.workOrders?.length || 0;
+
       addr360Card.innerHTML = `
         <div class="addr360-head">
           <div>
-            <strong>${escapeHtml(ctx.catalogAddress?.address || q)}</strong>
-            <small>${escapeHtml(ctx.district || 'Рудный')}${ctx.catalogAddress ? ` · ${escapeHtml(ctx.catalogAddress.coordinateQuality)}` : ''}</small>
+            <strong>${escapeHtml(ctx.catalogAddress?.address || address)}</strong>
+            <small>${escapeHtml(ctx.district || (ru ? 'Рудный' : 'Rudny'))}${ctx.catalogAddress ? ` · ${escapeHtml(ctx.catalogAddress.districtGroup || '')} · ${escapeHtml(ctx.catalogAddress.coordinateQuality)}` : ''}</small>
           </div>
           <button type="button" class="icon-button" id="addr360-close" aria-label="Close">×</button>
         </div>
         ${activeOut ? `
           <div class="addr360-outage-alert">
-            <strong>⚠ Active Outage: ${escapeHtml(activeOut.title)}</strong>
-            <div>ETA: ${escapeHtml(activeOut.estimatedRestoreAt ? new Date(activeOut.estimatedRestoreAt).toLocaleString() : 'TBD')}${activeOut.waterTankerSchedule ? ` · ${escapeHtml(activeOut.waterTankerSchedule)}` : ''}</div>
-            <button type="button" class="button button--primary button--sm" id="addr360-log-enq">Log enquiry on outage (no duplicate WO)</button>
+            <strong>⚠ ${escapeHtml(ru ? 'Активное отключение' : 'Active Outage')}: ${escapeHtml(activeOut.title)}</strong>
+            <div>ETA: ${escapeHtml(activeOut.estimatedRestoreAt ? new Date(activeOut.estimatedRestoreAt).toLocaleString(ru ? 'ru-RU' : 'en-US') : (ru ? 'Уточняется' : 'TBD'))}${activeOut.waterTankerSchedule ? ` · ${escapeHtml(activeOut.waterTankerSchedule)}` : ''}</div>
+            <button type="button" class="button button--primary button--sm" id="addr360-log-enq">${escapeHtml(ru ? 'Зафиксировать обращение (без дубля наряда)' : 'Log enquiry on outage (no duplicate WO)')}</button>
           </div>
-        ` : '<div class="addr360-ok">✓ No active outage affecting this address.</div>'}
+        ` : restoredOut ? `
+          <div class="addr360-restored">
+            ✓ <strong>${escapeHtml(ru ? 'Водоснабжение по этому дому уже восстановлено' : 'Water service already restored at this building')}</strong>
+            <small>${escapeHtml(restoredOut.title)} · ${escapeHtml(restoredOut.buildingRestoredAt ? new Date(restoredOut.buildingRestoredAt).toLocaleString(ru ? 'ru-RU' : 'en-US') : '')}</small>
+          </div>
+        ` : `<div class="addr360-ok">✓ ${escapeHtml(ru ? 'По этому зданию активных отключений нет.' : 'No active outage affecting this building.')}</div>`}
         <div class="addr360-meta">
-          <span>Active WOs: <b>${ctx.activeWorkOrders?.length || 0}</b></span>
-          <span>Incidents: <b>${ctx.incidents?.length || 0}</b></span>
-          <span>Nearby assets: <b>${ctx.nearbyAssets?.length || 0}</b></span>
-          <span>Accounts: <b>${ctx.serviceAccounts?.length || 0}</b></span>
+          <span>${escapeHtml(ru ? 'Активные наряды' : 'Active WOs')}: <b>${ctx.activeWorkOrders?.length || 0}</b></span>
+          <span>${escapeHtml(ru ? 'История дома' : 'Historical WOs')}: <b>${histWoCount}</b></span>
+          <span>${escapeHtml(ru ? 'Инциденты' : 'Incidents')}: <b>${ctx.incidents?.length || 0}</b></span>
+          <span>${escapeHtml(ru ? 'Объекты рядом' : 'Assets')}: <b>${ctx.nearbyAssets?.length || 0}</b></span>
+          <span>${escapeHtml(ru ? 'Абоненты' : 'Accounts')}: <b>${ctx.serviceAccounts?.length || 0}</b></span>
+          ${nearbyWoCount ? `<span>${escapeHtml(ru ? 'Рядом ≤150м' : 'Nearby ≤150m')}: <b>${nearbyWoCount}</b></span>` : ''}
+          ${districtOutCount ? `<span>${escapeHtml(ru ? 'По району' : 'District-wide')}: <b>${districtOutCount}</b></span>` : ''}
         </div>
         <div class="inline-actions" style="margin-top:8px">
-          <button type="button" class="button button--secondary button--sm" id="addr360-create-wo">Create work order here</button>
+          <button type="button" class="button button--secondary button--sm" id="addr360-create-wo">${escapeHtml(ru ? 'Создать заявку по адресу' : 'Create work order here')}</button>
         </div>
       `;
       addr360Card.hidden = false;
@@ -785,18 +828,18 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         try {
           await logOutageEnquiry(activeOut.id, {
             source: 'phone',
-            callerName: 'Resident enquiry',
-            address: ctx.catalogAddress?.address || q,
-            note: 'Confirmed active outage & shared restoration ETA from 360° lookup.'
+            callerName: ru ? 'Обращение жителя (тел.)' : 'Resident enquiry',
+            address: ctx.catalogAddress?.address || address,
+            note: ru ? 'Подтверждено активное отключение и сообщён ETA из карточки адреса 360°.' : 'Confirmed active outage & shared restoration ETA from 360° lookup.'
           });
-          onToast?.('Resident enquiry recorded on active outage.');
+          onToast?.(ru ? 'Обращение зафиксировано в карточке отключения.' : 'Resident enquiry recorded on active outage.');
           await onRefresh?.();
         } catch (e) { onToast?.(e.message, 'error'); }
       });
       addr360Card.querySelector('#addr360-create-wo')?.addEventListener('click', () => {
         addr360Card.hidden = true;
         onCreateAtAddress?.({
-          address: ctx.catalogAddress?.address || q,
+          address: ctx.catalogAddress?.address || address,
           district: ctx.district || '',
           location: ctx.location || null
         });
@@ -804,6 +847,13 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     } catch (e) {
       onToast?.(e.message, 'error');
     }
+  }
+
+  addr360Form?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const q = addr360Input.value.trim();
+    if (q.length < 2) { addr360Card.hidden = true; return; }
+    await inspectAddress360({ address: q });
   });
   find('assign').onclick = async (event) => {
     const item = orders.find((r) => r.id === selected);

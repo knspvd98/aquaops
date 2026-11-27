@@ -58,6 +58,7 @@ import {
   markWorkOrderMessagesRead,
   markSupportMessagesRead,
   openWorkOrderAttachment,
+  recordMeterReading,
   resetAdminUserPassword,
   resetDemoData,
   restoreOutageAddress,
@@ -257,8 +258,8 @@ function mountShell() {
 
           <section class="view" data-section="messages">
             <div class="comm-mode-switch" role="tablist">
-              <button type="button" class="is-active" data-comm-pane="omnichannel">Omnichannel Inbox (Telegram / Phone / App)</button>
-              <button type="button" data-comm-pane="legacy">Work Order & Support Threads</button>
+              <button type="button" class="is-active" data-comm-pane="omnichannel" data-i18n="comm.tab.omnichannel">Omnichannel Inbox (Telegram / Phone / App)</button>
+              <button type="button" data-comm-pane="legacy" data-i18n="comm.tab.legacy">Work Order & Support Threads</button>
             </div>
             <div id="comm-pane-omnichannel">${commCenterMarkup}</div>
             <div class="communications-layout" id="comm-pane-legacy" hidden>
@@ -319,7 +320,7 @@ function mountShell() {
               <label class="search"><span>⌕</span><input id="asset-search" type="search" placeholder="Search asset code, name, or address" /></label>
               <label class="filter"><span>Type</span><select id="asset-type"><option value="all">All types</option></select></label>
               <label class="filter"><span>Condition</span><select id="asset-condition"><option value="all">All conditions</option></select></label>
-              <button class="button button--primary" id="new-asset" type="button">Register asset</button>
+              <button class="button button--primary" id="new-asset" type="button" data-i18n="assets.register">Register asset</button>
             </div>
             <article class="panel table-panel">
               <div class="table-heading"><strong id="asset-result-count">0 assets</strong><span>Open an asset to review service history</span></div>
@@ -897,67 +898,158 @@ function serviceAccountStatus(status) {
 }
 
 function renderServiceAccountDetail() {
+  const ru = getLang() === 'ru';
   const panel = document.querySelector('#account-detail');
   const account = state.accountDirectory.selected;
   if (!account) {
     panel.replaceChildren(element('div', 'account-detail-placeholder'));
     panel.firstElementChild.append(
-      element('strong', '', state.accountDirectory.loading ? 'Loading account…' : 'Select a service account'),
-      element('p', '', 'Account, contact, meter, balance, and recent report details appear here.')
+      element('strong', '', state.accountDirectory.loading ? (ru ? 'Загрузка лицевого счёта…' : 'Loading account…') : (ru ? 'Выберите абонента' : 'Select a service account')),
+      element('p', '', ru ? 'Данные абонента, приборы учёта, история показаний, отключения и заявки отобразятся здесь.' : 'Account, contact, meter history, outages, and recent report details appear here.')
     );
     return;
   }
   const header = element('header', 'account-detail-header');
   const heading = element('div');
-  heading.append(element('span', '', `Account ${account.accountNumber}`), element('h3', '', account.customerName));
+  heading.append(element('span', '', `${ru ? 'Лицевой счёт' : 'Account'} ${account.accountNumber}`), element('h3', '', account.customerName));
   header.append(heading, serviceAccountStatus(account.status));
+
+  const billingBanner = element('div', 'billing-boundary-note',
+    account.billingSource === 'external_sync'
+      ? (ru ? 'Биллинг: синхронизировано с внешней биллинговой системой.' : 'Billing: synced from external ERP billing system.')
+      : (ru ? 'Граница биллинга: внешняя биллинговая система не подключена (баланс не является оперативными данными ERP).' : 'Billing boundary: external billing ERP is not connected (balance is not live billing data).')
+  );
+
+  const serviceTags = element('div', 'account-service-tags');
+  const svcLabels = ru
+    ? { cold_water: 'ХВС', hot_water: 'ГВС', sewer: 'Водоотведение', fire_line: 'Пожарный ввод' }
+    : { cold_water: 'Cold water', hot_water: 'Hot water', sewer: 'Sewer', fire_line: 'Fire line' };
+  (account.serviceTypes || ['cold_water', 'sewer']).forEach((st) => {
+    serviceTags.append(element('span', 'badge', svcLabels[st] || st));
+  });
+  const prefs = account.commPreferences || {};
+  const enabledChannels = ['telegram', 'app', 'sms'].filter((ch) => prefs[ch]).join(', ') || (ru ? 'не указаны' : 'none');
 
   const facts = element('dl', 'account-facts');
   [
-    ['Service address', account.serviceAddress],
-    ['District', account.district || 'Not assigned'],
-    ['Customer type', account.customerType],
-    ['Phone', account.phone || 'Not provided'],
-    ['Email', account.email || 'Not provided'],
-    ['Balance', formatBalance(account.balanceCents)],
-    ['Meter serial', account.meterSerial || 'Not registered'],
-    ['Last reading', account.meterReading === null ? 'Not recorded' : `${Number(account.meterReading).toLocaleString()} · ${formatAssetDate(account.lastReadAt)}`]
+    [ru ? 'Адрес' : 'Service address', account.serviceAddress],
+    [ru ? 'Район' : 'District', account.district || (ru ? 'Не указан' : 'Not assigned')],
+    [ru ? 'Тип абонента' : 'Customer type', account.customerType],
+    [ru ? 'Телефон' : 'Phone', account.phone || '—'],
+    ['Email', account.email || '—'],
+    [ru ? 'Каналы оповещения' : 'Channels', enabledChannels],
+    [ru ? 'Прибор учёта' : 'Meter serial', account.meterSerial || (ru ? 'Не зарегистрирован' : 'Not registered')],
+    [ru ? 'Последнее показание' : 'Last reading', account.meterReading === null ? (ru ? 'Нет данных' : 'Not recorded') : `${Number(account.meterReading).toLocaleString()} м³ · ${formatAssetDate(account.lastReadAt)}`]
   ].forEach(([label, value]) => {
     const item = element('div');
     item.append(element('dt', '', label), element('dd', '', value));
     facts.append(item);
   });
 
+  // Inline Meter Reading Recording + History
+  const meterSection = element('section', 'account-meter-section');
+  meterSection.append(element('strong', '', ru ? 'Прибор учёта и история показаний' : 'Meter readings & history'));
+  const meterForm = document.createElement('form');
+  meterForm.className = 'meter-reading-form';
+  const meterInput = document.createElement('input');
+  meterInput.type = 'number';
+  meterInput.step = '0.01';
+  meterInput.min = '0';
+  meterInput.required = true;
+  meterInput.placeholder = ru ? 'Новое показание (м³)' : 'New reading (m³)';
+  const meterBtn = element('button', 'button button--secondary button--sm', ru ? 'Записать показание' : 'Record reading');
+  meterBtn.type = 'submit';
+  meterForm.append(meterInput, meterBtn);
+  meterForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const val = Number(meterInput.value);
+    if (!Number.isFinite(val) || val < 0) return;
+    meterBtn.disabled = true;
+    try {
+      await recordMeterReading(account.id, { reading: val, source: 'dispatcher_desk' });
+      toast(ru ? `Показание ${val} м³ записано.` : `Meter reading ${val} m³ recorded.`);
+      await selectServiceAccount(account.id);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      meterBtn.disabled = false;
+    }
+  });
+  meterSection.append(meterForm);
+  const historyList = account.meterHistory || [];
+  if (historyList.length) {
+    const ul = document.createElement('ul');
+    ul.style.cssText = 'margin:6px 0 0;padding-left:18px;font-size:12px;color:var(--muted-strong)';
+    historyList.slice(0, 6).forEach((entry) => {
+      const li = document.createElement('li');
+      li.textContent = `${Number(entry.reading).toLocaleString()} м³ · ${formatAssetDate(entry.recordedAt)} (${entry.source || 'manual'})`;
+      ul.append(li);
+    });
+    meterSection.append(ul);
+  }
+
+  // Affected Outages at Subscriber Building
+  const outagesSec = element('section', 'account-meter-section');
+  outagesSec.append(element('strong', '', ru ? 'Отключения по адресу' : 'Outages at service address'));
+  const affOutages = account.affectedOutages || [];
+  if (affOutages.length) {
+    const ul = document.createElement('ul');
+    ul.style.cssText = 'margin:6px 0 0;padding-left:18px;font-size:12px';
+    affOutages.slice(0, 5).forEach((o) => {
+      const li = document.createElement('li');
+      const restoredNote = o.buildingRestoredAt
+        ? (ru ? ' · Восстановлено по дому' : ' · Restored at building')
+        : ` · ${o.status}`;
+      li.textContent = `${o.title}${restoredNote}`;
+      ul.append(li);
+    });
+    outagesSec.append(ul);
+  } else {
+    outagesSec.append(element('p', 'account-no-reports', ru ? 'Активных или недавних отключений по этому адресу нет.' : 'No active or recent outages matched this building.'));
+  }
+
   const reports = element('section', 'account-report-history');
   const reportsHeader = element('div', 'account-report-history__header');
-  reportsHeader.append(element('strong', '', 'Recent reports'), element('span', '', `${account.openReports || 0} open · ${account.totalReports || 0} total`));
+  reportsHeader.append(
+    element('strong', '', ru ? 'Обращения и заявки' : 'Recent reports'),
+    element('span', '', ru ? `${account.openReports || 0} откр. · ${account.totalReports || 0} всего` : `${account.openReports || 0} open · ${account.totalReports || 0} total`)
+  );
   reports.append(reportsHeader);
   const reportItems = (account.recentReports || []).map((report) => {
     const button = element('button', 'account-report-row');
     button.type = 'button';
     button.append(
-      element('strong', '', report.reference),
+      element('strong', 'mono', report.reference),
       element('span', '', report.category),
-      element('small', '', `${STATUS_LABELS[report.status] || report.status} · ${formatRelativeTime(report.updatedAt)}`)
+      element('small', '', `${STATUS_LABELS[report.status] || report.status} · ${formatRelativeTime(report.updatedAt, Date.now(), getLang())}`)
     );
     button.addEventListener('click', () => openWorkOrderDialog(report));
     return button;
   });
   if (reportItems.length) reports.append(...reportItems);
-  else reports.append(element('p', 'account-no-reports', 'No reports are linked to this service account.'));
-  panel.replaceChildren(header, facts, reports);
+  else reports.append(element('p', 'account-no-reports', ru ? 'К этому лицевому счёту пока не привязано заявок.' : 'No reports are linked to this service account.'));
+  panel.replaceChildren(header, billingBanner, serviceTags, facts, meterSection, outagesSec, reports);
 }
 
 function renderCustomers() {
+  const ru = getLang() === 'ru';
   const directory = state.accountDirectory;
   const summary = document.querySelector('#account-directory-summary');
-  const summaryItems = [
-    ['Service accounts', Number(directory.summary.total || 0).toLocaleString()],
-    ['Active', Number(directory.summary.active || 0).toLocaleString()],
-    ['Past due', Number(directory.summary.pastDue || 0).toLocaleString()],
-    ['Disconnected', Number(directory.summary.disconnected || 0).toLocaleString()],
-    ['Outstanding', formatBalance(directory.summary.outstandingCents)]
-  ];
+  const summaryItems = ru
+    ? [
+        ['Лицевых счетов', Number(directory.summary.total || 0).toLocaleString('ru-RU')],
+        ['Активных', Number(directory.summary.active || 0).toLocaleString('ru-RU')],
+        ['Просрочено', Number(directory.summary.pastDue || 0).toLocaleString('ru-RU')],
+        ['Отключено', Number(directory.summary.disconnected || 0).toLocaleString('ru-RU')],
+        ['Задолженность', formatBalance(directory.summary.outstandingCents)]
+      ]
+    : [
+        ['Service accounts', Number(directory.summary.total || 0).toLocaleString()],
+        ['Active', Number(directory.summary.active || 0).toLocaleString()],
+        ['Past due', Number(directory.summary.pastDue || 0).toLocaleString()],
+        ['Disconnected', Number(directory.summary.disconnected || 0).toLocaleString()],
+        ['Outstanding', formatBalance(directory.summary.outstandingCents)]
+      ];
   summary.replaceChildren(...summaryItems.map(([label, value], index) => {
     const item = element('div', `account-summary-item${index > 1 ? ' account-summary-item--attention' : ''}`);
     item.append(element('span', '', label), element('strong', '', value));
@@ -977,10 +1069,16 @@ function renderCustomers() {
     const activity = element('span', 'service-account-row__activity');
     activity.append(
       serviceAccountStatus(account.status),
-      element('small', account.openReports ? 'has-attention' : '', account.openReports ? `${account.openReports} open report${account.openReports === 1 ? '' : 's'}` : 'No open reports')
+      element(
+        'small',
+        account.openReports ? 'has-attention' : '',
+        account.openReports
+          ? (ru ? `${account.openReports} откр. заяв.` : `${account.openReports} open report${account.openReports === 1 ? '' : 's'}`)
+          : (ru ? 'Нет открытых заявок' : 'No open reports')
+      )
     );
     const balance = element('span', `service-account-row__balance${account.balanceCents > 0 ? ' has-balance' : ''}`);
-    balance.append(element('strong', '', formatBalance(account.balanceCents)), element('small', '', account.meterSerial || 'Meter not registered'));
+    balance.append(element('strong', '', formatBalance(account.balanceCents)), element('small', '', account.meterSerial || (ru ? 'Прибор учёта не внесён' : 'Meter not registered')));
     button.append(identity, location, activity, balance);
     button.addEventListener('click', () => selectServiceAccount(account.id));
     wrapper.append(button);
@@ -989,10 +1087,17 @@ function renderCustomers() {
   const start = directory.total ? (directory.page - 1) * directory.pageSize + 1 : 0;
   const end = Math.min(directory.page * directory.pageSize, directory.total);
   document.querySelector('#customer-result-count').textContent = directory.loading
-    ? 'Searching service accounts…'
-    : `${start.toLocaleString()}–${end.toLocaleString()} of ${directory.total.toLocaleString()} accounts`;
+    ? (ru ? 'Поиск лицевых счетов…' : 'Searching service accounts…')
+    : (ru
+        ? `${start.toLocaleString('ru-RU')}–${end.toLocaleString('ru-RU')} из ${directory.total.toLocaleString('ru-RU')} счетов`
+        : `${start.toLocaleString()}–${end.toLocaleString()} of ${directory.total.toLocaleString()} accounts`);
   document.querySelector('#customers-empty').classList.toggle('is-visible', !directory.loading && directory.items.length === 0);
-  document.querySelector('#account-page-label').textContent = `Page ${directory.page.toLocaleString()} of ${Math.max(1, Math.ceil(directory.total / directory.pageSize)).toLocaleString()}`;
+  const totalPages = Math.max(1, Math.ceil(directory.total / directory.pageSize));
+  document.querySelector('#account-page-label').textContent = ru
+    ? `Стр. ${directory.page.toLocaleString('ru-RU')} из ${totalPages.toLocaleString('ru-RU')}`
+    : `Page ${directory.page.toLocaleString()} of ${totalPages.toLocaleString()}`;
+  document.querySelector('#account-previous').textContent = ru ? 'Назад' : 'Previous';
+  document.querySelector('#account-next').textContent = ru ? 'Вперёд' : 'Next';
   document.querySelector('#account-previous').disabled = directory.loading || directory.page <= 1;
   document.querySelector('#account-next').disabled = directory.loading || !directory.hasMore;
   document.querySelector('#account-results-panel').setAttribute('aria-busy', String(directory.loading));
@@ -1051,18 +1156,32 @@ function scheduleCustomerSearch() {
 }
 
 function renderOutages() {
+  const ru = getLang() === 'ru';
   const body = document.querySelector('#outages-table');
   const items = [...state.outages].sort((a, b) => {
     const rank = { active: 0, scheduled: 1, resolved: 2, cancelled: 3 };
     return (rank[a.status] ?? 4) - (rank[b.status] ?? 4) || new Date(b.startAt) - new Date(a.startAt);
   });
+  const svcNames = ru
+    ? { cold_water: 'ХВС', hot_water: 'ГВС', sewer: 'Канализация', both: 'ХВС+Канал.' }
+    : { cold_water: 'Cold Water', hot_water: 'Hot Water', sewer: 'Sewer', both: 'Water+Sewer' };
   body.replaceChildren(...items.map((item) => {
     const row = document.createElement('tr');
     row.className = 'is-clickable';
     const status = element('td'); status.append(outageState(item.status));
-    const type = element('td'); type.append(element('span', 'pill', item.outageType === 'planned' ? 'Planned' : 'Emergency'));
+    const type = element('td');
+    type.append(
+      element('span', 'pill', item.outageType === 'planned' ? (ru ? 'Плановое' : 'Planned') : (ru ? 'Аварийное' : 'Emergency')),
+      element('small', '', ` ${svcNames[item.affectedService] || item.affectedService || 'ХВС'}`)
+    );
     const incident = element('td');
-    incident.append(element('strong', '', item.title), element('small', '', item.reason || 'No customer guidance'));
+    const extras = [];
+    if (item.waterTankerRequired) extras.push(ru ? 'Подвоз воды' : 'Water tanker');
+    if (item.enquiryCount > 0) extras.push(ru ? `Обращений: ${item.enquiryCount}` : `Enquiries: ${item.enquiryCount}`);
+    incident.append(
+      element('strong', '', item.title),
+      element('small', '', [item.reason || (ru ? 'Без комментария' : 'No customer guidance'), ...extras].join(' · '))
+    );
     const address = element('td', 'table-address', item.address);
     const progCell = element('td');
     const prog = item.restorationProgress;
@@ -1072,24 +1191,26 @@ function renderOutages() {
       const fill = element('div', 'progress-bar__fill');
       fill.style.width = `${prog.percent}%`;
       track.append(fill);
-      wrap.append(track, element('span', 'progress-bar__label', `${prog.restored}/${prog.total}${prog.partial ? ' partial' : ''}`));
+      wrap.append(track, element('span', 'progress-bar__label', `${prog.restored}/${prog.total}${prog.partial ? (ru ? ' част.' : ' partial') : ''}`));
       progCell.append(wrap);
     } else {
-      progCell.textContent = item.status === 'resolved' ? '100%' : item.status === 'cancelled' ? 'Cancelled' : 'Pending';
+      progCell.textContent = item.status === 'resolved' ? '100%' : item.status === 'cancelled' ? (ru ? 'Отменено' : 'Cancelled') : (ru ? 'Ожидается' : 'Pending');
     }
     const customers = element('td', 'table-number', Number(item.impactedCustomers || 0).toLocaleString());
     const start = element('td', 'table-time', formatOperationalDate(item.actualStartAt || item.scheduledStartAt || item.startAt));
     const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
     const restoration = element('td', 'table-time', item.actualRestoreAt
-      ? `Restored ${formatOperationalDate(item.actualRestoreAt)}`
-      : eta ? `${item.revisedRestoreAt ? 'Rev ' : ''}${formatOperationalDate(eta)}` : 'Pending');
+      ? `${ru ? 'Восст.' : 'Restored'} ${formatOperationalDate(item.actualRestoreAt)}`
+      : eta ? `${item.revisedRestoreAt ? (ru ? 'Уточн. ' : 'Rev ') : ''}${formatOperationalDate(eta)}` : (ru ? 'Ожидается' : 'Pending'));
     row.append(status, type, incident, address, progCell, customers, start, restoration);
     row.tabIndex = 0;
     row.addEventListener('click', () => openOutageDialog(item));
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openOutageDialog(item); });
     return row;
   }));
-  document.querySelector('#outage-result-count').textContent = `${items.length} outage${items.length === 1 ? '' : 's'}`;
+  document.querySelector('#outage-result-count').textContent = ru
+    ? `Отключений: ${items.length}`
+    : `${items.length} outage${items.length === 1 ? '' : 's'}`;
   document.querySelector('#outages-empty').classList.toggle('is-visible', items.length === 0);
 }
 
@@ -1131,16 +1252,19 @@ function renderAssets() {
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openAssetDialog(item); });
     return row;
   }));
-  document.querySelector('#asset-result-count').textContent = `${items.length} asset${items.length === 1 ? '' : 's'}`;
+  const ru = getLang() === 'ru';
+  document.querySelector('#asset-result-count').textContent = ru
+    ? `${items.length} объект(ов)`
+    : `${items.length} asset${items.length === 1 ? '' : 's'}`;
   document.querySelector('#assets-empty').classList.toggle('is-visible', items.length === 0);
 
   const serviceDue = state.assets.filter((item) => item.nextServiceAt && new Date(item.nextServiceAt) <= new Date()).length;
   const critical = state.assets.filter((item) => ['poor', 'critical'].includes(item.condition)).length;
   const operational = state.assets.filter((item) => item.status === 'operational').length;
   const summary = document.querySelector('#asset-summary');
-  const entries = [
-    ['Registered', state.assets.length], ['Operational', operational], ['Service due', serviceDue], ['Poor / critical', critical]
-  ];
+  const entries = ru
+    ? [['В реестре', state.assets.length], ['В эксплуатации', operational], ['Требуют ТО', serviceDue], ['Износ / критич.', critical]]
+    : [['Registered', state.assets.length], ['Operational', operational], ['Service due', serviceDue], ['Poor / critical', critical]];
   summary.replaceChildren(...entries.map(([label, value]) => {
     const card = element('div', 'registry-stat');
     card.append(element('span', '', label), element('strong', '', String(value)));
@@ -3015,6 +3139,14 @@ function setupControls() {
       document.querySelectorAll('[data-lang-btn]').forEach((b) => b.classList.toggle('is-active', b.dataset.langBtn === next));
       document.querySelector('#view-title').textContent = t(viewMeta[state.activeView][0]);
       document.querySelector('#view-subtitle').textContent = t(viewMeta[state.activeView][1]);
+      if (state.session) applySession(state.session);
+      renderCustomers();
+      renderOutages();
+      renderAssets();
+      commController?.refresh?.();
+      shiftsController?.refresh?.();
+      pmController?.refresh?.();
+      adminExtrasController?.refresh?.();
       toast(next === 'ru' ? 'Язык интерфейса: Русский (АДС)' : 'Interface language: English');
     });
   });
@@ -3112,13 +3244,14 @@ function applySession(session) {
   document.querySelector('#profile-name').textContent = name;
   document.querySelector('#profile-avatar').textContent = initials;
   document.querySelector('#profile-role').textContent = session.profile?.role || 'dispatcher';
-  document.querySelector('#connection-label').textContent = connected ? 'API connected' : 'Rudny Demo';
+  const ru = getLang() === 'ru';
+  document.querySelector('#connection-label').textContent = connected ? (ru ? 'API подключён' : 'API connected') : (ru ? 'Демо Рудный' : 'Rudny Demo');
   document.querySelector('#connection-detail').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic Rudny scenario');
-  document.querySelector('#storage-state').textContent = connected ? 'SQLite API connected' : 'Synthetic Rudny demo active';
-  document.querySelector('#connect-button').textContent = connected ? 'Sign out' : 'Sign in to shared workspace';
+  document.querySelector('#storage-state').textContent = connected ? (ru ? 'SQLite API подключён' : 'SQLite API connected') : 'Synthetic Rudny demo active';
+  document.querySelector('#connect-button').textContent = connected ? t('topbar.signOut') : (ru ? 'Войти в рабочую систему' : 'Sign in to shared workspace');
   document.querySelector('#connect-button').disabled = false;
-  document.querySelector('#auth-action').textContent = connected ? 'Sign out' : 'Sign in';
-  document.querySelector('#profile-button').title = 'Open preferences';
+  document.querySelector('#auth-action').textContent = connected ? t('topbar.signOut') : t('topbar.signIn');
+  document.querySelector('#profile-button').title = ru ? 'Открыть настройки' : 'Open preferences';
   document.querySelector('#settings-account-name').textContent = name;
   document.querySelector('#settings-account-role').textContent = session.profile?.role || 'dispatcher';
   document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Rudny synthetic demo');
@@ -3228,9 +3361,11 @@ async function start() {
   });
   shiftsController = mountShiftsView(document.querySelector('[data-section="shifts"]'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
+    getDispatchers: () => state.dispatchers || [],
+    getCurrentUser: () => state.session?.user || null,
     onShiftUpdated: (shift) => {
       const label = document.querySelector('#topbar-shift-label');
-      if (label) label.textContent = shift?.shiftName ? shift.shiftName.slice(0, 26) : t('topbar.shiftActive');
+      if (label) label.textContent = shift?.shiftName ? shift.shiftName.slice(0, 26) : t('topbar.shiftNone');
     }
   });
   gisController = mountGisWorkstation(document.querySelector('[data-section="network"]'), {
@@ -3255,8 +3390,13 @@ async function start() {
   });
   pmController = mountPmPanel(document.querySelector('[data-section="assets"]'), {
     getAssets: () => state.assets,
+    getCrews: () => state.crews,
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
-    onWorkspaceMutated: async () => setWorkspace(await loadWorkspaceOnce())
+    onWorkspaceMutated: async () => setWorkspace(await loadWorkspaceOnce()),
+    onOpenWorkOrder: (woId) => {
+      const item = state.workOrders.find((w) => w.id === woId);
+      if (item) openWorkOrderDialog(item);
+    }
   });
   adminExtrasController = mountAdminExtras(document.querySelector('[data-section="admin"]'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success')
