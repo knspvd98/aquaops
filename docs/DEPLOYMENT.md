@@ -4,6 +4,24 @@ AquaOps is a universal, multi-organization water and wastewater utility operatio
 
 ## Supported Deployment Configurations (Verified Today)
 
+### Operational workflow setup
+
+In Administration, save the service categories first, then add a template for each procedure you want to reuse. A category can have one active automatic template. A dispatcher can select a manual template at intake or apply it to an existing order before the crew starts. Keep skill names consistent across templates and crew profiles. Planned materials and equipment appear on the crew’s order.
+
+Choose elapsed time or working-calendar time for SLA and escalation clocks. A working calendar uses the organization timezone, selected weekdays, shift hours and closure dates. Category SLA takes precedence over the priority fallback. Templates and calculated deadlines are saved on orders when applied and are retained as operational records. New and eligible edited orders use the updated policy. Escalation enablement and destination are read on each sweep. The workflow queue shows pending reviews, open escalations and acknowledged history.
+
+### Connect and test a dedicated Telegram bot
+
+1. In Telegram, open the official BotFather, run `/newbot`, and copy the issued token into Administration → Telegram in the intended AquaOps organization. Assign a different bot to each organization. Follow the [Telegram bot setup guide](https://core.telegram.org/bots/tutorial).
+2. For a first check on a private installation, choose Live Bot API (Autonomous Polling) and save. AquaOps validates a newly entered token with Telegram. An existing webhook must be removed before polling. For webhook hosting, select HTTPS Webhook instead and use the exact tenant receiver shown in the provider list and a separate randomly generated webhook secret. See [Telegram Bot API](https://core.telegram.org/bots/api).
+3. Open the bot in a test Telegram account, send a synthetic request and photo, then inspect the Communication Center thread. Reply from the thread to the test account and check the delivery state. Poll now and Flush outbox are available for troubleshooting. Check the connection and next retry time for queued messages.
+
+### Email and external customer systems
+
+Configure Email, External CRM or Custom Webhook in Administration → Communication Channel Providers. Set a dedicated secret of at least 12 characters. Inbound webhook mode accepts normalized intake from a self-hosted mailbox or CRM bridge. Submit a stable `eventId`, a stable `threadId` or sender identity, and `text`. Verify the message and provider activity time in AquaOps. Reuse the same event ID when retrying an ambiguous response.
+
+For replies, select the channel’s relay mode and run the relay inside your approved infrastructure. The relay claims pending messages over HTTPS, uses the stable AquaOps message ID to deduplicate delivery, then reports sent, retry, or failed. A two-minute lease permits recovery after a relay restart. A retry uses backoff and terminal failures can be requeued in the Communication Center. A settled sent state records the relay’s acknowledgement. The relay performs the downstream SMTP or CRM request and determines any further delivery or bounce outcome. [Relay API contract](API.md#omnichannel-communications-telegram--shifts).
+
 ### 1. Local Evaluation (Desktop / Browser + Synthetic Demos)
 Run the full stack locally with either an **empty workspace** (using the first-run Organization Onboarding wizard) or one/both demonstration datasets (**Rudny Reference Demo** and **Clearwater Basin Fictional Demo**):
 
