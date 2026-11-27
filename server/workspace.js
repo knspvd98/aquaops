@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env'), quiet: true });
 const { createApp } = require('./app');
 
 const port = Number(process.env.AQUAOPS_WORKSPACE_PORT || 8790);
@@ -28,11 +29,11 @@ app.use(api);
 const server = app.listen(port, '127.0.0.1', () => console.log('Dispatch workspace: ' + url));
 server.on('error', error => {
   console.error(error.message);
-  api.locals.db.close();
+  void api.locals.closeDatabase();
   process.exitCode = 1;
 });
 function shutdown() {
-  server.close(() => api.locals.db.close());
+  server.close(() => void api.locals.closeDatabase());
 }
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);

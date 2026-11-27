@@ -1,11 +1,17 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const express = require('express');
 const {
   canonicalAddressKey,
   classifyDistrictGroup,
   parseCanonicalAddress,
   searchKey
 } = require('./address-match');
+const {
+  executeUniversalGisImport,
+  previewUniversalGisImport,
+  registerManualAddress
+} = require('./universal-import');
 
 const RUDNY_CATALOG_PATH = path.join(__dirname, 'rudny-catalog.json');
 
@@ -136,6 +142,7 @@ function formatGisRow(row) {
 }
 
 function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin = null) {
+  db.function('gis_search_key', { deterministic: true }, searchKey);
   const adminGuard = requireAdmin || requireStaff;
 
   app.get('/api/gis/stats', authenticate, requireStaff, (req, res) => {
@@ -163,20 +170,158 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
       SELECT DISTINCT source_attribution AS source FROM gis_addresses
       WHERE organization_id = ? AND source_attribution <> '' LIMIT 10
     `).all(req.user.organization_id).map((r) => r.source);
+    const datasetCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM gis_datasets WHERE organization_id = ? AND status = \'active\'').get(req.user.organization_id).cnt || 0);
+    const featureCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM gis_features WHERE organization_id = ?').get(req.user.organization_id).cnt || 0);
     res.json({
       addressCount: Number(totals.addresses || 0),
       districtCount: Number(totals.districts || 0),
       streetCount: Number(totals.streets || 0),
+      datasetCount,
+      featureCount,
       qualities: qualities.map((q) => ({ quality: q.quality || 'verified', count: Number(q.count || 0) })),
       districtSources: districtSources.map((s) => ({ source: s.source || 'osm_boundary', count: Number(s.count || 0) })),
       districtGroups: districtGroups.map((g) => ({
-        group: g.grp || 'Районы',
+        group: g.grp || 'Districts',
         districts: Number(g.districts || 0),
         addresses: Number(g.addresses || 0)
       })),
       sources,
       bundledRudnyAvailable: fs.existsSync(RUDNY_CATALOG_PATH)
     });
+  });
+
+  // Universal GIS import endpoints (higher JSON limit of 4mb for CSV/GeoJSON batches)
+  const gisJsonParser = express.json({ limit: '4mb', strict: true });
+
+  app.post('/api/gis/import/preview', authenticate, adminGuard, gisJsonParser, (req, res, next) => {
+    try {
+      const preview = previewUniversalGisImport(db, req.user.organization_id, req.body || {});
+      res.json(preview);
+    } catch (error) {
+      if (/empty|missing|parsed|required|FeatureCollection|Invalid/i.test(error.message || '')) {
+        return res.status(400).json({ error: error.message });
+      }
+      next(error);
+    }
+  });
+
+  app.post('/api/gis/import', authenticate, adminGuard, gisJsonParser, (req, res, next) => {
+    try {
+      const result = executeUniversalGisImport(db, req.user.organization_id, req.user.id, req.body || {});
+      res.status(201).json(result);
+    } catch (error) {
+      if (/empty|missing|parsed|required|FeatureCollection|territory|Invalid/i.test(error.message || '')) {
+        return res.status(400).json({ error: error.message });
+      }
+      next(error);
+    }
+  });
+
+  app.post('/api/gis/addresses', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const row = registerManualAddress(db, req.user.organization_id, req.user.id, req.body || {});
+      res.status(201).json(formatGisRow(row));
+    } catch (error) {
+      if (/required|characters|not found|coordinates/i.test(error.message || '')) {
+        return res.status(400).json({ error: error.message });
+      }
+      next(error);
+    }
+  });
+
+  app.get('/api/gis/datasets', authenticate, requireStaff, (req, res) => {
+    const rows = db.prepare(`
+      SELECT d.*, t.name AS territory_name
+      FROM gis_datasets d
+      LEFT JOIN organization_territories t ON t.id = d.territory_id
+      WHERE d.organization_id = ?
+      ORDER BY d.created_at DESC LIMIT 100
+    `).all(req.user.organization_id);
+    res.json(rows.map((r) => {
+      let warnings = [];
+      let errors = [];
+      try { warnings = JSON.parse(r.warnings_json || '[]'); } catch { warnings = []; }
+      try { errors = JSON.parse(r.errors_json || '[]'); } catch { errors = []; }
+      return {
+        id: r.id,
+        name: r.name,
+        datasetType: r.dataset_type,
+        format: r.format,
+        sourceName: r.source_name,
+        license: r.license,
+        attribution: r.attribution,
+        territoryId: r.territory_id || '',
+        territoryName: r.territory_name || '',
+        recordCount: Number(r.record_count || 0),
+        importedCount: Number(r.imported_count || 0),
+        skippedCount: Number(r.skipped_count || 0),
+        errorCount: Number(r.error_count || 0),
+        warnings,
+        errors,
+        status: r.status,
+        createdAt: r.created_at
+      };
+    }));
+  });
+
+  app.delete('/api/gis/datasets/:id', authenticate, adminGuard, (req, res) => {
+    const ds = db.prepare('SELECT id FROM gis_datasets WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.user.organization_id);
+    if (!ds) return res.status(404).json({ error: 'GIS dataset not found.' });
+    db.transaction(() => {
+      db.prepare('DELETE FROM gis_addresses WHERE organization_id = ? AND dataset_id = ?').run(req.user.organization_id, ds.id);
+      db.prepare('DELETE FROM gis_features WHERE organization_id = ? AND dataset_id = ?').run(req.user.organization_id, ds.id);
+      db.prepare('DELETE FROM gis_datasets WHERE id = ? AND organization_id = ?').run(ds.id, req.user.organization_id);
+    })();
+    res.sendStatus(204);
+  });
+
+  app.get('/api/gis/features', authenticate, requireStaff, (req, res) => {
+    const layerType = String(req.query.layerType || '').trim();
+    const territoryId = String(req.query.territoryId || '').trim();
+    const bbox = String(req.query.bbox || '').trim();
+    const limit = Math.max(1, Math.min(500, Number.parseInt(req.query.limit, 10) || 250));
+    const params = [req.user.organization_id];
+    let sql = 'SELECT * FROM gis_features WHERE organization_id = ?';
+    if (layerType) {
+      sql += ' AND layer_type = ?';
+      params.push(layerType);
+    }
+    if (territoryId) {
+      sql += ' AND territory_id = ?';
+      params.push(territoryId);
+    }
+    if (bbox) {
+      const parts = bbox.split(',').map(Number);
+      if (parts.length !== 4 || !parts.every(Number.isFinite)) {
+        return res.status(400).json({ error: 'bbox must be south,west,north,east.' });
+      }
+      const [south, west, north, east] = parts;
+      sql += ' AND max_lat >= ? AND min_lat <= ? AND max_lng >= ? AND min_lng <= ?';
+      params.push(south, north, west, east);
+    }
+    sql += ' ORDER BY created_at DESC LIMIT ?';
+    params.push(limit);
+    const rows = db.prepare(sql).all(...params);
+    res.json(rows.map((r) => {
+      let geometry = null;
+      let properties = {};
+      try { geometry = JSON.parse(r.geometry_json); } catch { geometry = null; }
+      try { properties = JSON.parse(r.properties_json || '{}'); } catch { properties = {}; }
+      return {
+        id: r.id,
+        datasetId: r.dataset_id || '',
+        territoryId: r.territory_id || '',
+        layerType: r.layer_type,
+        externalId: r.external_id || '',
+        name: r.name,
+        geometryType: r.geometry_type,
+        geometry,
+        properties,
+        bounds: [[r.min_lat, r.min_lng], [r.max_lat, r.max_lng]],
+        createdAt: r.created_at
+      };
+    }));
   });
 
   app.post('/api/gis/import-rudny', authenticate, adminGuard, (req, res, next) => {
@@ -402,8 +547,10 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
           district_group, district_source, lat, lng, coordinate_quality, source_attribution, aliases_json
         FROM gis_addresses
         WHERE organization_id = ? AND (external_id = ? OR ('gis:' || rowid) = ?)
-        LIMIT 5
-      `).all(orgId, rawGisId, rawGisId);
+        ORDER BY CASE WHEN external_id = ? THEN 0 ELSE 1 END, rowid
+        LIMIT 1
+      `).all(orgId, rawGisId, rawGisId, rawGisId);
+      if (!byExt.length) return res.status(404).json({ error: 'GIS address not found.' });
       catalogMatches = byExt;
     } else if (parsed.canonicalKey) {
       catalogMatches = db.prepare(`
@@ -421,8 +568,6 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
     const isHomonymous = distinctDistricts.length > 1;
     const isAmbiguous = !rawGisId && !reqDistKey && isHomonymous;
     const exactCatalogRow = !isAmbiguous && catalogMatches.length >= 1 ? catalogMatches[0] : null;
-    // Enforce district equality on operational records ONLY when the street+house is homonymous across districts or caller explicitly filtered by district
-    const strictDistrictFilter = (isHomonymous || Boolean(reqDistKey)) ? searchKey(exactCatalogRow?.district || rawDistrict) : '';
 
     let matchType = 'unmatched';
     if (isAmbiguous) matchType = 'ambiguous';
@@ -430,14 +575,39 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
     else if (parsed.hasHouseNumber && parsed.canonicalKey) matchType = 'normalized_address';
     else if (Number.isFinite(lat) && Number.isFinite(lng)) matchType = 'coordinate_only';
 
-    const effCanonKey = exactCatalogRow?.canonical_key || (parsed.hasHouseNumber ? parsed.canonicalKey : '');
-    const effGisId = exactCatalogRow ? (exactCatalogRow.external_id || `gis:${exactCatalogRow.id}`) : rawGisId;
-    const effLat = Number.isFinite(lat) ? lat : exactCatalogRow?.lat ?? null;
-    const effLng = Number.isFinite(lng) ? lng : exactCatalogRow?.lng ?? null;
+    const effCanonKey = exactCatalogRow
+      ? exactCatalogRow.canonical_key || canonicalAddressKey(exactCatalogRow.address)
+      : (parsed.hasHouseNumber ? parsed.canonicalKey : '');
+    const rowGisId = exactCatalogRow ? `gis:${exactCatalogRow.id}` : '';
+    const externalGisId = exactCatalogRow?.external_id || rowGisId;
+    const effLat = exactCatalogRow?.lat ?? (Number.isFinite(lat) ? lat : null);
+    const effLng = exactCatalogRow?.lng ?? (Number.isFinite(lng) ? lng : null);
     const effDistrict = exactCatalogRow?.district || rawDistrict;
     const effDistrictKey = searchKey(effDistrict);
 
-    const hasExactTarget = Boolean(effCanonKey || effGisId) && !isAmbiguous;
+    const hasExactTarget = Boolean(effCanonKey || externalGisId) && !isAmbiguous;
+    const hasDistrictCollision = exactCatalogRow && effCanonKey && db.prepare(`
+      SELECT 1 FROM gis_addresses
+      WHERE organization_id = ? AND canonical_key = ? AND district_key <> ?
+      LIMIT 1
+    `).get(orgId, effCanonKey, effDistrictKey);
+    const buildingParams = {
+      orgId,
+      rowGisId,
+      externalGisId,
+      canonKey: effCanonKey,
+      district: hasDistrictCollision || reqDistKey ? effDistrictKey : '',
+      allowMissingDistrict: Number(!hasDistrictCollision)
+    };
+    function buildingMatch(prefix = '', supportsDistrict = true) {
+      const matchByDistrict = supportsDistrict
+        ? `(@district = '' OR gis_search_key(${prefix}district) = @district
+           OR (@allowMissingDistrict = 1 AND ${prefix}district = ''))`
+        : "(@district = '' OR @allowMissingDistrict = 1)";
+      return `((${prefix}gis_address_id <> '' AND ${prefix}gis_address_id IN (@externalGisId, @rowGisId))
+        OR (${prefix}gis_address_id = '' AND @canonKey <> '' AND ${prefix}canonical_address_key = @canonKey
+            AND ${matchByDistrict}))`;
+    }
 
     // 2. Outages — strict canonical building matching + CORRECT PARTIAL RESTORATION semantics!
     const exactBuildingActiveOutages = [];
@@ -448,21 +618,21 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
 
     if (hasExactTarget) {
       // Indexed lookup on outage_addresses by canonical_address_key / gis_address_id
-      const oaRows = db.prepare(`
+      const oaRows = (live) => db.prepare(`
         SELECT o.*, oa.id AS oa_id, oa.address AS oa_address, oa.district AS oa_district,
           oa.restored_at AS oa_restored_at,
           (SELECT COUNT(*) FROM outage_addresses oa2 WHERE oa2.outage_id = o.id) AS total_addresses,
           (SELECT COUNT(*) FROM outage_addresses oa2 WHERE oa2.outage_id = o.id AND oa2.restored_at IS NOT NULL) AS restored_addresses
         FROM outage_addresses oa
         JOIN outages o ON o.id = oa.outage_id
-        WHERE o.organization_id = ?
-          AND ((? <> '' AND oa.gis_address_id = ?) OR (? <> '' AND oa.canonical_address_key = ?))
-          AND (? = '' OR oa.district = '' OR lower(oa.district) = ?)
-        ORDER BY o.start_at DESC
-        LIMIT 50
-      `).all(orgId, effGisId, effGisId, effCanonKey, effCanonKey, strictDistrictFilter, strictDistrictFilter);
+        WHERE o.organization_id = @orgId AND ${buildingMatch('oa.')}
+          AND (${live ? "o.status IN ('active', 'scheduled')" : "o.status = 'resolved'"})
+        ORDER BY o.start_at DESC, o.id, (oa.gis_address_id <> '') DESC, oa.id
+        ${live ? '' : 'LIMIT 50'}
+      `).all(buildingParams);
 
-      for (const o of oaRows) {
+      for (const o of [...oaRows(true), ...oaRows(false)]) {
+        if (seenOutageIds.has(o.id)) continue;
         seenOutageIds.add(o.id);
         const formatted = {
           id: o.id,
@@ -495,21 +665,16 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
       }
 
       // Direct outage primary-address match ONLY for outages with NO outage_addresses rows
-      const directOutages = db.prepare(`
-        SELECT o.*,
-          (SELECT COUNT(*) FROM outage_addresses oa2 WHERE oa2.outage_id = o.id) AS total_addresses,
-          (SELECT COUNT(*) FROM outage_addresses oa2 WHERE oa2.outage_id = o.id AND oa2.restored_at IS NOT NULL) AS restored_addresses
-        FROM outages o
-        WHERE o.organization_id = ?
-          AND ((? <> '' AND o.gis_address_id = ?) OR (? <> '' AND o.canonical_address_key = ?))
-        ORDER BY o.start_at DESC
-        LIMIT 30
-      `).all(orgId, effGisId, effGisId, effCanonKey, effCanonKey);
+      const directOutages = (live) => db.prepare(`
+        SELECT o.* FROM outages o
+        WHERE o.organization_id = @orgId AND ${buildingMatch('o.', false)}
+          AND NOT EXISTS (SELECT 1 FROM outage_addresses oa WHERE oa.outage_id = o.id)
+          AND (${live ? "o.status IN ('active', 'scheduled')" : "o.status = 'resolved'"})
+        ORDER BY o.start_at DESC, o.id
+        ${live ? '' : 'LIMIT 30'}
+      `).all(buildingParams);
 
-      for (const o of directOutages) {
-        if (seenOutageIds.has(o.id)) continue;
-        // If this outage explicitly lists affected addresses and our building is NOT in outage_addresses, do not fabricate a match
-        if (Number(o.total_addresses || 0) > 0) continue;
+      for (const o of [...directOutages(true), ...directOutages(false)]) {
         seenOutageIds.add(o.id);
         const formatted = {
           id: o.id,
@@ -541,14 +706,14 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
           (SELECT COUNT(*) FROM outage_addresses oa2 WHERE oa2.outage_id = o.id AND oa2.restored_at IS NOT NULL) AS restored_addresses
         FROM outages o
         WHERE o.organization_id = ? AND o.status IN ('active', 'scheduled')
-          AND lower(o.affected_districts) LIKE ?
-        ORDER BY o.start_at DESC LIMIT 50
-      `).all(orgId, `%${effDistrictKey}%`);
+          AND EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(o.affected_districts) THEN o.affected_districts ELSE '[]' END)
+            WHERE type = 'text' AND gis_search_key(value) = ?
+          )
+        ORDER BY o.start_at DESC
+      `).all(orgId, effDistrictKey);
       for (const o of distCandidates) {
         if (seenOutageIds.has(o.id)) continue;
-        let dists = [];
-        try { dists = JSON.parse(o.affected_districts || '[]'); } catch { dists = []; }
-        if (!dists.some((d) => searchKey(d) === effDistrictKey)) continue;
         // If outage has an explicit per-building address list, do NOT claim it affects other buildings in the district as exact!
         // Surface it transparently in districtWideOutages with explicit `explicitBuildingList` flag.
         districtWideOutages.push({
@@ -582,27 +747,19 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
     let exactWorkOrders = [];
     let totalHistoricalWorkOrders = 0;
     if (hasExactTarget) {
-      const districtGuardSql = strictDistrictFilter ? "AND (district = '' OR lower(district) = ?)" : '';
-      const woParams = strictDistrictFilter
-        ? [orgId, effGisId, effGisId, effCanonKey, effCanonKey, strictDistrictFilter]
-        : [orgId, effGisId, effGisId, effCanonKey, effCanonKey];
       exactWorkOrders = db.prepare(`
         SELECT id, reference, category, service_domain, work_type, priority, status, address, district,
           assigned_crew_id, incident_id, description, created_at, updated_at, resolved_at, latitude, longitude
         FROM work_orders
-        WHERE organization_id = ?
-          AND ((? <> '' AND gis_address_id = ?) OR (? <> '' AND canonical_address_key = ?))
-          ${districtGuardSql}
+        WHERE organization_id = @orgId AND ${buildingMatch()}
         ORDER BY created_at DESC
         LIMIT 100
-      `).all(...woParams);
+      `).all(buildingParams);
       totalHistoricalWorkOrders = Number(db.prepare(`
         SELECT COUNT(*) AS cnt FROM work_orders
-        WHERE organization_id = ?
-          AND ((? <> '' AND gis_address_id = ?) OR (? <> '' AND canonical_address_key = ?))
-          ${districtGuardSql}
+        WHERE organization_id = @orgId AND ${buildingMatch()}
           AND status IN ('resolved', 'closed')
-      `).get(...woParams).cnt || 0);
+      `).get(buildingParams).cnt || 0);
     }
     const activeWorkOrders = exactWorkOrders.filter((w) => !['resolved', 'closed'].includes(w.status));
     const historicalWorkOrders = exactWorkOrders.filter((w) => ['resolved', 'closed'].includes(w.status));
@@ -634,10 +791,9 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
         SELECT id, reference, title, status, priority, category, address, district,
           estimated_resolution_at, created_at, updated_at, latitude, longitude
         FROM incidents
-        WHERE organization_id = ?
-          AND ((? <> '' AND gis_address_id = ?) OR (? <> '' AND canonical_address_key = ?))
+        WHERE organization_id = @orgId AND ${buildingMatch()}
         ORDER BY created_at DESC LIMIT 30
-      `).all(orgId, effGisId, effGisId, effCanonKey, effCanonKey);
+      `).all(buildingParams);
     }
     const exactIncIds = new Set(exactIncidents.map((i) => i.id));
     const activeExactIncidents = exactIncidents.filter((i) => !['closed', 'cancelled'].includes(i.status));
@@ -677,10 +833,9 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
       ? db.prepare(`
           SELECT id, asset_code, type, name, status, condition, address, district, latitude, longitude, next_service_at
           FROM network_assets
-          WHERE organization_id = ?
-            AND ((? <> '' AND gis_address_id = ?) OR (? <> '' AND canonical_address_key = ?))
+          WHERE organization_id = @orgId AND ${buildingMatch()}
           LIMIT 25
-        `).all(orgId, effGisId, effGisId, effCanonKey, effCanonKey)
+        `).all(buildingParams)
       : [];
     const exactAssetIds = new Set(exactAssets.map((a) => a.id));
 
@@ -719,13 +874,9 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
           SELECT id, account_number, customer_name, customer_type, status, service_address, district, phone,
             meter_serial, meter_reading, billing_source
           FROM service_accounts
-          WHERE organization_id = ?
-            AND ((? <> '' AND gis_address_id = ?) OR (? <> '' AND canonical_address_key = ?))
-            ${strictDistrictFilter ? "AND (district = '' OR lower(district) = ?)" : ''}
+          WHERE organization_id = @orgId AND ${buildingMatch()}
           ORDER BY account_number ASC LIMIT 25
-        `).all(...(strictDistrictFilter
-          ? [orgId, effGisId, effGisId, effCanonKey, effCanonKey, strictDistrictFilter]
-          : [orgId, effGisId, effGisId, effCanonKey, effCanonKey]))
+        `).all(buildingParams)
       : [];
 
     // 7. Communications at this exact building — INDEXED query!
@@ -733,10 +884,9 @@ function registerAddressRoutes(app, db, authenticate, requireStaff, requireAdmin
       ? db.prepare(`
           SELECT id, channel, participant_name, participant_address, status, unread_count, last_message_at
           FROM comm_threads
-          WHERE organization_id = ?
-            AND ((? <> '' AND gis_address_id = ?) OR (? <> '' AND canonical_address_key = ?))
+          WHERE organization_id = @orgId AND ${buildingMatch('', false)}
           ORDER BY last_message_at DESC LIMIT 15
-        `).all(orgId, effGisId, effGisId, effCanonKey, effCanonKey)
+        `).all(buildingParams)
       : [];
 
     const combinedAssets = [

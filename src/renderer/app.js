@@ -1,7 +1,17 @@
 import './app.css';
 import './dispatch-desk.css';
 import { iconSvg } from './icons.js';
-import { getLang, localizeDom, onLangChange, setLang, t } from './i18n.js';
+import {
+  formatCurrencyAmount,
+  formatOrgDateTime,
+  getLang,
+  localizeDom,
+  onLangChange,
+  setLang,
+  setOrgDefaultLang,
+  setUserPreferredLang,
+  t
+} from './i18n.js';
 import { createDraftManager } from './draft-service.js';
 import { deskMarkup, mountDispatchDesk } from './dispatch-desk.js';
 import { incidentWorkspaceMarkup, mountIncidentWorkspace } from './incident-workspace.js';
@@ -20,6 +30,7 @@ import {
   DEPLOYMENT_PRESETS,
   appConfig,
   deploymentFromPreset,
+  deploymentHasChanged,
   saveDeploymentConfig
 } from './config.js';
 import {
@@ -45,6 +56,7 @@ import {
   getAdminUsers,
   getAssetEvents,
   getAssignmentSuggestion,
+  getCategories,
   getDispatcherSuggestion,
   getNotificationPreferences,
   getOperationsAnalytics,
@@ -74,6 +86,7 @@ import {
   setAdminUserStatus,
   subscribeWorkspace,
   updateSupportThread,
+  updateUserPreferences,
   uploadWorkOrderAttachment
 } from './data-store.js';
 import { changePassword, createOrganization, observeSession, signIn, signOut } from './auth-service.js';
@@ -195,11 +208,11 @@ function mountShell() {
 
       <div class="workspace">
         <header class="topbar">
-          <div class="topbar__context"><span class="topbar__org" id="workspace-context">Rudny Vodokanal · АДС</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
+          <div class="topbar__context"><span class="topbar__org" id="workspace-context">AquaOps Utility</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
           <div class="command-search" id="command-search">
             <div class="command-search__input-wrap">
               ${iconSvg('search', 14)}
-              <input id="global-search-input" type="search" data-i18n-placeholder="topbar.searchPlaceholder" placeholder="Search orders, Rudny addresses, incidents, outages, assets…" aria-label="Global workspace search" autocomplete="off" />
+              <input id="global-search-input" type="search" data-i18n-placeholder="topbar.searchPlaceholder" placeholder="Search orders, addresses, incidents, outages, assets…" aria-label="Global workspace search" autocomplete="off" />
               <kbd>⌘K</kbd>
             </div>
             <div class="command-search__results" id="global-search-results" hidden></div>
@@ -406,10 +419,10 @@ function mountShell() {
                 </form>
               </article>
               <article class="panel preference-section">
-                <div class="preference-section__header"><div><h3>Interface language · Язык интерфейса</h3><p>Switch instantly between English and authentic Kazakhstan vodokanal Russian (АДС).</p></div></div>
+                <div class="preference-section__header"><div><h3>Interface language · Язык интерфейса</h3><p>Override your workstation display language without changing the organization’s regional settings.</p></div></div>
                 <div class="inline-actions">
-                  <button class="button button--secondary" type="button" data-lang-btn="en">English</button>
-                  <button class="button button--secondary" type="button" data-lang-btn="ru">Русский (АДС Казахстан)</button>
+                  <button class="button button--secondary" type="button" data-lang-btn="en">English (Default)</button>
+                  <button class="button button--secondary" type="button" data-lang-btn="ru">Русский</button>
                 </div>
               </article>
               <article class="panel preference-section">
@@ -421,21 +434,29 @@ function mountShell() {
           <section class="view" data-section="admin">
             <div class="admin-layout">
               <article class="panel admin-section service-area-admin">
-                <div class="admin-section__header"><div><h3>Service area</h3><p>Choose the territory once for the organization. Dispatchers do not need to manage map coordinates.</p></div><span class="admin-only-label">Administrator only</span></div>
+                <div class="admin-section__header"><div><h3>Organization profile, region & map provider</h3><p>Configure territory, timezone, currency, measurement units, address format, and map tiles without modifying code.</p></div><span class="admin-only-label">Administrator only</span></div>
                 <form id="deployment-form" class="deployment-form deployment-form--simple">
-                  <label><span>Area preset</span><select name="profile"><option value="rudny">Rudny · Kostanay Region, Kazakhstan</option><option value="kostanay">Kostanay · Kazakhstan</option><option value="astana">Astana · Kazakhstan</option><option value="almaty">Almaty · Kazakhstan</option><option value="shymkent">Shymkent · Kazakhstan</option><option value="custom">Custom service area</option></select></label>
-                  <label><span>City or service area</span><input name="name" required maxlength="80" /></label>
-                  <label><span>Region / country</span><input name="region" maxlength="120" /></label>
-                  <label><span>Billing currency</span><input name="currency" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="KZT" /></label>
-                  <details class="advanced-settings deployment-form__wide"><summary>Map center and GIS integration</summary><div class="advanced-settings__grid">
+                  <label><span>Quick-start preset</span><select name="profile"><option value="custom">Custom service territory</option><option value="clearwater">Clearwater Basin · Pacific Coast (Fictional Demo)</option><option value="rudny">Rudny · Kostanay Region, Kazakhstan (Reference Demo)</option><option value="london">Thames District · London, UK</option><option value="berlin">Berlin-Mitte · Germany</option><option value="almaty">Almaty · Kazakhstan</option></select></label>
+                  <label><span>Primary city / service area</span><input name="name" required maxlength="80" /></label>
+                  <label><span>Country</span><input name="country" maxlength="80" placeholder="e.g. United States, Germany, Kazakhstan" /></label>
+                  <label><span>Region / state / province</span><input name="region" maxlength="120" /></label>
+                  <label><span>Organization timezone (IANA)</span><input name="timezone" required maxlength="60" placeholder="UTC, America/Los_Angeles, Europe/Berlin, Asia/Qostanay" /></label>
+                  <label><span>Default language</span><select name="defaultLanguage"><option value="en">English (en)</option><option value="ru">Русский (ru)</option></select></label>
+                  <label><span>Currency (ISO 4217)</span><input name="currency" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="USD" /></label>
+                  <label><span>Measurement units</span><select name="measurementSystem"><option value="metric">Metric (m, km, bar, m³)</option><option value="imperial">Imperial (ft, mi, psi, gal)</option></select></label>
+                  <label><span>Address convention</span><select name="addressFormat"><option value="international">Auto / International</option><option value="number_first">Number first (e.g. 1420 Harbor Way)</option><option value="street_first">Street first (e.g. Hauptstraße 42 / ул. Ленина 107)</option></select></label>
+                  <label><span>Shift hours (Start – End)</span><div class="inline-actions"><input name="shiftStart" value="08:00" maxlength="10" style="width:90px" /><input name="shiftEnd" value="20:00" maxlength="10" style="width:90px" /></div></label>
+                  <details class="advanced-settings deployment-form__wide"><summary>Map provider, coordinates & external GIS overlay</summary><div class="advanced-settings__grid">
                     <label><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" required /></label>
                     <label><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" required /></label>
                     <label><span>Map zoom</span><input name="zoom" type="number" min="2" max="20" required /></label>
+                    <label class="deployment-form__wide"><span>Map tile provider URL (HTTPS)</span><input name="tileUrl" type="url" placeholder="https://tile.openstreetmap.org/{z}/{x}/{y}.png" /></label>
+                    <label class="deployment-form__wide"><span>Tile attribution</span><input name="tileAttribution" maxlength="200" placeholder="© OpenStreetMap contributors" /></label>
                     <label class="deployment-form__wide"><span>ArcGIS FeatureServer layer (optional)</span><input name="networkUrl" type="url" placeholder="https://…/FeatureServer/0" /></label>
                     <label><span>Network source name</span><input name="networkSourceName" maxlength="120" /></label>
                     <label><span>Source documentation (optional)</span><input name="networkSourceUrl" type="url" placeholder="https://…" /></label>
                   </div></details>
-                  <div class="deployment-form__actions"><span>Changes apply to this deployment after reload.</span><button class="button button--primary" type="submit">Save service area</button></div>
+                  <div class="deployment-form__actions"><span>Settings sync across all dispatchers and mobile clients for this organization.</span><button class="button button--primary" type="submit">Save organization settings</button></div>
                 </form>
               </article>
               <article class="panel admin-section admin-users" id="admin-users-card" hidden><div><div class="admin-users__header"><div><h3>Users and access</h3><p>Create staff accounts, assign crew roles, reset credentials, and suspend access.</p></div><button class="button button--primary" id="new-staff-user" type="button">New staff account</button></div><div class="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Crew</th><th>Status</th><th>Sessions</th><th>Actions</th></tr></thead><tbody id="admin-users-table"></tbody></table></div></div></article>
@@ -465,17 +486,43 @@ function mountShell() {
       <small>Access is limited to authorized dispatch, supervisory, and administrative staff.</small>
     </section>
 
-    <dialog class="modal modal--compact" id="organization-dialog">
+    <dialog class="modal" id="organization-dialog">
       <form method="dialog" id="organization-form">
-        <header><div><span class="eyebrow">Organization onboarding</span><h2>Create a utility workspace</h2></div><button type="button" class="icon-button" data-close="organization-dialog" aria-label="Close">×</button></header>
-        <p class="login-copy">Create the administrator account for your utility. You can add field crews after signing in.</p>
-        <div class="form-grid form-grid--single">
-          <label class="field"><span>Organization name</span><input name="organizationName" required minlength="2" maxlength="120" placeholder="City Water Services" /></label>
-          <label class="field"><span>Workspace ID</span><input name="organizationSlug" required minlength="3" maxlength="49" pattern="[a-z0-9][a-z0-9-]{2,48}" placeholder="city-water" /><small>Lowercase letters, numbers, and hyphens</small></label>
-          <label class="field"><span>Administrator name</span><input name="displayName" required minlength="2" maxlength="120" /></label>
+        <header><div><span class="eyebrow">First-run organization setup</span><h2>Create a utility workspace</h2></div><button type="button" class="icon-button" data-close="organization-dialog" aria-label="Close">×</button></header>
+        <p class="login-copy">Configure your utility’s operating region, units, timezone, territories, and administrator account without editing code or database files. Starts as a clean empty production workspace.</p>
+        <div class="form-grid">
+          <label class="field"><span>Organization name</span><input name="organizationName" required minlength="2" maxlength="120" placeholder="Clearwater Basin Water Authority" /></label>
+          <label class="field"><span>Workspace ID</span><input name="organizationSlug" required minlength="3" maxlength="49" pattern="[a-z0-9][a-z0-9\\-]{2,48}" placeholder="clearwater-water" /><small>Lowercase letters, numbers, and hyphens</small></label>
+          <label class="field"><span>Administrator name</span><input name="displayName" required minlength="2" maxlength="120" placeholder="Operations Director" /></label>
           <label class="field"><span>Administrator email</span><input name="email" type="email" autocomplete="username" required maxlength="254" /></label>
-          <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required minlength="12" /></label>
+          <label class="field field--wide"><span>Administrator password (min 12 chars)</span><input name="password" type="password" autocomplete="new-password" required minlength="12" /></label>
         </div>
+        <details class="advanced-settings" style="margin-top:10px">
+          <summary>Regional configuration, map center, territories & channels (optional defaults)</summary>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="field"><span>Primary city / service area</span><input name="city" maxlength="80" placeholder="e.g. Northbay, Berlin, Rudny" /></label>
+            <label class="field"><span>Country</span><input name="country" maxlength="80" placeholder="e.g. United States, Germany, Kazakhstan" /></label>
+            <label class="field"><span>Region / state</span><input name="region" maxlength="120" placeholder="Province, State, or Oblast" /></label>
+            <label class="field"><span>Timezone (IANA)</span><input name="timezone" maxlength="60" value="UTC" placeholder="America/Los_Angeles, Europe/Berlin, UTC" /></label>
+            <label class="field"><span>Default language</span><select name="defaultLanguage"><option value="en" selected>English (en)</option><option value="ru">Русский (ru)</option></select></label>
+            <label class="field"><span>Currency (ISO 4217)</span><input name="currency" maxlength="3" value="USD" placeholder="USD, EUR, GBP, KZT" /></label>
+            <label class="field"><span>Measurement units</span><select name="measurementSystem"><option value="metric" selected>Metric (m, km, bar, m³)</option><option value="imperial">Imperial (ft, mi, psi, gal)</option></select></label>
+            <label class="field"><span>Address format</span><select name="addressFormat"><option value="international" selected>Auto / International</option><option value="number_first">Number first (1420 Harbor Way)</option><option value="street_first">Street first (Hauptstraße 42)</option></select></label>
+            <label class="field"><span>Map center latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" placeholder="44.6355" /></label>
+            <label class="field"><span>Map center longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" placeholder="-123.1220" /></label>
+            <label class="field field--wide"><span>Initial service territories / cities (comma-separated, optional)</span><input name="territoriesText" maxlength="400" placeholder="Northbay Harbor, Pinecrest Valley, Central Dispatch" /></label>
+            <label class="field field--wide"><span>Initial field crews (comma-separated, optional)</span><input name="crewsText" maxlength="400" placeholder="Mains Crew 1, Wastewater Crew 2" /></label>
+            <label class="field field--wide"><span>Enabled communication channels</span>
+              <div class="inline-actions" style="flex-wrap:wrap;gap:10px;padding-top:4px">
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_phone" checked />Telephone</label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_mobile_app" checked />Mobile App</label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_email" />Email</label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_telegram" />Telegram</label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_webhook" />Webhook / CRM</label>
+              </div>
+            </label>
+          </div>
+        </details>
         <p class="form-error" id="organization-error" role="alert"></p>
         <footer><span></span><button type="submit" class="button button--primary">Create workspace</button></footer>
       </form>
@@ -715,24 +762,22 @@ const ASSET_STATUS_LABELS = {
 
 function formatAssetDate(value) {
   if (!value) return '—';
-  const date = new Date(value.length === 10 ? `${value}T12:00:00` : value);
+  const date = new Date(value.length === 10 ? `${value}T00:00:00Z` : value);
   if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(date);
+  return new Intl.DateTimeFormat(getLang(), {
+    timeZone: value.length === 10 ? 'UTC' : appConfig.timezone, month: 'short', day: 'numeric', year: 'numeric'
+  }).format(date);
 }
 
 function formatOperationalDate(value) {
   if (!value) return 'Not set';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Not set';
-  return new Intl.DateTimeFormat('en', {
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-  }).format(date);
+  return formatOrgDateTime(value, appConfig.timezone);
 }
 
 function formatBalance(cents) {
-  return new Intl.NumberFormat(undefined, {
-    style: 'currency', currency: appConfig.currency, maximumFractionDigits: 2
-  }).format(Number(cents || 0) / 100);
+  return formatCurrencyAmount(cents, appConfig.currency, getLang());
 }
 
 function crewName(id) {
@@ -2179,7 +2224,22 @@ async function openWorkOrderDialog(item = null) {
   if (form.elements.workType) form.elements.workType.value = value.workType || 'emergency';
   if (form.elements.holdReason) form.elements.holdReason.value = value.holdReason || '';
   if (form.elements.equipmentRequired) form.elements.equipmentRequired.value = value.equipmentRequired || '';
-  form.elements.category.value = value.category;
+  const categoryControl = form.elements.category;
+  const categories = await getCategories().catch(() => []);
+  const labels = Object.fromEntries(categories.map((category) => [
+    category.nameEn, getLang() === 'ru' ? category.nameRu : category.nameEn
+  ]));
+  const names = categories.length ? Object.keys(labels) : WORK_ORDER_CATEGORIES;
+  const current = item?.category || (names.includes(value.category) ? value.category : names[0]);
+  categoryControl.onchange = () => {
+    const category = categories.find((entry) => entry.nameEn === categoryControl.value);
+    if (!category) return;
+    form.elements.serviceDomain.value = category.serviceDomain;
+    form.elements.priority.value = category.defaultPriority;
+  };
+  categoryControl.replaceChildren();
+  populateSelect(categoryControl, [...new Set([...names, current].filter(Boolean))], labels);
+  categoryControl.value = current || '';
   form.elements.priority.value = value.priority;
   form.elements.status.value = value.status;
   form.elements.assignedCrewId.value = value.assignedCrewId || '';
@@ -2207,7 +2267,12 @@ async function openWorkOrderDialog(item = null) {
     if (restored && !form.elements.id.value && document.querySelector('#work-order-dialog').open) {
       for (const [name, field] of Object.entries(restored.fields)) {
         const control = form.elements.namedItem(name);
-        if (control && typeof field === 'string' && name !== 'id') control.value = field;
+        if (control && typeof field === 'string' && name !== 'id') {
+          if (name === 'category' && field && ![...control.options].some((entry) => entry.value === field)) {
+            control.append(new Option(field, field));
+          }
+          control.value = field;
+        }
       }
       document.querySelector('#intake-draft-status').textContent = restored.source === 'server'
         ? `Restored synced draft (${new Date(restored.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).`
@@ -2736,7 +2801,38 @@ async function submitOrganizationOnboarding(event) {
   submit.disabled = true;
   errorNode.textContent = '';
   try {
-    await createOrganization(Object.fromEntries(new FormData(form)));
+    const fd = new FormData(form);
+    const enabledChannels = ['phone', 'mobile_app', 'email', 'telegram', 'webhook']
+      .filter((ch) => form.elements[`ch_${ch}`]?.checked);
+    const territories = String(fd.get('territoriesText') || '')
+      .split(',').map((s) => s.trim()).filter(Boolean)
+      .map((name) => ({ name, territoryType: 'service_territory' }));
+    const crews = String(fd.get('crewsText') || '')
+      .split(',').map((s) => s.trim()).filter(Boolean)
+      .map((name) => ({ name, specialization: 'universal', members: 3 }));
+    const latRaw = String(fd.get('latitude') || '').trim();
+    const lngRaw = String(fd.get('longitude') || '').trim();
+    const payload = {
+      organizationName: String(fd.get('organizationName') || '').trim(),
+      organizationSlug: String(fd.get('organizationSlug') || '').trim(),
+      displayName: String(fd.get('displayName') || '').trim(),
+      email: String(fd.get('email') || '').trim(),
+      password: String(fd.get('password') || ''),
+      city: String(fd.get('city') || '').trim() || String(fd.get('organizationName') || '').trim(),
+      country: String(fd.get('country') || '').trim(),
+      region: String(fd.get('region') || '').trim(),
+      timezone: String(fd.get('timezone') || 'UTC').trim() || 'UTC',
+      defaultLanguage: String(fd.get('defaultLanguage') || 'en'),
+      currency: String(fd.get('currency') || 'USD').trim().toUpperCase() || 'USD',
+      measurementSystem: String(fd.get('measurementSystem') || 'metric'),
+      addressFormat: String(fd.get('addressFormat') || 'international'),
+      ...(latRaw && lngRaw ? { center: [Number(latRaw), Number(lngRaw)], zoom: 12 } : {}),
+      territories,
+      crews,
+      enabledChannels
+    };
+    const created = await createOrganization(payload);
+    if (created.settings) saveDeploymentConfig(created.settings);
     window.location.reload();
   } catch (error) {
     errorNode.textContent = error.message;
@@ -2825,11 +2921,20 @@ function fillDeploymentForm(deployment) {
   const form = document.querySelector('#deployment-form');
   form.elements.profile.value = DEPLOYMENT_PRESETS[deployment.profile] ? deployment.profile : 'custom';
   form.elements.name.value = deployment.name || '';
+  if (form.elements.country) form.elements.country.value = deployment.country || '';
   form.elements.region.value = deployment.region || '';
+  if (form.elements.timezone) form.elements.timezone.value = deployment.timezone || appConfig.timezone || 'UTC';
+  if (form.elements.defaultLanguage) form.elements.defaultLanguage.value = deployment.defaultLanguage || appConfig.defaultLanguage || 'en';
   form.elements.currency.value = deployment.currency || appConfig.currency;
+  if (form.elements.measurementSystem) form.elements.measurementSystem.value = deployment.measurementSystem || appConfig.measurementSystem || 'metric';
+  if (form.elements.addressFormat) form.elements.addressFormat.value = deployment.addressFormat || appConfig.addressFormat || 'international';
+  if (form.elements.shiftStart) form.elements.shiftStart.value = deployment.workingHours?.shiftStart || appConfig.workingHours?.shiftStart || '08:00';
+  if (form.elements.shiftEnd) form.elements.shiftEnd.value = deployment.workingHours?.shiftEnd || appConfig.workingHours?.shiftEnd || '20:00';
   form.elements.latitude.value = deployment.center?.[0] ?? '';
   form.elements.longitude.value = deployment.center?.[1] ?? '';
   form.elements.zoom.value = deployment.zoom ?? 12;
+  if (form.elements.tileUrl) form.elements.tileUrl.value = deployment.tileUrl || appConfig.map.tileUrl || '';
+  if (form.elements.tileAttribution) form.elements.tileAttribution.value = deployment.tileAttribution || appConfig.map.tileAttribution || '';
   form.elements.networkUrl.value = deployment.networkUrl || '';
   form.elements.networkSourceName.value = deployment.networkSourceName || '';
   form.elements.networkSourceUrl.value = deployment.networkSourceUrl || '';
@@ -2848,17 +2953,30 @@ async function submitDeployment(event) {
     const settings = {
       profile: form.elements.profile.value,
       name: form.elements.name.value,
+      country: form.elements.country?.value || '',
       region: form.elements.region.value,
+      timezone: form.elements.timezone?.value || 'UTC',
+      defaultLanguage: form.elements.defaultLanguage?.value || 'en',
       currency: form.elements.currency.value,
+      measurementSystem: form.elements.measurementSystem?.value || 'metric',
+      addressFormat: form.elements.addressFormat?.value || 'international',
+      workingHours: {
+        shiftStart: form.elements.shiftStart?.value || '08:00',
+        shiftEnd: form.elements.shiftEnd?.value || '20:00',
+        shiftPattern: '12h_2shift'
+      },
       center: [form.elements.latitude.value, form.elements.longitude.value],
       zoom: form.elements.zoom.value,
+      tileUrl: form.elements.tileUrl?.value || '',
+      tileAttribution: form.elements.tileAttribution?.value || '',
       networkUrl: form.elements.networkUrl.value,
       networkSourceName: form.elements.networkSourceName.value,
-      networkSourceUrl: form.elements.networkSourceUrl.value
+      networkSourceUrl: form.elements.networkSourceUrl.value,
+      savedViews: appConfig.map.savedViews || []
     };
     const saved = await saveWorkspaceSettings(settings);
     saveDeploymentConfig(saved);
-    toast('Organization service area saved. Reloading the workspace…');
+    toast('Organization settings saved. Reloading the workspace…');
     setTimeout(() => window.location.reload(), 350);
   } catch (error) {
     toast(error.message, 'error');
@@ -2869,32 +2987,8 @@ async function submitDeployment(event) {
 async function synchronizeWorkspaceSettings() {
   if (state.session?.mode !== 'api' || !state.session?.user) return false;
   const settings = await getWorkspaceSettings();
-  if (!settings) return false;
-  const current = {
-    profile: appConfig.city.profile,
-    name: appConfig.city.name,
-    region: appConfig.city.region,
-    center: [...appConfig.city.center],
-    zoom: appConfig.city.zoom,
-    currency: appConfig.currency,
-    networkUrl: appConfig.map.networkUrl,
-    networkSourceName: appConfig.map.networkSourceName,
-    networkSourceUrl: appConfig.map.networkSourceUrl
-  };
-  const incoming = {
-    profile: String(settings.profile || 'custom').slice(0, 40),
-    name: String(settings.name || appConfig.city.name).trim().slice(0, 80),
-    region: String(settings.region || '').trim().slice(0, 120),
-    center: Array.isArray(settings.center) ? [Number(settings.center[0]), Number(settings.center[1])] : [...appConfig.city.center],
-    zoom: Number(settings.zoom ?? appConfig.city.zoom),
-    currency: String(settings.currency || appConfig.currency).trim().toUpperCase(),
-    networkUrl: String(settings.networkUrl || '').trim(),
-    networkSourceName: String(settings.networkSourceName || appConfig.map.networkSourceName).trim().slice(0, 120),
-    networkSourceUrl: String(settings.networkSourceUrl || appConfig.map.networkSourceUrl).trim()
-  };
-  if (JSON.stringify(current) === JSON.stringify(incoming)) return false;
-  const saved = saveDeploymentConfig(incoming);
-  if (JSON.stringify(current) === JSON.stringify(saved)) return false;
+  if (!settings || !deploymentHasChanged(settings)) return false;
+  saveDeploymentConfig(settings);
   window.location.reload();
   return true;
 }
@@ -3147,7 +3241,8 @@ function setupControls() {
       shiftsController?.refresh?.();
       pmController?.refresh?.();
       adminExtrasController?.refresh?.();
-      toast(next === 'ru' ? 'Язык интерфейса: Русский (АДС)' : 'Interface language: English');
+      updateUserPreferences({ preferredLanguage: next }).catch(() => {});
+      toast(next === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
     });
   });
   document.querySelectorAll('[data-comm-pane]').forEach((btn) => {
@@ -3192,32 +3287,43 @@ function setupControls() {
 }
 
 function configureStaticContent() {
-  const shortCity = /рудн/i.test(appConfig.city.name) || /rudny/i.test(appConfig.city.name)
-    ? (getLang() === 'ru' ? 'Рудный, KZ' : 'Rudny, KZ')
-    : appConfig.city.name;
-  const fullCity = appConfig.city.region ? `${appConfig.city.name}, ${appConfig.city.region}` : appConfig.city.name;
+  const shortCity = appConfig.city.name || 'Service Territory';
+  const fullCity = [appConfig.city.name, appConfig.city.region, appConfig.city.country].filter(Boolean).join(', ');
   const cityNode = document.querySelector('#city-label');
   cityNode.textContent = shortCity;
   cityNode.parentElement.title = fullCity;
   document.querySelector('#gis-source-name').textContent = appConfig.map.networkSourceName;
   document.querySelector('#gis-source-description').textContent = appConfig.map.networkUrl
-    ? 'The configured ArcGIS layer is loaded by map bounds. Replace it with another FeatureServer layer at any time.'
-    : 'Powered by OpenStreetMap Rudny address catalog (ODbL 1.0). Optional ArcGIS FeatureServer utility network layer can be connected in Service Area settings.';
+    ? 'The configured external utility GIS layer is loaded by map bounds. Replace it at any time in Organization Settings.'
+    : 'Configure map tile providers, import CSV/GeoJSON address & infrastructure datasets, or connect an ArcGIS FeatureServer layer in Organization Settings.';
   const gisLink = document.querySelector('#gis-source-link');
   gisLink.hidden = !appConfig.map.networkSourceUrl;
   if (appConfig.map.networkSourceUrl) gisLink.href = appConfig.map.networkSourceUrl;
   fillDeploymentForm({
     profile: appConfig.city.profile,
     name: appConfig.city.name,
+    country: appConfig.city.country,
     region: appConfig.city.region,
+    timezone: appConfig.timezone,
+    defaultLanguage: appConfig.defaultLanguage,
     center: appConfig.city.center,
     zoom: appConfig.city.zoom,
     currency: appConfig.currency,
+    measurementSystem: appConfig.measurementSystem,
+    addressFormat: appConfig.addressFormat,
+    workingHours: appConfig.workingHours,
+    tileUrl: appConfig.map.tileUrl,
+    tileAttribution: appConfig.map.tileAttribution,
     networkUrl: appConfig.map.networkUrl,
     networkSourceName: appConfig.map.networkSourceName,
     networkSourceUrl: appConfig.map.networkSourceUrl
   });
-  document.querySelector('#hero-time').textContent = new Intl.DateTimeFormat('en', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
+  document.querySelector('#hero-time').textContent = new Intl.DateTimeFormat(getLang() === 'ru' ? 'ru-RU' : 'en-US', {
+    timeZone: appConfig.timezone || 'UTC',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric'
+  }).format(new Date());
 
   populateSelect(document.querySelector('#work-order-status'), WORK_ORDER_STATUSES, STATUS_LABELS);
   populateSelect(document.querySelector('#work-order-priority'), PRIORITIES, PRIORITY_LABELS);
@@ -3239,23 +3345,23 @@ function applySession(session) {
   const requiresSignIn = session.mode === 'api' && !session.user;
   document.querySelector('.app-shell').hidden = requiresSignIn;
   document.querySelector('#auth-gate').hidden = !requiresSignIn;
-  const name = session.profile?.displayName || 'Айгуль Смагулова';
+  const name = session.profile?.displayName || 'Operations Dispatcher';
   const initials = name.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
   document.querySelector('#profile-name').textContent = name;
   document.querySelector('#profile-avatar').textContent = initials;
   document.querySelector('#profile-role').textContent = session.profile?.role || 'dispatcher';
   const ru = getLang() === 'ru';
-  document.querySelector('#connection-label').textContent = connected ? (ru ? 'API подключён' : 'API connected') : (ru ? 'Демо Рудный' : 'Rudny Demo');
-  document.querySelector('#connection-detail').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic Rudny scenario');
-  document.querySelector('#storage-state').textContent = connected ? (ru ? 'SQLite API подключён' : 'SQLite API connected') : 'Synthetic Rudny demo active';
+  document.querySelector('#connection-label').textContent = connected ? (ru ? 'API подключён' : 'API connected') : (ru ? 'Демо-среда' : 'Demo Workspace');
+  document.querySelector('#connection-detail').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic demonstration environment');
+  document.querySelector('#storage-state').textContent = connected ? (ru ? 'SQLite API подключён' : 'SQLite API connected') : 'Synthetic demo workspace active';
   document.querySelector('#connect-button').textContent = connected ? t('topbar.signOut') : (ru ? 'Войти в рабочую систему' : 'Sign in to shared workspace');
   document.querySelector('#connect-button').disabled = false;
   document.querySelector('#auth-action').textContent = connected ? t('topbar.signOut') : t('topbar.signIn');
   document.querySelector('#profile-button').title = ru ? 'Открыть настройки' : 'Open preferences';
   document.querySelector('#settings-account-name').textContent = name;
   document.querySelector('#settings-account-role').textContent = session.profile?.role || 'dispatcher';
-  document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Rudny synthetic demo');
-  document.querySelector('#workspace-context').textContent = session.organization?.name || 'Rudny Vodokanal · АДС';
+  document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic demo workspace');
+  document.querySelector('#workspace-context').textContent = session.organization?.name || appConfig.organizationName || 'AquaOps Utility';
   const resetDemoBtn = document.querySelector('#reset-demo-button');
   if (resetDemoBtn) resetDemoBtn.hidden = connected;
   if (!state.notificationPrefsLoaded) {
@@ -3377,15 +3483,14 @@ async function start() {
     onCreateOutageFromSelection: ({ addresses, districts, center }) => {
       openOutageDialog();
       const form = document.querySelector('#outage-form');
-      form.elements.address.value = addresses[0]?.address || districts[0] || 'Rudny polygon zone';
+      form.elements.address.value = addresses[0]?.address || districts[0] || 'GIS polygon area';
       form.elements.affectedDistricts.value = districts.join(', ');
       form.elements.addresses.value = addresses.map((a) => a.address).join('\n');
-      form.elements.impactedCustomers.value = String(addresses.length * 45);
       if (center) {
         form.elements.latitude.value = center.lat.toFixed(6);
         form.elements.longitude.value = center.lng.toFixed(6);
       }
-      toast(`Pre-filled ${addresses.length} Rudny buildings from GIS polygon selection.`);
+      toast(`Selected ${addresses.length} buildings from the GIS polygon.`);
     }
   });
   pmController = mountPmPanel(document.querySelector('[data-section="assets"]'), {
@@ -3402,8 +3507,7 @@ async function start() {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success')
   });
   // Initialize saved language state
-  const currentLang = getLang();
-  document.querySelectorAll('[data-lang-btn]').forEach((b) => b.classList.toggle('is-active', b.dataset.langBtn === currentLang));
+  setOrgDefaultLang(appConfig.defaultLanguage);
   localizeDom(document);
   onLangChange(() => {
     document.querySelector('#view-title').textContent = t(viewMeta[state.activeView][0]);
@@ -3414,7 +3518,16 @@ async function start() {
   }
   configureStaticContent();
   setupControls();
-  await observeSession((session) => applySession(session));
+  await observeSession((session) => {
+    if (session.user && session.mode === 'api') setUserPreferredLang(session.user.preferredLanguage);
+    const language = getLang();
+    document.documentElement.lang = language;
+    document.querySelectorAll('[data-lang-btn]').forEach((button) => {
+      button.classList.toggle('is-active', button.dataset.langBtn === language);
+    });
+    localizeDom(document);
+    applySession(session);
+  });
   if (state.session?.mode === 'api' && !state.session?.user) return;
   if (state.session?.user?.mustChangePassword) {
     document.querySelector('#password-change-form').reset();

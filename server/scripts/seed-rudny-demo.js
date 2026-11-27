@@ -154,14 +154,33 @@ function seedRudnyOperationalWorkspace(db, options = {}) {
     // 5. Workspace settings grounded in Rudny, Kazakhstan
     const workspaceSettings = {
       profile: 'rudny',
+      brandName: 'ГКП «Рудненский Водоканал»',
       name: 'ГКП «Рудненский Водоканал» — АДС',
+      country: 'Kazakhstan',
       region: 'Рудный, Костанайская область, Казахстан',
       center: [52.9720, 63.1162],
       zoom: 13,
+      timezone: 'Asia/Qostanay',
+      defaultLanguage: 'ru',
       currency: 'KZT',
+      measurementSystem: 'metric',
+      addressFormat: 'street_first',
+      servicesEnabled: ['water_supply', 'sewer'],
+      workingHours: { shiftStart: '08:00', shiftEnd: '20:00', shiftPattern: '12h_2shift' },
+      tileUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      tileAttribution: '© OpenStreetMap contributors (ODbL 1.0)',
       networkUrl: '',
       networkSourceName: 'OpenStreetMap Rudny Address Catalog (ODbL 1.0)',
       networkSourceUrl: 'https://www.openstreetmap.org/copyright',
+      savedViews: [
+        { label: 'Весь Рудный', center: [52.9720, 63.1162], zoom: 13 },
+        { label: '1-й мкр. / ул. Ленина', center: [52.9686, 63.1338], zoom: 16 },
+        { label: '8-й мкр. / ул. Горняков', center: [52.9718, 63.1181], zoom: 16 },
+        { label: '12-й мкр. / Парковая', center: [52.9597, 63.1125], zoom: 16 },
+        { label: '19-й мкр. / КНС-4', center: [52.9776, 63.1244], zoom: 15 }
+      ],
+      onboardingCompleted: true,
+      isDemo: true,
       demoDatasetNotice: 'Synthetic operational scenarios grounded on real OpenStreetMap Rudny addresses (ODbL 1.0).'
     };
     db.prepare(`
@@ -169,6 +188,15 @@ function seedRudnyOperationalWorkspace(db, options = {}) {
       VALUES (?, ?, ?, ?)
       ON CONFLICT(organization_id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at
     `).run(orgId, JSON.stringify(workspaceSettings), adminId, iso());
+
+    db.prepare(`
+      INSERT OR IGNORE INTO organization_territories (
+        id, organization_id, name, code, territory_type, country, region, timezone,
+        center_lat, center_lng, zoom, active, created_at, updated_at
+      ) VALUES
+        ('terr-rudny-city', ?, 'Рудный (Основная территория)', 'RUD', 'city', 'Kazakhstan', 'Костанайская область', 'Asia/Qostanay', 52.9720, 63.1162, 13, 1, ?, ?),
+        ('terr-rudny-ads', ?, 'Центральная диспетчерская АДС', 'ADS-1', 'dispatch_center', 'Kazakhstan', 'Костанайская область', 'Asia/Qostanay', 52.9686, 63.1338, 15, 1, ?, ?)
+    `).run(orgId, iso(-10000), iso(), orgId, iso(-10000), iso());
 
     // 6. Seed default bilingual categories + SLA rules
     const existingCats = db.prepare('SELECT COUNT(*) AS count FROM organization_categories WHERE organization_id = ?').get(orgId).count;

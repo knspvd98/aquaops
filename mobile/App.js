@@ -72,7 +72,7 @@ import {
 } from './src/api';
 import { demoCrewOrders, demoOutages, demoResidentOrders } from './src/demo';
 
-const CITY_NAME = process.env.EXPO_PUBLIC_CITY_NAME || 'Рудный · Rudny Vodokanal';
+const CITY_NAME = process.env.EXPO_PUBLIC_CITY_NAME || 'AquaOps Utility Operations';
 const ORGANIZATION_SLUG = process.env.EXPO_PUBLIC_ORGANIZATION_SLUG || '';
 const FIELD_LOCATION_TASK = 'aquaops-field-location';
 
@@ -366,7 +366,7 @@ function StatusChip({ status }) {
   );
 }
 
-function OutageCard({ item }) {
+function OutageCard({ item, timeZone }) {
   const isPlanned = item.outageType === 'planned';
   const progress = item.restorationProgress;
   const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
@@ -396,7 +396,7 @@ function OutageCard({ item }) {
           : item.status === 'cancelled'
             ? (item.cancellationReason || 'Outage notice cancelled')
             : eta
-              ? `${item.revisedRestoreAt ? 'Revised' : 'Estimated'} restoration: ${new Date(eta).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+              ? `${item.revisedRestoreAt ? 'Revised' : 'Estimated'} restoration: ${new Date(eta).toLocaleString([], { timeZone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
               : 'Restoration time pending'}
       </Text>
     </View>
@@ -671,7 +671,7 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
             label="Materials used"
             value={materialsUsed}
             onChangeText={setMaterialsUsed}
-            placeholder="e.g. Хомут ДУ250, прокладки EPDM"
+            placeholder="e.g. repair clamp, EPDM gaskets"
           />
           <Field
             label="Field observations"
@@ -1084,7 +1084,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
   );
 }
 
-function ResidentHome({ user, orders, outages, syncSummary, sessionExpired, onOpenQueue, onReauth, onReport, onMessage, onOpenOutages, refreshing, onRefresh }) {
+function ResidentHome({ user, orders, outages, timeZone, syncSummary, sessionExpired, onOpenQueue, onReauth, onReport, onMessage, onOpenOutages, refreshing, onRefresh }) {
   const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
   const activeOutages = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
   return (
@@ -1110,7 +1110,7 @@ function ResidentHome({ user, orders, outages, syncSummary, sessionExpired, onOp
           <Text style={styles.quickLabel}>Active / planned outages</Text>
         </Pressable>
       </View>
-      {activeOutages[0] && <OutageCard item={activeOutages[0]} />}
+      {activeOutages[0] && <OutageCard item={activeOutages[0]} timeZone={timeZone} />}
       <SectionTitle title="Recent reports" action={orders.length ? `${orders.length} total` : ''} />
       {orders.length
         ? orders.slice(0, 3).map((item) => <OrderCard key={item.id} item={item} onMessage={onMessage} />)
@@ -1131,7 +1131,7 @@ function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, 
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <View style={styles.shiftCard}>
         <View>
-          <Text style={styles.eyebrow}>ACTIVE FIELD SHIFT · АДС РУДНЫЙ</Text>
+          <Text style={styles.eyebrow}>ACTIVE FIELD SHIFT · UTILITY OPERATIONS</Text>
           <Text style={styles.shiftTitle}>{orders.length} assigned job{orders.length === 1 ? '' : 's'}</Text>
         </View>
         <Pressable style={styles.shiftLive} onPress={onShareLocation}>
@@ -1257,10 +1257,10 @@ function ReportModal({ visible, outages = [], onClose, onSubmit, onLogOutageEnqu
                 </Pressable>
               ))}
             </ScrollView>
-            <Field label="Service address or landmark" value={address} onChangeText={setAddress} placeholder="улица Ленина, 107 / 1-й мкр." />
+            <Field label="Service address or landmark" value={address} onChangeText={setAddress} placeholder="Street address, building, or landmark" />
             {activeOutageMatch && (
               <View style={styles.conflictBox}>
-                <Text style={styles.conflictTitle}>Active outage in Rudny: {activeOutageMatch.title}</Text>
+                <Text style={styles.conflictTitle}>Active outage in your service area: {activeOutageMatch.title}</Text>
                 <Text style={styles.conflictBody}>
                   {activeOutageMatch.reason || activeOutageMatch.address}
                   {activeOutageMatch.waterTankerSchedule ? `\nWater tanker: ${activeOutageMatch.waterTankerSchedule}` : ''}
@@ -1581,6 +1581,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
     read: false, createdAt: new Date(Date.now() - 18 * 60_000).toISOString()
   }] : []);
   const [serviceArea, setServiceArea] = useState(CITY_NAME);
+  const [timeZone, setTimeZone] = useState('UTC');
   const isResident = user.role === 'resident';
 
   const refreshQueueSummary = useCallback(async () => {
@@ -1625,6 +1626,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
     setOutages(nextOutages);
     setNotifications(nextNotifications);
     if (workspaceSettings?.name) setServiceArea(workspaceSettings.name);
+    setTimeZone(workspaceSettings?.timezone || 'UTC');
   }, [demo, isResident, refreshQueueSummary, sessionExpired]);
 
   useEffect(() => {
@@ -1839,6 +1841,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
             user={user}
             orders={orders}
             outages={outages}
+            timeZone={timeZone}
             syncSummary={syncSummary}
             sessionExpired={sessionExpired}
             onOpenQueue={() => setQueueModalOpen(true)}
@@ -1862,7 +1865,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
             <Text style={styles.pageTitle}>Service outages</Text>
             <Text style={styles.pageCopy}>Active, planned, and recently restored interruptions.</Text>
-            {outages.length ? outages.map((item) => <OutageCard key={item.id} item={item} />) : <EmptyState title="No active outages" text="Normal water service across monitored areas." />}
+            {outages.length ? outages.map((item) => <OutageCard key={item.id} item={item} timeZone={timeZone} />) : <EmptyState title="No active outages" text="Normal water service across monitored areas." />}
           </ScrollView>
         )}
         {isResident && tab === 'support' && <SupportScreen user={user} demo={demo} />}
@@ -1893,7 +1896,7 @@ function MainApp({ user, demo, onExit, onReauthenticated }) {
         onSubmit={submitReport}
         onLogOutageEnquiry={async (outageId, addr, note) => {
           if (demo) {
-            Alert.alert('Enquiry logged', 'Your address has been registered against the active Rudny outage.');
+            Alert.alert('Enquiry logged', 'Your address has been registered against the active outage.');
             return;
           }
           await logOutageEnquiry(outageId, { source: 'mobile', address: addr, note: note || 'Resident confirmed no water during active outage' });

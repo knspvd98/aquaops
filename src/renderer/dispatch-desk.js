@@ -42,8 +42,8 @@ export const deskMarkup = `
         <button type="button" data-scope="waiting" aria-pressed="false" data-i18n="desk.waiting">Unassigned</button>
         <button type="button" data-scope="urgent" aria-pressed="false" data-i18n="desk.urgent">High priority</button>
         <button type="button" data-scope="overdue" aria-pressed="false" data-i18n="desk.overdue">Overdue</button>
-        <button type="button" data-scope="water_supply" aria-pressed="false" data-i18n="desk.waterSupply">Water (ХВС)</button>
-        <button type="button" data-scope="sewer" aria-pressed="false" data-i18n="desk.sewer">Sewer</button>
+        <button type="button" data-scope="water_supply" aria-pressed="false" data-i18n="desk.waterSupply">Water supply</button>
+        <button type="button" data-scope="sewer" aria-pressed="false" data-i18n="desk.sewer">Wastewater</button>
         <button type="button" data-scope="mine" aria-pressed="false" data-i18n="desk.mine">My queue</button>
       </div>
       <div class="desk-list" id="desk-list"></div>
@@ -54,7 +54,7 @@ export const deskMarkup = `
     <section class="desk-map-pane" aria-label="Operational service map">
       <div class="desk-addr360-bar">
         <form id="desk-addr360-form" class="desk-addr360-form">
-          <input id="desk-addr360-input" type="search" data-i18n-placeholder="desk.addressLookupPlaceholder" placeholder="360° Rudny address lookup (e.g. Ленина 107, Парковая 48)…" aria-label="360 degree Rudny address lookup" />
+          <input id="desk-addr360-input" type="search" data-i18n-placeholder="desk.addressLookupPlaceholder" placeholder="360° address lookup (street & building number)…" aria-label="360 degree address lookup" />
           <button type="submit" class="button button--secondary button--sm" data-i18n="desk.addressLookupBtn">Inspect address</button>
         </form>
         <div id="desk-addr360-card" class="desk-addr360-card" hidden></div>
@@ -662,7 +662,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     const cmmsTags = find('cmms-tags');
     if (cmmsTags) {
       const tags = [
-        `<span class="mini-tag ${item.serviceDomain === 'sewer' ? 'mini-tag--warn' : 'mini-tag--info'}">${item.serviceDomain === 'sewer' ? 'Sewer · Водоотведение' : 'Water · ХВС'}</span>`,
+        `<span class="mini-tag ${item.serviceDomain === 'sewer' ? 'mini-tag--warn' : 'mini-tag--info'}">${item.serviceDomain === 'sewer' ? (getLang() === 'ru' ? 'Водоотведение' : 'Wastewater') : (getLang() === 'ru' ? 'Водоснабжение' : 'Water supply')}</span>`,
         `<span class="mini-tag">${escapeHtml((item.workType || 'emergency').replaceAll('_', ' '))}</span>`,
         `<span class="mini-tag">via ${escapeHtml(item.source || 'phone')}</span>`
       ];
@@ -792,7 +792,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         <div class="addr360-head">
           <div>
             <strong>${escapeHtml(ctx.catalogAddress?.address || address)}</strong>
-            <small>${escapeHtml(ctx.district || (ru ? 'Рудный' : 'Rudny'))}${ctx.catalogAddress ? ` · ${escapeHtml(ctx.catalogAddress.districtGroup || '')} · ${escapeHtml(ctx.catalogAddress.coordinateQuality)}` : ''}</small>
+            <small>${escapeHtml(ctx.district || appConfig.city.name || (ru ? 'Территория обслуживания' : 'Service area'))}${ctx.catalogAddress ? ` · ${escapeHtml(ctx.catalogAddress.districtGroup || '')} · ${escapeHtml(ctx.catalogAddress.coordinateQuality)}` : ''}</small>
           </div>
           <button type="button" class="icon-button" id="addr360-close" aria-label="Close">×</button>
         </div>

@@ -4,9 +4,7 @@ const path = require('node:path');
 const { canonicalAddressKey, classifyDistrictGroup } = require('./gis/address-match');
 
 function databasePath() {
-  return path.resolve(
-    process.env.AQUAOPS_DB_PATH || path.join(__dirname, 'data', 'aquaops.db')
-  );
+  return process.env.AQUAOPS_DB_PATH || path.join(__dirname, 'data', 'aquaops.db');
 }
 
 const DEFAULT_ORGANIZATION = Object.freeze({
@@ -1041,6 +1039,172 @@ function applyVersionedMigrations(db) {
     })();
     version = 18;
   }
+
+  if (version < 19) {
+    db.transaction(() => {
+      const tableExists = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+      const addCols = (table, cols) => {
+        if (!tableExists(table)) return;
+        for (const [col, def] of cols) {
+          if (!hasColumn(db, table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+        }
+      };
+
+      // 1. Multi-city / multi-territory organization subdivisions (branches, departments, dispatch centers, cities, territories)
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS organization_territories (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          parent_id TEXT REFERENCES organization_territories(id) ON DELETE SET NULL,
+          name TEXT NOT NULL,
+          code TEXT NOT NULL DEFAULT '',
+          territory_type TEXT NOT NULL DEFAULT 'service_territory'
+            CHECK (territory_type IN ('branch', 'department', 'dispatch_center', 'city', 'service_territory')),
+          country TEXT NOT NULL DEFAULT '',
+          region TEXT NOT NULL DEFAULT '',
+          timezone TEXT NOT NULL DEFAULT '',
+          center_lat REAL,
+          center_lng REAL,
+          zoom INTEGER NOT NULL DEFAULT 13,
+          bounds_json TEXT NOT NULL DEFAULT '',
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, name, territory_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_territories_org ON organization_territories(organization_id, active, territory_type);
+
+        -- 2. Universal GIS datasets (provenance, licensing, import reports) & infrastructure/boundary geometries
+        CREATE TABLE IF NOT EXISTS gis_datasets (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          territory_id TEXT REFERENCES organization_territories(id) ON DELETE SET NULL,
+          name TEXT NOT NULL,
+          dataset_type TEXT NOT NULL DEFAULT 'addresses'
+            CHECK (dataset_type IN ('addresses', 'boundaries', 'infrastructure', 'osm')),
+          format TEXT NOT NULL DEFAULT 'geojson'
+            CHECK (format IN ('geojson', 'csv', 'osm_json', 'manual')),
+          source_name TEXT NOT NULL DEFAULT '',
+          license TEXT NOT NULL DEFAULT '',
+          attribution TEXT NOT NULL DEFAULT '',
+          record_count INTEGER NOT NULL DEFAULT 0,
+          imported_count INTEGER NOT NULL DEFAULT 0,
+          skipped_count INTEGER NOT NULL DEFAULT 0,
+          error_count INTEGER NOT NULL DEFAULT 0,
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          errors_json TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+          created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gis_datasets_org ON gis_datasets(organization_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS gis_features (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          dataset_id TEXT REFERENCES gis_datasets(id) ON DELETE CASCADE,
+          territory_id TEXT REFERENCES organization_territories(id) ON DELETE SET NULL,
+          layer_type TEXT NOT NULL DEFAULT 'custom'
+            CHECK (layer_type IN ('boundary', 'water_main', 'sewer_line', 'valve', 'hydrant', 'pump_station', 'reservoir', 'facility', 'custom')),
+          external_id TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL DEFAULT '',
+          geometry_type TEXT NOT NULL CHECK (geometry_type IN ('Point', 'LineString', 'Polygon', 'MultiPolygon', 'MultiLineString')),
+          geometry_json TEXT NOT NULL,
+          properties_json TEXT NOT NULL DEFAULT '{}',
+          min_lat REAL NOT NULL,
+          max_lat REAL NOT NULL,
+          min_lng REAL NOT NULL,
+          max_lng REAL NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gis_features_org_bbox
+          ON gis_features(organization_id, layer_type, min_lat, max_lat, min_lng, max_lng);
+        CREATE INDEX IF NOT EXISTS idx_gis_features_dataset ON gis_features(dataset_id);
+
+        -- 3. Configurable work-order templates (preserving domain invariants)
+        CREATE TABLE IF NOT EXISTS work_order_templates (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          category_id TEXT REFERENCES organization_categories(id) ON DELETE SET NULL,
+          service_domain TEXT NOT NULL DEFAULT 'water_supply' CHECK (service_domain IN ('water_supply', 'sewer', 'general')),
+          work_type TEXT NOT NULL DEFAULT 'emergency',
+          default_priority TEXT NOT NULL DEFAULT 'normal' CHECK (default_priority IN ('low', 'normal', 'high', 'critical')),
+          default_checklist_json TEXT NOT NULL DEFAULT '[]',
+          required_equipment_json TEXT NOT NULL DEFAULT '[]',
+          approval_required INTEGER NOT NULL DEFAULT 0,
+          escalation_minutes INTEGER NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_wo_templates_org ON work_order_templates(organization_id, active);
+
+        -- 4. International pluggable communication channel providers
+        CREATE TABLE IF NOT EXISTS communication_providers (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          channel TEXT NOT NULL CHECK (channel IN ('phone', 'telegram', 'mobile_app', 'email', 'external_crm', 'webhook')),
+          display_name TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          mode TEXT NOT NULL DEFAULT 'disabled',
+          config_json TEXT NOT NULL DEFAULT '{}',
+          secret_enc TEXT NOT NULL DEFAULT '',
+          health_status TEXT NOT NULL DEFAULT 'idle',
+          last_error TEXT NOT NULL DEFAULT '',
+          last_activity_at TEXT,
+          updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, channel)
+        );
+        CREATE INDEX IF NOT EXISTS idx_comm_providers_org ON communication_providers(organization_id, enabled);
+      `);
+
+      // Add international address & territory fields cleanly (backward-compatible)
+      addCols('gis_addresses', [
+        ['dataset_id', 'TEXT REFERENCES gis_datasets(id) ON DELETE SET NULL'],
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL'],
+        ['city', "TEXT NOT NULL DEFAULT ''"],
+        ['postal_code', "TEXT NOT NULL DEFAULT ''"],
+        ['country_code', "TEXT NOT NULL DEFAULT ''"],
+        ['admin_division', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('crews', [
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL'],
+        ['department', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('users', [
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL'],
+        ['department', "TEXT NOT NULL DEFAULT ''"],
+        ['preferred_language', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('network_assets', [
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL'],
+        ['owner_department', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('work_orders', [
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL']
+      ]);
+      addCols('incidents', [
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL']
+      ]);
+      addCols('outages', [
+        ['territory_id', 'TEXT REFERENCES organization_territories(id) ON DELETE SET NULL']
+      ]);
+
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_gis_addr_dataset ON gis_addresses(dataset_id);
+        CREATE INDEX IF NOT EXISTS idx_gis_addr_territory ON gis_addresses(organization_id, territory_id);
+        CREATE INDEX IF NOT EXISTS idx_wo_territory ON work_orders(organization_id, territory_id, status);
+      `);
+
+      db.prepare('INSERT INTO schema_migrations VALUES (19, ?, ?)').run(
+        'universal multi-territory orgs, universal GIS datasets & features, configurable workflow templates, and pluggable comm providers',
+        now
+      );
+    })();
+    version = 19;
+  }
 }
 
 function migrate(db) {
@@ -1237,8 +1401,9 @@ function migrate(db) {
 }
 
 function openDatabase(customPath) {
-  const filename = customPath ? path.resolve(customPath) : databasePath();
-  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  const configuredPath = customPath || databasePath();
+  const filename = configuredPath === ':memory:' ? configuredPath : path.resolve(configuredPath);
+  if (filename !== ':memory:') fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
   const db = new Database(filename);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');

@@ -20,7 +20,7 @@ async function withServer(run, customDbPath = null) {
     return await run({ app, baseUrl, databasePath, directory });
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    app.locals.db.close();
+    await app.locals.closeDatabase();
     if (!customDbPath) fs.rmSync(directory, { recursive: true, force: true });
   }
 }

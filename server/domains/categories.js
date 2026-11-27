@@ -129,6 +129,16 @@ function registerCategoryAndAuditRoutes(app, ctx) {
     }
   });
 
+  app.delete('/api/admin/categories/:id', authenticate, requireAdmin, (req, res) => {
+    const existing = db.prepare('SELECT id, name_en FROM organization_categories WHERE id = ? AND organization_id = ?')
+      .get(req.params.id, req.user.organization_id);
+    if (!existing) return res.status(404).json({ error: 'Category not found.' });
+    db.prepare('DELETE FROM organization_categories WHERE id = ? AND organization_id = ?')
+      .run(existing.id, req.user.organization_id);
+    writeAudit('category', existing.id, req.user.id, 'deleted', { nameEn: existing.name_en });
+    res.sendStatus(204);
+  });
+
   app.get('/api/admin/audit-logs', authenticate, requireAdmin, (req, res) => {
     const entityType = validate.optionalText(req.query.entityType, 60);
     const q = String(req.query.q || '').trim().toLowerCase();

@@ -2,21 +2,36 @@ import { getLang } from './i18n.js';
 import {
   createFollowUpWorkOrder,
   createPmSchedule,
+  createTerritory,
+  createWorkflowTemplate,
   deleteCategory,
+  deleteGisDataset,
+  deleteTerritory,
+  deleteWorkflowTemplate,
   downloadAdminBackup,
+  executeGisImport,
   flushTelegramOutbox,
   generateDuePmWorkOrders,
   getAdminAuditLogs,
   getAnalyticsDrilldown,
   getCategories,
+  getCommProviders,
+  getGisDatasets,
   getGisStats,
   getPmCalendar,
   getPmSchedules,
   getTelegramConfig,
+  getTerritories,
+  getWorkflowPolicy,
+  getWorkflowTemplates,
   importRudnyCatalog,
   pollTelegramNow,
+  previewGisImport,
+  registerManualGisAddress,
   saveCategory,
   saveTelegramConfig,
+  saveWorkflowPolicy,
+  updateCommProvider,
   updatePmSchedule
 } from './data-store.js';
 
@@ -390,25 +405,109 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
 
 export const adminExtrasMarkup = `
   <div class="admin-extras-grid" id="admin-extras-grid">
-    <article class="panel admin-section">
+    <article class="panel admin-section admin-section--wide">
       <div class="admin-section__header">
         <div>
-          <h3 id="admin-gis-heading">Rudny OpenStreetMap Address Catalog</h3>
+          <h3 id="admin-gis-heading">Universal GIS & Address Dataset Manager</h3>
           <p id="admin-gis-stats-text">Checking organization GIS catalog…</p>
         </div>
-        <span class="setting-state setting-state--good">ODbL 1.0</span>
+        <div class="inline-actions">
+          <button type="button" class="button button--secondary button--sm" id="admin-download-backup" data-i18n="admin.downloadBackup">Download SQLite backup</button>
+          <button type="button" class="button button--ghost button--sm" id="admin-import-rudny" data-i18n="admin.importRudny">Load Rudny Reference Dataset (3,121 OSM)</button>
+        </div>
       </div>
-      <div class="inline-actions" style="margin-top:10px">
-        <button type="button" class="button button--primary button--sm" id="admin-import-rudny" data-i18n="admin.importRudny">Import 3,121 Rudny OSM addresses</button>
-        <button type="button" class="button button--secondary button--sm" id="admin-download-backup" data-i18n="admin.downloadBackup">Download SQLite backup</button>
+
+      <form id="admin-gis-import-form" class="deployment-form" style="margin-top:10px">
+        <label><span>Dataset name</span><input name="datasetName" required maxlength="120" placeholder="Municipal Address Register / Utility Mains" /></label>
+        <label><span>Dataset type</span>
+          <select name="datasetType">
+            <option value="addresses">Addresses / Buildings</option>
+            <option value="boundaries">Administrative / District Boundaries (GeoJSON)</option>
+            <option value="infrastructure">Infrastructure Geometries (Point/Line/Polygon GeoJSON)</option>
+            <option value="osm">OSM-derived JSON</option>
+          </select>
+        </label>
+        <label><span>Format</span>
+          <select name="format">
+            <option value="csv">CSV with coordinates</option>
+            <option value="geojson">GeoJSON (FeatureCollection)</option>
+            <option value="osm_json">OSM JSON</option>
+          </select>
+        </label>
+        <label><span>Source & License</span><input name="license" maxlength="120" placeholder="e.g. ODbL 1.0, CC-BY-4.0, Municipal Open Data" /></label>
+        <label class="deployment-form__wide"><span>Upload CSV / GeoJSON file (or paste below)</span><input type="file" id="admin-gis-file" accept=".csv,.geojson,.json,text/csv,application/json" /></label>
+        <label class="deployment-form__wide"><span>CSV / GeoJSON content</span><textarea name="rawPayload" rows="4" placeholder="address,district,lat,lng&#10;1420 Harbor Way,Northbay Harbor,44.6352,-123.1461"></textarea></label>
+        <div class="inline-actions deployment-form__wide">
+          <button type="button" class="button button--secondary button--sm" id="admin-gis-preview-btn">Preview & validate</button>
+          <button type="submit" class="button button--primary button--sm" id="admin-gis-commit-btn">Import dataset</button>
+        </div>
+      </form>
+      <div id="admin-gis-preview-box" class="muted-copy" style="margin:8px 0;font-size:12px" hidden></div>
+
+      <details style="margin-top:10px">
+        <summary style="cursor:pointer;font-weight:600;font-size:12.5px">Manual geographic registration (add single address without bulk catalog)</summary>
+        <form id="admin-manual-addr-form" class="pm-add-form" style="margin-top:8px">
+          <input name="address" required placeholder="Address (e.g. 1420 Harbor Way)" />
+          <input name="district" placeholder="District / Zone" />
+          <input name="city" placeholder="City" />
+          <input name="postalCode" placeholder="Postal code" style="width:105px" />
+          <input name="lat" type="number" step="any" required placeholder="Lat" style="width:95px" />
+          <input name="lng" type="number" step="any" required placeholder="Lng" style="width:95px" />
+          <button type="submit" class="button button--secondary button--sm">Register address</button>
+        </form>
+      </details>
+
+      <div class="table-scroll" style="margin-top:10px;max-height:200px">
+        <table>
+          <thead><tr><th>Dataset</th><th>Type / Format</th><th>License / Provenance</th><th>Imported / Errors</th><th>Actions</th></tr></thead>
+          <tbody id="admin-gis-datasets-body"></tbody>
+        </table>
       </div>
     </article>
 
     <article class="panel admin-section">
       <div class="admin-section__header">
         <div>
-          <h3 id="admin-tg-heading">Telegram Bot Operational Service</h3>
-          <p id="admin-tg-status-text">Configure resident Telegram intake (disabled, demo, autonomous polling, or webhook).</p>
+          <h3 id="admin-terr-heading">Branches, Cities & Service Territories</h3>
+          <p id="admin-terr-sub">Organize multi-city deployments into branches, dispatch centers, departments, and territories.</p>
+        </div>
+      </div>
+      <form id="admin-territory-form" class="pm-add-form" style="margin:8px 0">
+        <input name="name" required placeholder="Territory / City name" />
+        <select name="territoryType">
+          <option value="city">City</option>
+          <option value="service_territory">Service Territory</option>
+          <option value="dispatch_center">Dispatch Center</option>
+          <option value="branch">Branch</option>
+          <option value="department">Department</option>
+        </select>
+        <input name="code" placeholder="Code" style="width:72px" />
+        <input name="timezone" placeholder="Timezone (opt.)" style="width:130px" />
+        <button type="submit" class="button button--primary button--sm">Add</button>
+      </form>
+      <div class="table-scroll" style="max-height:220px">
+        <table>
+          <thead><tr><th>Name</th><th>Type</th><th>Timezone</th><th>Assigned</th><th>Actions</th></tr></thead>
+          <tbody id="admin-territories-body"></tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel admin-section">
+      <div class="admin-section__header">
+        <div>
+          <h3 id="admin-comm-providers-heading">Communication Channel Providers</h3>
+          <p id="admin-comm-providers-sub">Enable only the channels your utility uses. Disabled channels never break other workflows.</p>
+        </div>
+      </div>
+      <div id="admin-comm-providers-list" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
+    </article>
+
+    <article class="panel admin-section">
+      <div class="admin-section__header">
+        <div>
+          <h3 id="admin-tg-heading">Telegram Bot Adapter (Optional)</h3>
+          <p id="admin-tg-status-text">Configure optional resident Telegram intake (disabled, demo, autonomous polling, or webhook).</p>
         </div>
         <span class="setting-state" id="admin-tg-enc-badge">AES-256-GCM</span>
       </div>
@@ -422,7 +521,7 @@ export const adminExtrasMarkup = `
           </select>
         </label>
         <label><span>Bot Token (@BotFather)</span><input name="botToken" type="password" placeholder="123456:ABC-DEF…" autocomplete="off" /></label>
-        <label><span>Webhook URL (HTTPS)</span><input name="webhookUrl" type="url" placeholder="https://ops.example.kz/api/integrations/telegram/webhook/demo-water" /></label>
+        <label><span>Webhook URL (HTTPS)</span><input name="webhookUrl" type="url" placeholder="https://ops.example.org/api/webhooks/telegram/your-slug" /></label>
         <label><span>Webhook Secret (min 12 chars)</span><input name="webhookSecret" type="password" placeholder="Secret token header" autocomplete="off" /></label>
         <label><span>Poll Interval (ms)</span><input name="pollIntervalMs" type="number" min="2000" max="60000" value="5000" /></label>
         <div class="inline-actions">
@@ -433,21 +532,67 @@ export const adminExtrasMarkup = `
       </form>
     </article>
 
+    <article class="panel admin-section">
+      <div class="admin-section__header">
+        <div>
+          <h3 id="admin-wf-heading">Workflow Templates & Escalation Policy</h3>
+          <p id="admin-wf-sub">Controlled templates with checklists, supervisor approval triggers, and escalation thresholds.</p>
+        </div>
+      </div>
+      <form id="admin-policy-form" class="deployment-form" style="margin-bottom:10px">
+        <label><span>Assignment rule</span>
+          <select name="assignmentRule">
+            <option value="territory_and_specialization">Territory & specialization</option>
+            <option value="workload">Balanced workload</option>
+            <option value="manual">Manual dispatch only</option>
+          </select>
+        </label>
+        <label><span>Critical escalation (min)</span><input name="criticalMinutes" type="number" min="15" max="10080" value="60" /></label>
+        <label><span>High escalation (min)</span><input name="highMinutes" type="number" min="30" max="20160" value="240" /></label>
+        <label><span>Escalate to role</span>
+          <select name="escalateToRole">
+            <option value="supervisor">Supervisor</option>
+            <option value="admin">Administrator</option>
+            <option value="dispatcher">Lead Dispatcher</option>
+          </select>
+        </label>
+        <div class="inline-actions">
+          <button type="submit" class="button button--secondary button--sm">Save policy</button>
+        </div>
+      </form>
+      <form id="admin-template-form" class="pm-add-form" style="margin:8px 0">
+        <input name="name" required placeholder="Template name (e.g. Main Break Repair)" />
+        <select name="serviceDomain">
+          <option value="water_supply">Water Supply</option>
+          <option value="sewer">Wastewater</option>
+          <option value="general">General</option>
+        </select>
+        <select name="defaultPriority">
+          <option value="critical">Critical</option>
+          <option value="high">High</option>
+          <option value="normal" selected>Normal</option>
+        </select>
+        <input name="checklist" placeholder="Checklist items (semicolon-separated)" />
+        <button type="submit" class="button button--primary button--sm">Add template</button>
+      </form>
+      <div id="admin-templates-list" style="display:flex;flex-direction:column;gap:6px;margin-top:6px"></div>
+    </article>
+
     <article class="panel admin-section admin-section--wide">
       <div class="admin-section__header">
         <div>
-          <h3 id="admin-cat-heading">Service Categories & SLA Targets (ХВС / Водоотведение)</h3>
+          <h3 id="admin-cat-heading">Service Categories & SLA Targets</h3>
           <p id="admin-cat-sub">These SLA rules directly drive overdue alerts, Shifts snapshots, and Analytics SLA compliance.</p>
         </div>
       </div>
       <form id="admin-category-form" class="pm-add-form" style="margin:8px 0">
         <select name="serviceDomain">
-          <option value="water_supply">Water Supply (ХВС)</option>
-          <option value="sewer">Sewer (Водоотведение)</option>
+          <option value="water_supply">Water Supply</option>
+          <option value="sewer">Wastewater / Sewer</option>
           <option value="general">General</option>
         </select>
-        <input name="nameEn" required placeholder="English name (e.g. Riser Leak)" />
-        <input name="nameRu" required placeholder="Название (напр. Течь стояка)" />
+        <input name="nameEn" required placeholder="English name (e.g. Service Line Leak)" />
+        <input name="nameRu" required placeholder="Russian / Local name" />
         <select name="defaultPriority">
           <option value="critical">Critical</option>
           <option value="high">High</option>
@@ -459,7 +604,7 @@ export const adminExtrasMarkup = `
       </form>
       <div class="table-scroll">
         <table>
-          <thead><tr id="admin-cat-head"><th>Domain</th><th>English</th><th>Русский</th><th>Default Priority</th><th>SLA Target</th><th>Actions</th></tr></thead>
+          <thead><tr id="admin-cat-head"><th>Domain</th><th>English</th><th>Russian</th><th>Default Priority</th><th>SLA Target</th><th>Actions</th></tr></thead>
           <tbody id="admin-categories-body"></tbody>
         </table>
       </div>
@@ -481,7 +626,9 @@ export const adminExtrasMarkup = `
             <option value="asset">asset</option>
             <option value="shift">shift</option>
             <option value="shift_handover">shift_handover</option>
-            <option value="comm_thread">comm_thread</option>
+            <option value="territory">territory</option>
+            <option value="comm_provider">comm_provider</option>
+            <option value="workflow_template">workflow_template</option>
             <option value="integration">integration</option>
           </select>
           <button type="button" class="button button--ghost button--sm" id="admin-audit-refresh">Refresh log</button>
@@ -501,6 +648,18 @@ export function mountAdminExtras(root, { onToast }) {
   const gisStatsEl = root.querySelector('#admin-gis-stats-text');
   const importBtn = root.querySelector('#admin-import-rudny');
   const backupBtn = root.querySelector('#admin-download-backup');
+  const gisImportForm = root.querySelector('#admin-gis-import-form');
+  const gisFileInput = root.querySelector('#admin-gis-file');
+  const gisPreviewBtn = root.querySelector('#admin-gis-preview-btn');
+  const gisPreviewBox = root.querySelector('#admin-gis-preview-box');
+  const gisDatasetsBody = root.querySelector('#admin-gis-datasets-body');
+  const manualAddrForm = root.querySelector('#admin-manual-addr-form');
+  const terrForm = root.querySelector('#admin-territory-form');
+  const terrBody = root.querySelector('#admin-territories-body');
+  const providersList = root.querySelector('#admin-comm-providers-list');
+  const policyForm = root.querySelector('#admin-policy-form');
+  const tplForm = root.querySelector('#admin-template-form');
+  const tplList = root.querySelector('#admin-templates-list');
   const tgForm = root.querySelector('#admin-telegram-form');
   const tgStatusEl = root.querySelector('#admin-tg-status-text');
   const tgEncBadge = root.querySelector('#admin-tg-enc-badge');
@@ -513,11 +672,140 @@ export function mountAdminExtras(root, { onToast }) {
   const auditEntity = root.querySelector('#admin-audit-entity');
   const auditRefreshBtn = root.querySelector('#admin-audit-refresh');
 
+  gisFileInput?.addEventListener('change', async () => {
+    const file = gisFileInput.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    gisImportForm.elements.rawPayload.value = text;
+    if (!gisImportForm.elements.datasetName.value.trim()) {
+      gisImportForm.elements.datasetName.value = file.name.replace(/\.[^.]+$/, '').slice(0, 100);
+    }
+    if (/\.geojson$|\.json$/i.test(file.name)) {
+      gisImportForm.elements.format.value = 'geojson';
+    } else if (/\.csv$/i.test(file.name)) {
+      gisImportForm.elements.format.value = 'csv';
+    }
+  });
+
+  function buildGisPayload() {
+    const fd = new FormData(gisImportForm);
+    const format = String(fd.get('format') || 'csv');
+    const raw = String(fd.get('rawPayload') || '').trim();
+    const payload = {
+      datasetName: String(fd.get('datasetName') || 'GIS Import').trim(),
+      datasetType: String(fd.get('datasetType') || 'addresses'),
+      format,
+      license: String(fd.get('license') || '').trim()
+    };
+    if (format === 'csv') payload.csvText = raw;
+    else payload.data = raw;
+    return payload;
+  }
+
+  gisPreviewBtn?.addEventListener('click', async () => {
+    try {
+      const res = await previewGisImport(buildGisPayload());
+      gisPreviewBox.hidden = false;
+      const s = res.summary || {};
+      gisPreviewBox.innerHTML = `
+        <strong>Preview:</strong> ${s.totalRecords || 0} rows ·
+        <span style="color:var(--good)">${(s.validAddresses || 0) + (s.validFeatures || 0)} valid</span> ·
+        ${s.duplicateExisting || 0} existing duplicates ·
+        <span style="color:${s.errorCount ? 'var(--danger)' : 'var(--muted)'}">${s.errorCount || 0} errors</span>
+        ${res.warnings?.length ? `<br/><small>${esc(res.warnings.join(' · '))}</small>` : ''}
+        ${res.errors?.length ? `<br/><small style="color:var(--danger)">First error (row ${res.errors[0].row}): ${esc(res.errors[0].error)}</small>` : ''}
+      `;
+    } catch (e) {
+      onToast?.(e.message, true);
+    }
+  });
+
+  gisImportForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const res = await executeGisImport(buildGisPayload());
+      gisPreviewBox.hidden = true;
+      gisImportForm.reset();
+      onToast?.(`Imported ${res.imported} new + ${res.updated} updated records (${res.errorCount} errors).`);
+      await refresh();
+    } catch (e) { onToast?.(e.message, true); }
+  });
+
+  manualAddrForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fd = new FormData(manualAddrForm);
+    try {
+      const created = await registerManualGisAddress({
+        address: String(fd.get('address')).trim(),
+        district: String(fd.get('district') || '').trim(),
+        city: String(fd.get('city') || '').trim(),
+        postalCode: String(fd.get('postalCode') || '').trim(),
+        lat: Number(fd.get('lat')),
+        lng: Number(fd.get('lng'))
+      });
+      manualAddrForm.reset();
+      onToast?.(`Registered address: ${created.address}`);
+      await refresh();
+    } catch (e) { onToast?.(e.message, true); }
+  });
+
+  terrForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fd = new FormData(terrForm);
+    try {
+      await createTerritory({
+        name: String(fd.get('name')).trim(),
+        territoryType: String(fd.get('territoryType')),
+        code: String(fd.get('code') || '').trim(),
+        timezone: String(fd.get('timezone') || '').trim()
+      });
+      terrForm.reset();
+      onToast?.('Service territory added.');
+      await refresh();
+    } catch (e) { onToast?.(e.message, true); }
+  });
+
+  policyForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fd = new FormData(policyForm);
+    try {
+      await saveWorkflowPolicy({
+        assignmentRule: String(fd.get('assignmentRule')),
+        escalationRules: {
+          criticalMinutes: Number(fd.get('criticalMinutes')) || 60,
+          highMinutes: Number(fd.get('highMinutes')) || 240,
+          escalateToRole: String(fd.get('escalateToRole'))
+        }
+      });
+      onToast?.('Workflow & escalation policy saved.');
+    } catch (e) { onToast?.(e.message, true); }
+  });
+
+  tplForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const fd = new FormData(tplForm);
+    const checklist = String(fd.get('checklist') || '').split(';').map((s) => s.trim()).filter(Boolean);
+    try {
+      await createWorkflowTemplate({
+        name: String(fd.get('name')).trim(),
+        serviceDomain: String(fd.get('serviceDomain')),
+        defaultPriority: String(fd.get('defaultPriority')),
+        defaultChecklist: checklist
+      });
+      tplForm.reset();
+      onToast?.('Work-order template added.');
+      await refresh();
+    } catch (e) { onToast?.(e.message, true); }
+  });
+
   async function refresh() {
     const ru = getLang() === 'ru';
-    root.querySelector('#admin-gis-heading').textContent = ru ? 'Адресный каталог OpenStreetMap Рудного' : 'Rudny OpenStreetMap Address Catalog';
-    root.querySelector('#admin-tg-heading').textContent = ru ? 'Сервис Telegram-бота (Омниканальность)' : 'Telegram Bot Operational Service';
-    root.querySelector('#admin-cat-heading').textContent = ru ? 'Категории обращений и нормативы SLA (ХВС / Водоотведение)' : 'Service Categories & SLA Targets (ХВС / Водоотведение)';
+    root.querySelector('#admin-gis-heading').textContent = ru ? 'Универсальный менеджер ГИС и адресных данных' : 'Universal GIS & Address Dataset Manager';
+    root.querySelector('#admin-terr-heading').textContent = ru ? 'Филиалы, города и территории обслуживания' : 'Branches, Cities & Service Territories';
+    root.querySelector('#admin-comm-providers-heading').textContent = ru ? 'Подключаемые каналы связи' : 'Communication Channel Providers';
+    root.querySelector('#admin-tg-heading').textContent = ru ? 'Адаптер Telegram-бота (опционально)' : 'Telegram Bot Adapter (Optional)';
+    root.querySelector('#admin-wf-heading').textContent = ru ? 'Шаблоны нарядов и политика эскалации' : 'Workflow Templates & Escalation Policy';
+    root.querySelector('#admin-cat-heading').textContent = ru ? 'Категории обращений и нормативы SLA' : 'Service Categories & SLA Targets';
     root.querySelector('#admin-cat-sub').textContent = ru
       ? 'Нормативы SLA напрямую управляют просрочками, сводкой смены и отчётностью аналитики.'
       : 'These SLA rules directly drive overdue alerts, Shifts snapshots, and Analytics SLA compliance.';
@@ -527,8 +815,13 @@ export function mountAdminExtras(root, { onToast }) {
       : 'Immutable operational trail across work orders, incidents, outages, shifts, PM, and admin actions.';
 
     try {
-      const [stats, tg, cats, audit] = await Promise.all([
+      const [stats, datasets, territories, providers, policy, templates, tg, cats, audit] = await Promise.all([
         getGisStats().catch(() => null),
+        getGisDatasets().catch(() => []),
+        getTerritories(true).catch(() => []),
+        getCommProviders().catch(() => []),
+        getWorkflowPolicy().catch(() => null),
+        getWorkflowTemplates(true).catch(() => []),
         getTelegramConfig().catch(() => null),
         getCategories().catch(() => []),
         getAdminAuditLogs({
@@ -537,12 +830,113 @@ export function mountAdminExtras(root, { onToast }) {
           entityType: auditEntity.value
         }).catch(() => ({ items: [] }))
       ]);
+
       if (stats) {
         const groupsSummary = (stats.districtGroups || []).map((g) => `${g.group}: ${g.districts}`).join(' · ');
         gisStatsEl.textContent = ru
-          ? `${stats.addressCount.toLocaleString('ru-RU')} зданий · ${stats.districtCount} районов (${groupsSummary || 'OSM'}) · ${stats.streetCount} улиц`
-          : `${stats.addressCount.toLocaleString()} indexed addresses · ${stats.districtCount} districts (${groupsSummary || 'OSM'}) · ${stats.streetCount} streets`;
+          ? `${stats.addressCount.toLocaleString('ru-RU')} адресов · ${stats.districtCount} районов · ${stats.featureCount || 0} объектов ГИС · ${stats.datasetCount || 0} наборов данных`
+          : `${stats.addressCount.toLocaleString()} indexed addresses · ${stats.districtCount} districts (${groupsSummary || 'catalog'}) · ${stats.featureCount || 0} spatial features · ${stats.datasetCount || 0} datasets`;
       }
+
+      if (gisDatasetsBody) {
+        gisDatasetsBody.innerHTML = (datasets || []).length
+          ? datasets.map((d) => `
+              <tr>
+                <td><strong>${esc(d.name)}</strong></td>
+                <td><span class="badge">${esc(d.datasetType)}</span> <small class="mono">${esc(d.format)}</small></td>
+                <td><small>${esc(d.license || d.attribution || 'Internal')}</small></td>
+                <td class="mono">${d.importedCount} / ${d.errorCount} err</td>
+                <td><button type="button" class="button button--ghost button--sm" data-ds-del="${esc(d.id)}">${ru ? 'Удалить' : 'Delete'}</button></td>
+              </tr>
+            `).join('')
+          : `<tr><td colspan="5" class="muted-copy" style="text-align:center;padding:12px">${esc(ru ? 'Загруженных ГИС-наборов пока нет. Загрузите CSV/GeoJSON или добавьте адрес вручную.' : 'No custom GIS datasets uploaded yet. Import CSV/GeoJSON or register addresses manually.')}</td></tr>`;
+        gisDatasetsBody.querySelectorAll('[data-ds-del]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await deleteGisDataset(btn.dataset.dsDel);
+              onToast?.('GIS dataset removed.');
+              await refresh();
+            } catch (e) { onToast?.(e.message, true); }
+          });
+        });
+      }
+
+      if (terrBody) {
+        terrBody.innerHTML = (territories || []).length
+          ? territories.map((tr) => `
+              <tr>
+                <td><strong>${esc(tr.name)}</strong>${tr.code ? ` <span class="mono">(${esc(tr.code)})</span>` : ''}</td>
+                <td><span class="badge">${esc(tr.territoryType)}</span></td>
+                <td class="mono">${esc(tr.timezone || 'Org default')}</td>
+                <td><small>${tr.crewCount} crews · ${tr.addressCount} addr</small></td>
+                <td><button type="button" class="button button--ghost button--sm" data-terr-del="${esc(tr.id)}">${ru ? 'Удалить' : 'Delete'}</button></td>
+              </tr>
+            `).join('')
+          : `<tr><td colspan="5" class="muted-copy" style="text-align:center;padding:12px">${esc(ru ? 'Дополнительные филиалы/территории не настроены.' : 'No subdivisions added yet — add cities, branches, or dispatch centers above.')}</td></tr>`;
+        terrBody.querySelectorAll('[data-terr-del]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await deleteTerritory(btn.dataset.terrDel);
+              onToast?.('Territory removed.');
+              await refresh();
+            } catch (e) { onToast?.(e.message, true); }
+          });
+        });
+      }
+
+      if (providersList) {
+        providersList.innerHTML = (providers || []).map((p) => `
+          <div class="pm-row" style="padding:8px 10px">
+            <div>
+              <strong>${esc(p.displayName)}</strong> <span class="badge ${p.enabled ? 'badge--good' : ''}">${esc(p.enabled ? p.mode : 'disabled')}</span>
+              ${p.webhookPath ? `<div><small class="mono">${esc(p.webhookPath)}</small></div>` : ''}
+            </div>
+            <button type="button" class="button ${p.enabled ? 'button--ghost' : 'button--secondary'} button--sm" data-prov-toggle="${esc(p.channel)}" data-prov-next="${!p.enabled}">
+              ${p.enabled ? (ru ? 'Отключить' : 'Disable') : (ru ? 'Включить' : 'Enable')}
+            </button>
+          </div>
+        `).join('');
+        providersList.querySelectorAll('[data-prov-toggle]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await updateCommProvider(btn.dataset.provToggle, { enabled: btn.dataset.provNext === 'true' });
+              onToast?.(`Channel ${btn.dataset.provToggle} ${btn.dataset.provNext === 'true' ? 'enabled' : 'disabled'}.`);
+              await refresh();
+            } catch (e) { onToast?.(e.message, true); }
+          });
+        });
+      }
+
+      if (policy && policyForm) {
+        policyForm.elements.assignmentRule.value = policy.assignmentRule || 'territory_and_specialization';
+        policyForm.elements.criticalMinutes.value = policy.escalationRules?.criticalMinutes || 60;
+        policyForm.elements.highMinutes.value = policy.escalationRules?.highMinutes || 240;
+        policyForm.elements.escalateToRole.value = policy.escalationRules?.escalateToRole || 'supervisor';
+      }
+
+      if (tplList) {
+        tplList.innerHTML = (templates || []).length
+          ? templates.map((tp) => `
+              <div class="pm-row" style="padding:6px 10px">
+                <div>
+                  <strong>${esc(tp.name)}</strong> <span class="badge">${esc(tp.serviceDomain)}</span> <span class="badge">${esc(tp.defaultPriority)}</span>
+                  <small>${(tp.defaultChecklist || []).length} checklist step(s)</small>
+                </div>
+                <button type="button" class="button button--ghost button--sm" data-tpl-del="${esc(tp.id)}">${ru ? 'Удалить' : 'Delete'}</button>
+              </div>
+            `).join('')
+          : `<p class="muted-copy" style="font-size:12px">${esc(ru ? 'Шаблонов нарядов пока нет.' : 'No custom work-order templates yet.')}</p>`;
+        tplList.querySelectorAll('[data-tpl-del]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              await deleteWorkflowTemplate(btn.dataset.tplDel);
+              onToast?.('Template removed.');
+              await refresh();
+            } catch (e) { onToast?.(e.message, true); }
+          });
+        });
+      }
+
       if (tg) {
         tgForm.elements.mode.value = tg.mode || 'disabled';
         tgForm.elements.webhookUrl.value = tg.webhookUrl || '';

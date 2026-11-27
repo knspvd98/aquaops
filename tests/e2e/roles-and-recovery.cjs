@@ -117,7 +117,7 @@ test('multi-role E2E: admin provisioning, Electron-safe outage cancel, concurren
   } finally {
     await browser?.close();
     server.close();
-    api.locals.db.close();
+    await api.locals.closeDatabase();
     rmSync(directory, { recursive: true, force: true });
   }
 });

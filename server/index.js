@@ -10,12 +10,12 @@ const server = app.listen(port, host, () => {
   console.log(`AquaOps API listening on http://${host}:${port}`);
 });
 
+let shuttingDown = false;
 function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`Received ${signal}; closing AquaOps API.`);
-  server.close(() => {
-    app.locals.db.close();
-    process.exit(0);
-  });
+  server.close(() => void app.locals.closeDatabase());
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));

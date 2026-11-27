@@ -9,7 +9,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { chromium } = require('playwright');
 
-test('a new utility can onboard, restart its server and retain an empty working queue', async () => {
+test('first-run utility configures a dispatcher workflow and switches tenants after a restart', async () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'aqua-workspace-'));
   const port = 18791;
   const url = 'http://127.0.0.1:' + port;
@@ -40,23 +40,155 @@ test('a new utility can onboard, restart its server and retain an empty working 
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
     await page.goto(url);
-    await page.getByRole('button', { name: 'Create organization workspace' }).click();
-    const form = page.locator('#organization-form');
-    const details = {
+    const first = {
       organizationName: 'Test Utility', organizationSlug: 'test-utility', displayName: 'Shift Supervisor',
-      email: 'supervisor@example.test', password: randomUUID()
+      email: 'supervisor@example.test', password: randomUUID(), city: 'Alpine Service Area',
+      country: 'Austria', timezone: 'Europe/Vienna', currency: 'EUR', latitude: '47.2',
+      longitude: '11.4', crewsText: 'Alpine Crew'
     };
-    for (const [name, value] of Object.entries(details)) {
-      await form.locator('[name="' + name + '"]').fill(value);
+    const second = {
+      organizationName: 'Harbor Utility', organizationSlug: 'harbor-utility', displayName: 'Harbor Supervisor',
+      email: 'harbor@example.test', password: randomUUID(), city: 'Harbor Service Area', country: 'United States',
+      timezone: 'America/Los_Angeles', currency: 'USD', latitude: '44.6',
+      longitude: '-123.1'
+    };
+    async function onboard(details, units, addressFormat) {
+      await page.getByRole('button', { name: 'Create organization workspace' }).click();
+      const form = page.locator('#organization-form');
+      await form.locator('summary').click();
+      for (const [name, value] of Object.entries(details)) {
+        await form.locator('[name="' + name + '"]').fill(value);
+      }
+      await form.locator('[name=measurementSystem]').selectOption(units);
+      await form.locator('[name=addressFormat]').selectOption(addressFormat);
+      await form.getByRole('button', { name: 'Create workspace' }).click();
+      await page.getByText('No open work orders.', { exact: true }).waitFor();
+      assert.equal(await page.locator('#profile-name').textContent(), details.displayName);
+      assert.equal(await page.locator('.desk-row').count(), 0);
     }
-    await form.getByRole('button', { name: 'Create workspace' }).click();
-    await page.getByText('No open work orders.', { exact: true }).waitFor();
+    async function sessionRequest(endpoint) {
+      const token = await page.evaluate(() => sessionStorage.getItem('aquaops.session'));
+      return page.request.get(url + endpoint, { headers: { Authorization: 'Bearer ' + token } });
+    }
+    const admin = () => page.locator('#admin-nav').click();
+    const signOut = async () => {
+      await page.locator('#auth-action').click();
+      await page.getByRole('button', { name: 'Create organization workspace' }).waitFor();
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('aquaops.deployment.session')), null);
+    };
+    await onboard(first, 'metric', 'street_first');
+    assert.equal((await (await sessionRequest('/api/gis/stats')).json()).addressCount, 0);
+    assert.equal((await (await sessionRequest('/api/outages')).json()).length, 0);
+    await admin();
+
+    const csv = page.locator('#admin-gis-import-form');
+    await csv.locator('[name=datasetName]').fill('Alpine municipal register');
+    await csv.locator('[name=rawPayload]').fill('address,district,lat,lng\nEichenweg 7,North Zone,47.21,11.41');
+    await page.locator('#admin-gis-preview-btn').click();
+    await page.locator('#admin-gis-preview-box').waitFor();
+    await page.locator('#admin-gis-commit-btn').click();
+    await page.locator('#admin-gis-datasets-body').getByText('Alpine municipal register').waitFor();
+
+    const territory = page.locator('#admin-territory-form');
+    await territory.locator('[name=name]').fill('North Zone');
+    await territory.locator('[name=timezone]').fill('Europe/Vienna');
+    await territory.locator('[type=submit]').click();
+    await page.locator('#admin-territories-body').getByText('North Zone').waitFor();
+
+    const category = page.locator('#admin-category-form');
+    await category.locator('[name=nameEn]').fill('Service valve leak');
+    await category.locator('[name=nameRu]').fill('Утечка на задвижке');
+    await category.locator('[name=defaultPriority]').selectOption('high');
+    await category.locator('[name=slaMinutes]').fill('95');
+    await category.locator('[type=submit]').click();
+    await page.locator('#admin-categories-body').getByText('Service valve leak').waitFor();
+
+    const policy = page.locator('#admin-policy-form');
+    await policy.locator('[name=assignmentRule]').selectOption('manual');
+    await policy.locator('[type=submit]').click();
+    await page.locator('#toast').getByText(/policy/i).waitFor();
+
+    const emailProvider = page.locator('[data-prov-toggle=email]');
+    await emailProvider.click();
+    await emailProvider.getByText('Disable', { exact: true }).waitFor();
+    await emailProvider.click();
+    await emailProvider.getByText('Enable', { exact: true }).waitFor();
+
+    await page.locator('[data-view=crews]').click();
+    await page.locator('[data-section=crews]').getByText('Alpine Crew', { exact: true }).first().waitFor();
+    await page.locator('#new-crew').click();
+    await page.locator('#crew-form [name=name]').fill('Alpine Response');
+    await page.locator('#crew-form [type=submit]').click();
+    await page.locator('[data-section=crews]').getByText('Alpine Response', { exact: true }).first().waitFor();
+
+    await admin();
+    await page.locator('#new-staff-user').click();
+    const staff = page.locator('#staff-user-form');
+    await staff.locator('[name=displayName]').fill('Alpine Dispatcher');
+    await staff.locator('[name=email]').fill('dispatcher@alpine.test');
+    await staff.locator('[type=submit]').click();
+    await page.locator('#temporary-password-dialog[open]').waitFor();
+    await page.locator('[data-close=temporary-password-dialog]').click();
+
+    const settings = page.locator('#deployment-form');
+    await settings.locator('[name=region]').fill('Tyrol');
+    await settings.locator('[name=shiftStart]').fill('07:00');
+    await settings.locator('[type=submit]').click();
+    await page.locator('[data-section=desk].is-active').waitFor();
+    const config = await (await sessionRequest('/api/workspace-settings')).json();
+    assert.equal(config.region, 'Tyrol');
+    assert.equal(config.workingHours.shiftStart, '07:00');
+    assert.equal(config.workflowPolicy.assignmentRule, 'manual');
+
+    await page.locator('#new-work-order').click();
+    const order = page.locator('#work-order-form');
+    await order.locator('[name=category]').selectOption('Service valve leak');
+    assert.equal(await order.locator('[name=priority]').inputValue(), 'high');
+    await order.locator('[name=address]').fill('Eichenweg 7');
+    await order.locator('[data-address-picker]').getByRole('button', { name: /Eichenweg 7/ }).click();
+    await order.locator('[name=description]').fill('Service valve leaking by the main entrance.');
+    await order.locator('[type=submit]').click();
+    await page.locator('.desk-row').getByText('Service valve leak', { exact: true }).waitFor();
+    const crews = await (await sessionRequest('/api/crews')).json();
+    const responseCrew = crews.find((crew) => crew.name === 'Alpine Response');
+    assert.ok(responseCrew);
+    await page.locator('#desk-crew').selectOption(responseCrew.id);
+    await page.locator('#desk-assign').click();
+    await page.locator('#toast').getByText(/Alpine Response dispatched/).waitFor();
+    const [savedOrder] = await (await sessionRequest('/api/work-orders')).json();
+    assert.equal(Math.round((Date.parse(savedOrder.dueAt) - Date.parse(savedOrder.createdAt)) / 60_000), 95);
+    const suggestion = await sessionRequest('/api/work-orders/' + savedOrder.id + '/assignment-suggestion');
+    assert.equal((await suggestion.json()).reason, 'manual_policy');
+
     await stop();
     await start();
     await page.reload();
-    await page.getByText('No open work orders.', { exact: true }).waitFor();
-    assert.equal(await page.locator('#profile-name').textContent(), details.displayName);
-    assert.equal(await page.locator('.desk-row').count(), 0);
+    await page.locator('.desk-row').getByText('Service valve leak', { exact: true }).waitFor();
+    assert.equal(await page.locator('#profile-name').textContent(), first.displayName);
+
+    await signOut();
+    await onboard(second, 'imperial', 'number_first');
+    const otherConfig = await (await sessionRequest('/api/workspace-settings')).json();
+    assert.equal(otherConfig.currency, 'USD');
+    assert.equal(otherConfig.timezone, 'America/Los_Angeles');
+    assert.equal(otherConfig.measurementSystem, 'imperial');
+    assert.equal(otherConfig.addressFormat, 'number_first');
+    assert.equal((await (await sessionRequest('/api/gis/stats')).json()).addressCount, 0);
+    assert.equal((await sessionRequest('/api/work-orders/' + savedOrder.id + '/checklist')).status(), 404);
+    assert.deepEqual(await (await sessionRequest('/api/work-orders')).json(), []);
+    await signOut();
+
+    const login = page.locator('#login-page-form');
+    await login.locator('[name=email]').fill(first.email);
+    await login.locator('[name=password]').fill(first.password);
+    await login.locator('[type=submit]').click();
+    await page.locator('.desk-row').getByText('Service valve leak', { exact: true }).waitFor();
+    const cached = await page.evaluate(() => JSON.parse(sessionStorage.getItem('aquaops.deployment.session')));
+    assert.equal(cached.currency, 'EUR');
+    assert.equal(cached.timezone, 'Europe/Vienna');
+    assert.equal(cached.measurementSystem, 'metric');
+    assert.equal(cached.addressFormat, 'street_first');
+    assert.equal((await (await sessionRequest('/api/gis/stats')).json()).addressCount, 1);
   } finally {
     await browser?.close();
     await stop();

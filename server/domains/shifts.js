@@ -11,14 +11,29 @@ function csvEscape(value) {
 
 function getOrgTimezone(db, organizationId) {
   try {
-    const row = db.prepare('SELECT settings_json FROM organization_settings WHERE organization_id = ?').get(organizationId);
-    const parsed = row?.settings_json ? JSON.parse(row.settings_json) : {};
-    const tz = String(parsed.timezone || 'Asia/Qostanay').trim();
+    const row = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?').get(organizationId);
+    const parsed = row?.config_json ? JSON.parse(row.config_json) : {};
+    const tz = String(parsed.timezone || 'UTC').trim();
     // Validate timezone via Intl
     new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
     return tz;
   } catch {
-    return 'Asia/Qostanay';
+    return 'UTC';
+  }
+}
+
+function getOrgShiftConfig(db, organizationId) {
+  try {
+    const row = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?').get(organizationId);
+    const parsed = row?.config_json ? JSON.parse(row.config_json) : {};
+    const wh = parsed.workingHours && typeof parsed.workingHours === 'object' ? parsed.workingHours : {};
+    return {
+      shiftStart: String(wh.shiftStart || '08:00'),
+      shiftEnd: String(wh.shiftEnd || '20:00'),
+      defaultLanguage: parsed.defaultLanguage || 'en'
+    };
+  } catch {
+    return { shiftStart: '08:00', shiftEnd: '20:00', defaultLanguage: 'en' };
   }
 }
 
@@ -31,10 +46,10 @@ function getLocalHourInTimezone(date, timeZone) {
   return date.getUTCHours();
 }
 
-function formatInTimezone(isoString, timeZone) {
+function formatInTimezone(isoString, timeZone, locale = 'en-GB') {
   if (!isoString) return '';
   try {
-    return new Intl.DateTimeFormat('ru-KZ', {
+    return new Intl.DateTimeFormat(locale, {
       timeZone,
       year: 'numeric',
       month: '2-digit',
@@ -48,9 +63,15 @@ function formatInTimezone(isoString, timeZone) {
   }
 }
 
-function defaultShiftNameForTimezone(timeZone, now = new Date()) {
+function defaultShiftNameForTimezone(timeZone, now = new Date(), workingHours = { shiftStart: '08:00', shiftEnd: '20:00' }) {
   const hour = getLocalHourInTimezone(now, timeZone);
-  return hour >= 8 && hour < 20 ? 'Day Shift (08:00–20:00)' : 'Night Shift (20:00–08:00)';
+  const startH = Number(String(workingHours.shiftStart || '08:00').split(':')[0]);
+  const endH = Number(String(workingHours.shiftEnd || '20:00').split(':')[0]);
+  const dayStart = Number.isFinite(startH) ? startH : 8;
+  const dayEnd = Number.isFinite(endH) ? endH : 20;
+  return hour >= dayStart && hour < dayEnd
+    ? `Day Shift (${workingHours.shiftStart || '08:00'}–${workingHours.shiftEnd || '20:00'})`
+    : `Night Shift (${workingHours.shiftEnd || '20:00'}–${workingHours.shiftStart || '08:00'})`;
 }
 
 function registerShiftRoutes(app, ctx) {
@@ -244,7 +265,7 @@ function registerShiftRoutes(app, ctx) {
     `).get(organizationId);
   }
 
-  function serializeShift(row, fallbackTz = 'Asia/Qostanay') {
+  function serializeShift(row, fallbackTz = 'UTC') {
     if (!row) return null;
     let staffIds = [];
     try { staffIds = JSON.parse(row.staff_ids_json || '[]'); } catch { staffIds = []; }
@@ -301,6 +322,7 @@ function registerShiftRoutes(app, ctx) {
   // READ-ONLY: Never silently creates a new shift on GET!
   app.get('/api/shifts/current', authenticate, requireShiftAuthority, (req, res) => {
     const tz = getOrgTimezone(db, req.user.organization_id);
+    const shiftCfg = getOrgShiftConfig(db, req.user.organization_id);
     const shift = getActiveShift(req.user.organization_id);
     const snapshot = compileOperationalSnapshot(req.user.organization_id);
     const pendingHandover = db.prepare(`
@@ -323,7 +345,8 @@ function registerShiftRoutes(app, ctx) {
     res.json({
       shift: serializeShift(shift, tz),
       timezone: tz,
-      suggestedShiftName: defaultShiftNameForTimezone(tz),
+      workingHours: { shiftStart: shiftCfg.shiftStart, shiftEnd: shiftCfg.shiftEnd },
+      suggestedShiftName: defaultShiftNameForTimezone(tz, new Date(), shiftCfg),
       canStartShift: !shift,
       snapshot,
       pendingHandover: pendingHandover ? { ...serializeHandover(pendingHandover), canAcknowledge } : null
@@ -334,7 +357,8 @@ function registerShiftRoutes(app, ctx) {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const tz = getOrgTimezone(db, req.user.organization_id);
-      const shiftName = validate.text(body.shiftName || defaultShiftNameForTimezone(tz), 'Shift name', 2, 120);
+      const shiftCfg = getOrgShiftConfig(db, req.user.organization_id);
+      const shiftName = validate.text(body.shiftName || defaultShiftNameForTimezone(tz, new Date(), shiftCfg), 'Shift name', 2, 120);
       const staffIds = Array.isArray(body.staffIds)
         ? body.staffIds.map((s) => validate.optionalText(s, 80)).filter(Boolean)
         : [req.user.id];

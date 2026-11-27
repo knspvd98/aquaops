@@ -37,9 +37,8 @@ async function withServer(fn, appOptions = {}) {
   try {
     await fn({ baseUrl, app, db: app.locals.db });
   } finally {
-    if (typeof app.locals.closeBackgroundWorkers === 'function') app.locals.closeBackgroundWorkers();
     await new Promise((resolve) => server.close(resolve));
-    app.locals.db.close();
+    await app.locals.closeDatabase();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -67,6 +66,64 @@ async function login(baseUrl, email, password = 'RudnyOps2026!') {
     headers: { Authorization: `Bearer ${res.body.token}` }
   };
 }
+
+test('GIS address context uses exact building IDs and uncapped live outages ahead of history', async () => {
+  await withServer(async ({ db, baseUrl }) => {
+    seedRudnyOperationalWorkspace(db);
+    const login = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST', body: JSON.stringify({ email: 'dispatcher@rudvodokanal.kz', password: 'RudnyOps2026!' })
+    });
+    assert.equal(login.status, 200);
+    const user = login.body.user;
+    const headers = { Authorization: `Bearer ${login.body.token}` };
+    const address = '91 Example Street';
+    const canonical = canonicalAddressKey(address);
+    const addCatalog = db.prepare(`
+      INSERT INTO gis_addresses (organization_id, address, district, address_key, district_key, lat, lng, canonical_key, external_id)
+      VALUES (?, ?, ?, '91 example street', ?, 50, ?, ?, ?)
+    `);
+    addCatalog.run(user.organizationId, address, 'North', 'north', 60, canonical, 'north-91');
+    addCatalog.run(user.organizationId, address, 'South', 'south', 61, canonical, 'south-91');
+    const row = db.prepare("SELECT rowid AS id FROM gis_addresses WHERE external_id = 'north-91'").get();
+    const insert = db.prepare(`
+      INSERT INTO outages (id, organization_id, address, canonical_address_key, gis_address_id, title, status,
+        start_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const addBuilding = db.prepare(`
+      INSERT INTO outage_addresses (outage_id, address, address_key, canonical_address_key, gis_address_id, district, restored_at)
+      VALUES (?, ?, '91 example street', ?, ?, ?, ?)
+    `);
+    const write = (id, gisId, status, time) => insert.run(
+      id, user.organizationId, address, canonical, gisId, id, status, time, user.id, time, time
+    );
+    const old = '2020-01-01T00:00:00.000Z';
+    const recent = '2025-01-01T00:00:00.000Z';
+    write('active-direct', `gis:${row.id}`, 'active', old);
+    write('active-linked', '', 'active', old);
+    addBuilding.run('active-linked', address, canonical, 'north-91', 'North', null);
+    write('restored-linked', '', 'active', old);
+    addBuilding.run('restored-linked', address, canonical, 'north-91', 'North', recent);
+    write('other-id', 'south-91', 'active', recent);
+    write('other-listed', '', 'active', recent);
+    addBuilding.run('other-listed', address, canonical, 'south-91', 'North', null);
+    write('legacy-listed', '', 'active', recent);
+    addBuilding.run('legacy-listed', address, canonical, '', 'North', null);
+    for (let i = 0; i < 55; i++) {
+      write(`history-direct-${i}`, 'north-91', 'resolved', recent);
+      write(`history-listed-${i}`, '', 'resolved', recent);
+      addBuilding.run(`history-listed-${i}`, address, canonical, 'north-91', 'North', recent);
+    }
+
+    const query = new URLSearchParams({ gisAddressId: 'north-91', address: 'Conflicting caller text', district: 'South' });
+    const context = await reqJson(baseUrl, `/api/gis/address-context?${query}`, { headers });
+    assert.equal(context.status, 200);
+    assert.equal(context.body.catalogAddress.canonicalId, 'north-91');
+    assert.equal(context.body.currentlyWithoutWater, true);
+    assert.deepEqual(context.body.activeOutages.map((item) => item.id).sort(), ['active-direct', 'active-linked', 'legacy-listed']);
+    assert.deepEqual(context.body.restoredOutages.map((item) => item.id), ['restored-linked']);
+    assert.equal((await reqJson(baseUrl, '/api/gis/address-context?gisAddressId=missing', { headers })).status, 404);
+  });
+});
 
 test('Section 1 & Scenarios 1,3,4,5,9: Canonical GIS matching (10 vs 107), ambiguity, partial restoration, and large-scale indexed history', async () => {
   await withServer(async ({ baseUrl, db }) => {

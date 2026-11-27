@@ -72,7 +72,7 @@ export const commCenterMarkup = `
         <span class="mono" id="comm-ctx-district"></span>
       </div>
       <div id="comm-ctx-body" class="comm-context__body">
-        <p class="muted-copy" data-i18n="comm.contextEmpty">Select a thread to check Rudny active outages, recent complaints, and dispatch actions.</p>
+        <p class="muted-copy" data-i18n="comm.contextEmpty">Select a thread to check active outages, recent complaints, and dispatch actions.</p>
       </div>
     </aside>
   </div>
@@ -334,7 +334,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
       <div class="comm-ctx-card">
         <label class="field">
           <span>${esc(ru ? 'Проверенный адрес' : 'Verified Address')}</span>
-          <input id="comm-ctx-addr" value="${esc(thr.participantAddress || '')}" placeholder="улица Ленина, 109" />
+          <input id="comm-ctx-addr" value="${esc(thr.participantAddress || '')}" placeholder="${esc(ru ? 'Улица, дом' : 'Street & building number')}" />
         </label>
         <div class="comm-ctx-actions">
           <button type="button" class="button button--primary button--sm" id="comm-act-create-wo">${esc(t('comm.createRequest', 'Create Request'))}</button>
@@ -379,7 +379,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
 
     ctxBody.querySelector('#comm-act-create-wo')?.addEventListener('click', async () => {
       const address = ctxBody.querySelector('#comm-ctx-addr')?.value.trim() || thr.participantAddress;
-      if (address.length < 3) return onToast?.(ru ? 'Укажите адрес в Рудном перед созданием заявки.' : 'Enter a Rudny address before creating a request.', true);
+      if (address.length < 3) return onToast?.(ru ? 'Укажите адрес перед созданием заявки.' : 'Enter an address before creating a request.', true);
       try {
         const res = await createRequestFromCommThread(thr.id, {
           address,

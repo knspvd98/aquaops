@@ -229,7 +229,7 @@ test('full operational lifecycle: intake, verified address, incident lifecycle, 
   } finally {
     await browser?.close();
     if (server.listening) await new Promise((resolve) => server.close(resolve));
-    api.locals.db.close();
+    await api.locals.closeDatabase();
     rmSync(directory, { recursive: true, force: true });
   }
 });

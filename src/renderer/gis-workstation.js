@@ -1,9 +1,12 @@
 import L from 'leaflet';
 import { appConfig } from './config.js';
+import { getLang } from './i18n.js';
 import {
   getGisAddressesBbox,
   getGisDistricts,
+  getGisFeatures,
   getGisStats,
+  getTerritories,
   queryPolygonAddresses
 } from './data-store.js';
 
@@ -13,10 +16,12 @@ export const gisWorkstationMarkup = `
       <div class="gis-sidebar__section">
         <div class="gis-sidebar__head">
           <h3 data-i18n="gis.layers">GIS Layers</h3>
-          <span class="mono" id="gis-catalog-badge">OSM Rudny</span>
+          <span class="mono" id="gis-catalog-badge">GIS</span>
         </div>
         <div class="gis-layer-tree">
-          <label><input type="checkbox" data-gis-layer="buildings" checked /><i class="dot-key" style="background:#3B82F6"></i><span data-i18n="gis.layer.buildings">Rudny OSM buildings</span></label>
+          <label><input type="checkbox" data-gis-layer="buildings" checked /><i class="dot-key" style="background:#3B82F6"></i><span data-i18n="gis.layer.buildings">Address points / buildings</span></label>
+          <label><input type="checkbox" data-gis-layer="boundaries" checked /><i class="dot-key" style="background:#6366F1"></i><span data-i18n="gis.layer.boundaries">Territory boundaries</span></label>
+          <label><input type="checkbox" data-gis-layer="features" checked /><i class="dot-key" style="background:#0EA5E9"></i><span data-i18n="gis.layer.features">Imported network geometries</span></label>
           <label><input type="checkbox" data-gis-layer="workOrders" checked /><i class="dot-key dot-key--amber"></i><span data-i18n="gis.layer.workOrders">Work orders</span></label>
           <label><input type="checkbox" data-gis-layer="incidents" checked /><i class="dot-key dot-key--red"></i><span data-i18n="gis.layer.incidents">Incidents</span></label>
           <label><input type="checkbox" data-gis-layer="outages" checked /><i class="dot-key" style="background:#DC2626"></i><span data-i18n="gis.layer.outages">Outages</span></label>
@@ -26,45 +31,39 @@ export const gisWorkstationMarkup = `
       </div>
 
       <div class="gis-sidebar__section">
-        <h4>Spatial Tools · Инструменты</h4>
+        <h4 id="gis-tools-title">Spatial Tools</h4>
         <div class="gis-tools">
           <button type="button" class="button button--secondary button--sm" id="gis-tool-polygon" data-i18n="gis.tool.polygon">Draw shutoff polygon</button>
           <button type="button" class="button button--secondary button--sm" id="gis-tool-measure" data-i18n="gis.tool.measure">Measure distance</button>
           <button type="button" class="button button--ghost button--sm" id="gis-tool-clear" data-i18n="gis.tool.clear">Clear sketch</button>
         </div>
-        <div class="gis-tool-output" id="gis-tool-output">Click "Draw shutoff polygon" and tap 3+ points on Rudny to select affected buildings.</div>
+        <div class="gis-tool-output" id="gis-tool-output">Click "Draw shutoff polygon" and tap 3+ points on the map to select affected addresses.</div>
         <div class="gis-selection-actions" id="gis-selection-actions" hidden>
           <button type="button" class="button button--primary button--sm" id="gis-create-outage-from-poly" data-i18n="gis.tool.createOutage">Create outage from selection</button>
         </div>
       </div>
 
       <div class="gis-sidebar__section">
-        <h4>Rudny Saved Views</h4>
-        <div class="gis-saved-views" id="gis-saved-views">
-          <button type="button" class="gis-view-chip" data-center="52.9720,63.1162" data-zoom="13">Весь Рудный</button>
-          <button type="button" class="gis-view-chip" data-center="52.9686,63.1338" data-zoom="16">1-й мкр. / ул. Ленина</button>
-          <button type="button" class="gis-view-chip" data-center="52.9718,63.1181" data-zoom="16">8-й мкр. / ул. Горняков</button>
-          <button type="button" class="gis-view-chip" data-center="52.9597,63.1125" data-zoom="16">12-й мкр. / Парковая</button>
-          <button type="button" class="gis-view-chip" data-center="52.9776,63.1244" data-zoom="15">19-й мкр. / КНС-4</button>
-        </div>
+        <h4 id="gis-views-title">Territories & Saved Views</h4>
+        <div class="gis-saved-views" id="gis-saved-views"></div>
       </div>
 
       <div class="gis-sidebar__section">
-        <h4>Microdistricts Filter</h4>
+        <h4 id="gis-district-title">District Filter</h4>
         <select id="gis-district-select" style="width:100%">
-          <option value="">All Rudny microdistricts</option>
+          <option value="">All service districts</option>
         </select>
       </div>
 
-      <footer class="gis-attribution" id="gis-attribution" data-i18n="gis.attribution">
-        Address data: © OpenStreetMap contributors (ODbL 1.0)
+      <footer class="gis-attribution" id="gis-attribution">
+        © OpenStreetMap contributors
       </footer>
     </aside>
 
     <div class="gis-canvas-wrap">
       <div class="gis-map-bar">
-        <strong id="gis-status-line">Rudny Operational GIS · Ready</strong>
-        <span class="mono" id="gis-cursor-coords">52.97200, 63.11620</span>
+        <strong id="gis-status-line">Operational GIS · Ready</strong>
+        <span class="mono" id="gis-cursor-coords">0.00000, 0.00000</span>
       </div>
       <div class="gis-map" id="gis-workstation-map"></div>
     </div>
@@ -77,6 +76,14 @@ function haversineMeters(a, b) {
   const dLng = (b[1] - a[1]) * rad;
   const s = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLng / 2) ** 2;
   return 12742000 * Math.asin(Math.sqrt(Math.min(1, s)));
+}
+
+function formatDistance(meters) {
+  if (appConfig.measurementSystem === 'imperial') {
+    const feet = meters * 3.28084;
+    return feet >= 5280 ? `${(feet / 5280).toFixed(2)} mi` : `${Math.round(feet)} ft`;
+  }
+  return meters >= 1000 ? `${(meters / 1000).toFixed(2)} km` : `${Math.round(meters)} m`;
 }
 
 function esc(str) {
@@ -97,28 +104,72 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
   const clearBtn = section.querySelector('#gis-tool-clear');
   const createOutageBtn = section.querySelector('#gis-create-outage-from-poly');
   const districtSelect = section.querySelector('#gis-district-select');
+  const savedViewsEl = section.querySelector('#gis-saved-views');
+  const attributionEl = section.querySelector('#gis-attribution');
 
   let map = null;
+  let tileLayer = null;
+  let currentTileUrl = '';
   let layers = {};
-  let mode = 'browse'; // 'browse' | 'polygon' | 'measure'
+  let mode = 'browse';
   let sketchPoints = [];
   let sketchLayer = null;
   let selectedBuildings = [];
   let latestWorkspace = { workOrders: [], incidents: [], outages: [], assets: [], locations: [] };
-  const visible = { buildings: true, workOrders: true, incidents: true, outages: true, assets: true, crews: true };
+  const visible = { buildings: true, boundaries: true, features: true, workOrders: true, incidents: true, outages: true, assets: true, crews: true };
+
+  function renderSavedViewChips(territories = []) {
+    const chips = [];
+    const seen = new Set();
+    const pushChip = (label, center, zoom) => {
+      if (!label || !Array.isArray(center) || center.length !== 2) return;
+      const key = `${label}:${center[0].toFixed(3)},${center[1].toFixed(3)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      chips.push({ label, center, zoom: zoom || 13 });
+    };
+
+    pushChip(appConfig.city.name || 'Service Area', appConfig.city.center, appConfig.city.zoom);
+    for (const v of appConfig.map.savedViews || []) pushChip(v.label, v.center, v.zoom);
+    for (const t of territories || []) {
+      if (Array.isArray(t.center)) pushChip(t.name, t.center, t.zoom || 14);
+    }
+
+    savedViewsEl.innerHTML = chips.map((c) => `
+      <button type="button" class="gis-view-chip" data-center="${c.center[0]},${c.center[1]}" data-zoom="${c.zoom}">${esc(c.label)}</button>
+    `).join('');
+    savedViewsEl.querySelectorAll('.gis-view-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        ensureMap();
+        const [lat, lng] = btn.dataset.center.split(',').map(Number);
+        map.setView([lat, lng], Number(btn.dataset.zoom || 13));
+      });
+    });
+  }
 
   function ensureMap() {
+    const tileUrl = appConfig.map.tileUrl || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    const tileAttr = appConfig.map.tileAttribution || '© OpenStreetMap contributors';
+    attributionEl.textContent = tileAttr;
+    cursorCoords.textContent = `${Number(appConfig.city.center[0] || 0).toFixed(5)}, ${Number(appConfig.city.center[1] || 0).toFixed(5)}`;
+
     if (map) {
+      if (currentTileUrl !== tileUrl) {
+        if (tileLayer) map.removeLayer(tileLayer);
+        tileLayer = L.tileLayer(tileUrl, { attribution: tileAttr, maxZoom: 19 }).addTo(map);
+        currentTileUrl = tileUrl;
+      }
       map.invalidateSize();
       return;
     }
+
     map = L.map(mapEl, { zoomControl: true }).setView(appConfig.city.center, appConfig.city.zoom);
-    L.tileLayer(appConfig.map.tileUrl, {
-      attribution: '&copy; OpenStreetMap contributors (ODbL 1.0)',
-      maxZoom: 19
-    }).addTo(map);
+    tileLayer = L.tileLayer(tileUrl, { attribution: tileAttr, maxZoom: 19 }).addTo(map);
+    currentTileUrl = tileUrl;
 
     layers = {
+      boundaries: L.layerGroup().addTo(map),
+      features: L.layerGroup().addTo(map),
       buildings: L.layerGroup().addTo(map),
       workOrders: L.layerGroup().addTo(map),
       incidents: L.layerGroup().addTo(map),
@@ -135,6 +186,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
 
     map.on('moveend', () => {
       if (visible.buildings) loadBuildingsInViewport();
+      if (visible.boundaries || visible.features) loadImportedFeaturesInViewport();
     });
 
     map.on('click', (e) => {
@@ -153,18 +205,59 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
 
     loadStatsAndDistricts();
     loadBuildingsInViewport();
+    loadImportedFeaturesInViewport();
     renderOperationalLayers();
   }
 
   async function loadStatsAndDistricts() {
+    const ru = getLang() === 'ru';
     try {
-      const [stats, districts] = await Promise.all([getGisStats(), getGisDistricts()]);
+      const [stats, districts, territories] = await Promise.all([
+        getGisStats(),
+        getGisDistricts(),
+        getTerritories().catch(() => [])
+      ]);
+      renderSavedViewChips(territories);
       if (stats) {
-        catalogBadge.textContent = `${stats.addressCount.toLocaleString()} addr · ${stats.districtCount} dist`;
+        catalogBadge.textContent = `${stats.addressCount.toLocaleString()} addr · ${stats.districtCount} dist${stats.featureCount ? ` · ${stats.featureCount} geom` : ''}`;
       }
       if (Array.isArray(districts) && districts.length) {
-        districtSelect.innerHTML = `<option value="">All Rudny microdistricts (${districts.length})</option>` +
+        districtSelect.innerHTML = `<option value="">${esc(ru ? `Все районы (${districts.length})` : `All service districts (${districts.length})`)}</option>` +
           districts.map((d) => `<option value="${esc(d.district)}" data-lat="${d.center?.lat || ''}" data-lng="${d.center?.lng || ''}">${esc(d.district)} (${d.addressCount})</option>`).join('');
+      } else {
+        districtSelect.innerHTML = `<option value="">${esc(ru ? 'Все районы обслуживания' : 'All service districts')}</option>`;
+      }
+    } catch {
+      renderSavedViewChips([]);
+    }
+  }
+
+  async function loadImportedFeaturesInViewport() {
+    if (!map) return;
+    layers.boundaries.clearLayers();
+    layers.features.clearLayers();
+    if (!visible.boundaries && !visible.features) return;
+    const b = map.getBounds();
+    const bbox = `${b.getSouth().toFixed(5)},${b.getWest().toFixed(5)},${b.getNorth().toFixed(5)},${b.getEast().toFixed(5)}`;
+    try {
+      const feats = await getGisFeatures({ bbox, limit: 250 });
+      for (const feat of feats || []) {
+        if (!feat.geometry) continue;
+        const isBoundary = feat.layerType === 'boundary';
+        if (isBoundary && !visible.boundaries) continue;
+        if (!isBoundary && !visible.features) continue;
+        const style = isBoundary
+          ? { color: '#4F46E5', weight: 2, dashArray: '6 4', fillColor: '#6366F1', fillOpacity: 0.08 }
+          : feat.layerType === 'sewer_line'
+            ? { color: '#92400E', weight: 3, opacity: 0.85 }
+            : { color: '#0284C7', weight: 3, opacity: 0.9 };
+        L.geoJSON(feat.geometry, {
+          style: () => style,
+          pointToLayer: (_f, latlng) => L.circleMarker(latlng, {
+            radius: 6, color: '#0369A1', fillColor: '#38BDF8', fillOpacity: 0.9, weight: 2
+          })
+        }).bindPopup(`<strong>${esc(feat.name)}</strong><br/><small>${esc(feat.layerType)} · ${esc(feat.geometryType)}</small>`)
+          .addTo(isBoundary ? layers.boundaries : layers.features);
       }
     } catch { /* ignore */ }
   }
@@ -185,11 +278,14 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
           weight: 1
         }).bindPopup(`
           <strong>${esc(row.address)}</strong><br/>
-          <small>${esc(row.district || 'Рудный')} · ${esc(row.coordinateQuality || 'verified')}</small><br/>
-          <small>${esc(row.source || 'OpenStreetMap (ODbL)')}</small>
+          <small>${esc(row.district || appConfig.city.name || 'Service area')} · ${esc(row.coordinateQuality || 'verified')}</small><br/>
+          <small>${esc(row.source || 'Organization GIS catalog')}</small>
         `).addTo(layers.buildings);
       }
-      statusLine.textContent = `Rudny GIS · Showing ${rows.length} OSM buildings in viewport`;
+      const ru = getLang() === 'ru';
+      statusLine.textContent = ru
+        ? `${appConfig.city.name || 'ГИС'} · Отображено адресов в окне: ${rows.length}`
+        : `${appConfig.city.name || 'Operational GIS'} · Showing ${rows.length} addresses in viewport`;
     } catch { /* ignore */ }
   }
 
@@ -266,14 +362,14 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
       L.polyline(sketchPoints, { color: '#0E7490', weight: 2.5, dashArray: '6 5' }).addTo(sketchLayer);
       let total = 0;
       for (let i = 1; i < sketchPoints.length; i += 1) total += haversineMeters(sketchPoints[i - 1], sketchPoints[i]);
-      toolOutput.textContent = `Measured length: ${total >= 1000 ? `${(total / 1000).toFixed(2)} km` : `${Math.round(total)} m`} (${sketchPoints.length} vertices)`;
+      toolOutput.textContent = `Measured length: ${formatDistance(total)} (${sketchPoints.length} vertices)`;
     } else if (mode === 'polygon' && sketchPoints.length >= 2) {
       const shape = sketchPoints.length >= 3
         ? L.polygon(sketchPoints, { color: '#B42318', fillColor: '#F87171', fillOpacity: 0.22, weight: 2 })
         : L.polyline(sketchPoints, { color: '#B42318', weight: 2 });
       shape.addTo(sketchLayer);
       toolOutput.innerHTML = sketchPoints.length >= 3
-        ? `Polygon has ${sketchPoints.length} points. <button type="button" class="text-button" id="gis-run-poly-now">Select Rudny buildings inside →</button>`
+        ? `Polygon has ${sketchPoints.length} points. <button type="button" class="text-button" id="gis-run-poly-now">Select addresses inside →</button>`
         : `Click ${3 - sketchPoints.length} more point(s) to close polygon.`;
       toolOutput.querySelector('#gis-run-poly-now')?.addEventListener('click', finishPolygonQuery);
     }
@@ -291,7 +387,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
           .bindTooltip(b.address).addTo(sketchLayer);
       });
       const districts = [...new Set(selectedBuildings.map((b) => b.district).filter(Boolean))];
-      toolOutput.textContent = `Selected ${result.count} Rudny buildings across ${districts.length || 1} district(s): ${districts.slice(0, 3).join(', ')}.`;
+      toolOutput.textContent = `Selected ${result.count} addresses across ${districts.length || 1} district(s): ${districts.slice(0, 3).join(', ')}.`;
       selActions.hidden = selectedBuildings.length === 0;
     } catch (err) {
       onToast?.(err.message, true);
@@ -304,6 +400,8 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
       if (cb.dataset.gisLayer === 'buildings') {
         if (cb.checked) loadBuildingsInViewport();
         else layers.buildings?.clearLayers();
+      } else if (cb.dataset.gisLayer === 'boundaries' || cb.dataset.gisLayer === 'features') {
+        loadImportedFeaturesInViewport();
       } else {
         renderOperationalLayers();
       }
@@ -318,7 +416,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
     selActions.hidden = true;
     polyBtn.classList.toggle('is-active', mode === 'polygon');
     measureBtn.classList.remove('is-active');
-    toolOutput.textContent = mode === 'polygon' ? 'Click 3+ vertices on Rudny map, then click "Select Rudny buildings inside".' : 'Browse mode.';
+    toolOutput.textContent = mode === 'polygon' ? 'Click 3+ vertices on the map, then click "Select addresses inside".' : 'Browse mode.';
   });
 
   measureBtn.addEventListener('click', () => {
@@ -328,7 +426,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
     selActions.hidden = true;
     measureBtn.classList.toggle('is-active', mode === 'measure');
     polyBtn.classList.remove('is-active');
-    toolOutput.textContent = mode === 'measure' ? 'Click two or more points on the map to measure pipe/main distance.' : 'Browse mode.';
+    toolOutput.textContent = mode === 'measure' ? 'Click two or more points on the map to measure distance.' : 'Browse mode.';
   });
 
   clearBtn.addEventListener('click', () => {
@@ -352,14 +450,6 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
     });
   });
 
-  section.querySelectorAll('.gis-view-chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      ensureMap();
-      const [lat, lng] = btn.dataset.center.split(',').map(Number);
-      map.setView([lat, lng], Number(btn.dataset.zoom || 14));
-    });
-  });
-
   districtSelect.addEventListener('change', () => {
     const opt = districtSelect.selectedOptions[0];
     if (opt?.dataset.lat && opt?.dataset.lng && map) {
@@ -371,7 +461,17 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
   return {
     open() {
       ensureMap();
+      loadStatsAndDistricts();
+      loadImportedFeaturesInViewport();
       setTimeout(() => map?.invalidateSize(), 80);
+    },
+    recenter() {
+      if (map) {
+        map.setView(appConfig.city.center, appConfig.city.zoom);
+        loadStatsAndDistricts();
+        loadBuildingsInViewport();
+        loadImportedFeaturesInViewport();
+      }
     },
     update(workspace) {
       latestWorkspace = workspace || latestWorkspace;

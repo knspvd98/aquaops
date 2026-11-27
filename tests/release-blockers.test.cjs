@@ -38,7 +38,7 @@ async function withServer(run) {
     await run({ app, baseUrl, databasePath, directory });
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    app.locals.db.close();
+    await app.locals.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }

@@ -2,6 +2,7 @@ const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const Database = require('better-sqlite3');
 const { hashPassword } = require('../security');
 const { normalizeWorkspaceSettings } = require('../lib/context');
 const serialize = require('../serializers');
@@ -31,7 +32,10 @@ function registerAdminRoutes(app, ctx) {
 
   app.put('/api/admin/workspace-settings', authenticate, requireAdmin, (req, res, next) => {
     try {
-      const settings = normalizeWorkspaceSettings(req.body);
+      const current = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?')
+        .get(req.user.organization_id);
+      const previous = current ? JSON.parse(current.config_json) : {};
+      const settings = normalizeWorkspaceSettings({ ...previous, ...req.body });
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO organization_settings (organization_id, config_json, updated_by, updated_at)
@@ -42,7 +46,7 @@ function registerAdminRoutes(app, ctx) {
       writeAudit('workspace', 'settings', req.user.id, 'updated', { serviceArea: settings.name });
       res.json({ ...settings, updatedAt: now });
     } catch (error) {
-      if (/required|must be|between/i.test(error.message)) return res.status(400).json({ error: error.message });
+      if (/required|must be|between|invalid/i.test(error.message)) return res.status(400).json({ error: error.message });
       next(error);
     }
   });
@@ -68,15 +72,22 @@ function registerAdminRoutes(app, ctx) {
       const shiftStart = validate.optionalText(req.body.shiftStart, 10) || '08:00';
       const shiftEnd = validate.optionalText(req.body.shiftEnd, 10) || '20:00';
       const homeDistrict = validate.optionalText(req.body.homeDistrict, 120);
+      const territoryId = validate.optionalText(req.body.territoryId, 80) || null;
+      const department = validate.optionalText(req.body.department, 100);
+      if (territoryId) {
+        const terr = db.prepare('SELECT id FROM organization_territories WHERE id = ? AND organization_id = ?')
+          .get(territoryId, req.user.organization_id);
+        if (!terr) return res.status(400).json({ error: 'Selected territory does not belong to this organization.' });
+      }
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO crews (
           id, name, lead, master_name, specialization, equipment_json, service_districts_json,
-          vehicle, status, members, shift_name, shift_start, shift_end, home_district, updated_at, organization_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          vehicle, status, members, shift_name, shift_start, shift_end, home_district, territory_id, department, updated_at, organization_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, name, lead, masterName, specialization, JSON.stringify(equipment), JSON.stringify(serviceDistricts),
-        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, now, req.user.organization_id
+        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, territoryId, department, now, req.user.organization_id
       );
       writeAudit('crew', id, req.user.id, 'created', { name, vehicle, specialization });
       res.status(201).json(serialize.crew(db.prepare('SELECT * FROM crews WHERE id = ?').get(id)));
@@ -116,16 +127,23 @@ function registerAdminRoutes(app, ctx) {
       const shiftStart = req.body.shiftStart === undefined ? (existing.shift_start || '08:00') : (validate.optionalText(req.body.shiftStart, 10) || '08:00');
       const shiftEnd = req.body.shiftEnd === undefined ? (existing.shift_end || '20:00') : (validate.optionalText(req.body.shiftEnd, 10) || '20:00');
       const homeDistrict = req.body.homeDistrict === undefined ? (existing.home_district || '') : validate.optionalText(req.body.homeDistrict, 120);
+      const territoryId = req.body.territoryId === undefined ? (existing.territory_id || null) : (validate.optionalText(req.body.territoryId, 80) || null);
+      const department = req.body.department === undefined ? (existing.department || '') : validate.optionalText(req.body.department, 100);
+      if (territoryId) {
+        const terr = db.prepare('SELECT id FROM organization_territories WHERE id = ? AND organization_id = ?')
+          .get(territoryId, req.user.organization_id);
+        if (!terr) return res.status(400).json({ error: 'Selected territory does not belong to this organization.' });
+      }
       const now = new Date().toISOString();
       db.prepare(`
         UPDATE crews SET name = ?, lead = ?, master_name = ?, specialization = ?,
           equipment_json = ?, service_districts_json = ?,
           vehicle = ?, status = ?, members = ?,
-          shift_name = ?, shift_start = ?, shift_end = ?, home_district = ?, updated_at = ?
+          shift_name = ?, shift_start = ?, shift_end = ?, home_district = ?, territory_id = ?, department = ?, updated_at = ?
         WHERE id = ? AND organization_id = ?
       `).run(
         name, lead, masterName, specialization, equipmentJson, serviceDistrictsJson,
-        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, now, existing.id, req.user.organization_id
+        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, territoryId, department, now, existing.id, req.user.organization_id
       );
       writeAudit('crew', existing.id, req.user.id, 'updated', { status, members, specialization });
       res.json(serialize.crew(db.prepare('SELECT * FROM crews WHERE id = ?').get(existing.id)));
@@ -165,6 +183,13 @@ function registerAdminRoutes(app, ctx) {
         ? req.body.role
         : 'dispatcher';
       const crewId = role === 'crew' ? validate.optionalText(req.body.crewId, 80) : null;
+      const territoryId = validate.optionalText(req.body.territoryId, 80) || null;
+      const department = validate.optionalText(req.body.department, 100);
+      if (territoryId) {
+        const terr = db.prepare('SELECT id FROM organization_territories WHERE id = ? AND organization_id = ?')
+          .get(territoryId, req.user.organization_id);
+        if (!terr) return res.status(400).json({ error: 'Selected territory does not belong to this organization.' });
+      }
       if (role === 'crew' && (!crewId || !db.prepare(`
         SELECT id FROM crews WHERE id = ? AND organization_id = ?
       `).get(crewId, req.user.organization_id))) {
@@ -175,12 +200,12 @@ function registerAdminRoutes(app, ctx) {
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO users (
-          id, email, password_hash, display_name, phone, role, crew_id,
+          id, email, password_hash, display_name, phone, role, crew_id, territory_id, department,
           account_status, must_change_password, created_at, updated_at, organization_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?, ?)
       `).run(
         id, email, hashPassword(temporaryPassword), displayName, phone,
-        role, crewId, now, now, req.user.organization_id
+        role, crewId, territoryId, department, now, now, req.user.organization_id
       );
       writeAudit('user', id, req.user.id, 'created', { role, crewId });
       const created = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
@@ -236,12 +261,32 @@ function registerAdminRoutes(app, ctx) {
     res.json({ temporaryPassword });
   });
 
-  // Admin database backup download using SQLite online backup API
+  // A SQLite image covers the whole deployment. Shared deployments back up from the host CLI.
   app.get('/api/admin/backup', authenticate, requireAdmin, async (req, res, next) => {
+    const denied = () => res.status(403).json({
+      code: 'HOST_BACKUP_REQUIRED',
+      error: 'Database backups for this deployment are available to host operators through the backup CLI.'
+    });
+    const belongsToRequester = (database) => {
+      const organizations = database.prepare('SELECT id FROM organizations LIMIT 2').all();
+      return organizations.length === 1 && organizations[0].id === req.user.organization_id;
+    };
+    if (process.env.AQUAOPS_ALLOW_ADMIN_BACKUP !== 'true' || !belongsToRequester(db)) return denied();
+
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const tmpPath = path.join(os.tmpdir(), `aquaops-backup-${randomUUID()}.sqlite`);
+    let directory;
     try {
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-backup-'));
+      const tmpPath = path.join(directory, 'backup.sqlite');
       await db.backup(tmpPath);
+      const snapshot = new Database(tmpPath);
+      try {
+        if (!belongsToRequester(snapshot)) return denied();
+        // Discard free pages that may contain data from deleted records or tenants.
+        snapshot.exec('VACUUM');
+      } finally {
+        snapshot.close();
+      }
       const data = fs.readFileSync(tmpPath);
       writeAudit('workspace', 'backup', req.user.id, 'downloaded', { bytes: data.length });
       res.set({
@@ -253,7 +298,7 @@ function registerAdminRoutes(app, ctx) {
     } catch (error) {
       next(error);
     } finally {
-      fs.rmSync(tmpPath, { force: true });
+      if (directory) fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 }

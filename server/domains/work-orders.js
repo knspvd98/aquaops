@@ -21,6 +21,7 @@ function registerWorkOrderRoutes(app, ctx) {
     writeAudit,
     notifyUser,
     notifyStaff,
+    getConfiguredWorkflowPolicy,
     recommendCrew,
     assignRecommendedCrew,
     recommendDispatcher,
@@ -294,9 +295,8 @@ function registerWorkOrderRoutes(app, ctx) {
           SELECT sla_minutes FROM organization_categories
           WHERE organization_id = ? AND (LOWER(name_en) = LOWER(?) OR LOWER(name_ru) = LOWER(?)) AND active = 1
         `).get(req.user.organization_id, item.category, item.category);
-        if (catRow && catRow.sla_minutes) {
-          dueAt = new Date(Date.now() + Number(catRow.sla_minutes) * 60_000).toISOString();
-        }
+        const minutes = catRow?.sla_minutes || getConfiguredWorkflowPolicy(req.user.organization_id)?.prioritySlaMinutes?.[item.priority];
+        if (minutes) dueAt = new Date(Date.parse(now) + minutes * 60_000).toISOString();
       }
       db.transaction(() => {
         db.prepare(`
@@ -389,6 +389,9 @@ function registerWorkOrderRoutes(app, ctx) {
       }
       if (['resolved', 'closed'].includes(workOrder.status)) {
         return res.status(409).json({ error: 'Closed work orders cannot be assigned.' });
+      }
+      if (getConfiguredWorkflowPolicy(req.user.organization_id)?.assignmentRule === 'manual') {
+        return res.status(409).json({ code: 'MANUAL_DISPATCH_POLICY', error: 'This organization requires manual crew dispatch.' });
       }
       const recommendation = assignRecommendedCrew(workOrder, req.user.id, expectedRevision);
       if (!recommendation) return res.status(409).json({ error: 'No available field crew was found.' });
@@ -512,6 +515,9 @@ function registerWorkOrderRoutes(app, ctx) {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const expectedRevision = validate.requireRevision(body.expectedRevision);
+      if (body.status !== undefined && !['new', 'triaged', 'assigned', 'en_route', 'on_site', 'resolved', 'closed'].includes(body.status)) {
+        return res.status(400).json({ error: `Invalid work order status: ${body.status}` });
+      }
       const outcome = db.transaction(() => {
         const existing = db.prepare(`
           SELECT * FROM work_orders WHERE id = ? AND organization_id = ?

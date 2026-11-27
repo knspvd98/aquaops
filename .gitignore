@@ -18,6 +18,8 @@ server/data/*.db-*
 server/data/*.sqlite
 server/data/*.sqlite-*
 server/backups/
+*.tgkey
+*.tgkey.*
 
 # Logs, caches, and operating-system files
 *.log
@@ -30,3 +32,4 @@ __pycache__/
 *.pyc
 
 dist-workspace/
+.aquaops-demo/

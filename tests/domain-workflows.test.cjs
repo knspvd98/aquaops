@@ -20,7 +20,7 @@ async function withServer(run) {
     await run({ app, baseUrl, databasePath, directory });
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    app.locals.db.close();
+    await app.locals.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -515,7 +515,7 @@ test('forward-only migrations v11 to v14 preserve existing incidents, outages, a
     const upgraded = openDatabase(databasePath);
     try {
       const maxVer = upgraded.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-      assert.equal(maxVer, 18);
+      assert.equal(maxVer, 19);
       const fkViolations = upgraded.prepare('PRAGMA foreign_key_check').all();
       assert.equal(fkViolations.length, 0);
 

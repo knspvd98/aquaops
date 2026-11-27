@@ -18,7 +18,7 @@ export const shiftsViewMarkup = `
         <p id="shift-active-meta"></p>
       </div>
       <div class="inline-actions">
-        <span class="badge" id="shift-tz-badge">Asia/Qostanay</span>
+        <span class="badge" id="shift-tz-badge">UTC</span>
         <button type="button" class="button button--primary button--sm" id="shift-start-btn" data-i18n="shifts.startNew">Start new shift</button>
       </div>
     </div>
@@ -52,7 +52,7 @@ export const shiftsViewMarkup = `
           </label>
           <label class="field">
             <span data-i18n="shifts.priorities">Priority actions for incoming shift (one per line)</span>
-            <textarea name="priorities" rows="3" placeholder="Verify pressure restoration on ул. Ленина 107–111 by 20:00&#10;Confirm KNS-4 quarterly PM completion"></textarea>
+            <textarea name="priorities" rows="3" placeholder="Verify pressure restoration on affected streets&#10;Confirm scheduled pump station PM completion"></textarea>
           </label>
           <label class="field">
             <span data-i18n="shifts.pendingDecisions">Pending engineering / supervisory decisions</span>
@@ -146,8 +146,8 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
       ? 'Опишите переключения задвижек, статус раскопок, давление в сети и график подвоза воды…'
       : 'Summarize valve operations, active excavation status, pressure observations, and water tanker schedules…';
     handoverForm.elements.priorities.placeholder = ru
-      ? 'Проверить восстановление давления по ул. Ленина 107–111 к 20:00\nПодтвердить выполнение квартального ППР КНС-4'
-      : 'Verify pressure restoration on ул. Ленина 107–111 by 20:00\nConfirm KNS-4 quarterly PM completion';
+      ? 'Проверить восстановление давления на отключённых участках\nПодтвердить выполнение плановых работ ППР'
+      : 'Verify pressure restoration on affected streets\nConfirm scheduled pump station PM completion';
     handoverForm.elements.pendingDecisions.placeholder = ru
       ? 'Согласование ордеров на земляные работы, заказ запчастей, решения руководства…'
       : 'Excavation permit approvals, spare parts orders, supervisory sign-off…';
@@ -165,7 +165,7 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
       const [current, history] = await Promise.all([getCurrentShift(), getShiftHandovers()]);
       activeShift = current?.shift || null;
       suggestedShiftName = current?.suggestedShiftName || '';
-      const tz = current?.timezone || activeShift?.timezone || 'Asia/Qostanay';
+      const tz = current?.timezone || activeShift?.timezone || 'UTC';
       tzBadge.textContent = tz;
       const snap = current?.snapshot || { counts: {} };
       const c = snap.counts || {};

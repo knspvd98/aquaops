@@ -4,11 +4,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../server/app');
+const { openDatabase } = require('../server/db');
+const { resolveIntegrationKey, encryptSecret, decryptSecret } = require('../server/lib/integration-secrets');
 const { seedRudnyOperationalWorkspace } = require('../server/scripts/seed-rudny-demo');
 
-async function withServer(run) {
+async function withServer(run, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-comprehensive-'));
-  const app = createApp({ databasePath: path.join(dir, 'ops.sqlite'), attachmentPath: path.join(dir, 'att') });
+  const app = createApp({ databasePath: path.join(dir, 'ops.sqlite'), attachmentPath: path.join(dir, 'att'), ...options });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -17,7 +19,7 @@ async function withServer(run) {
     await run({ app, db: app.locals.db, baseUrl });
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    app.locals.db.close();
+    await app.locals.closeDatabase();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -283,5 +285,177 @@ test('CMMS work orders, supervisory review, follow-up, PM generation, shift hand
     assert.equal(pubOutages.status, 200);
     assert.ok(pubOutages.body.items.length >= 2);
     assert.equal(pubOutages.body.items[0].incidentId, undefined, 'Public feed must not leak internal incident IDs');
+  });
+});
+
+
+test('integration encryption reuses its private file and rejects secret writes when that file is inaccessible', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-key-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const secrets = ['AQUAOPS_INTEGRATION_SECRET', 'AQUAOPS_SESSION_SECRET'];
+  const previous = secrets.map((name) => process.env[name]);
+  secrets.forEach((name) => { delete process.env[name]; });
+  t.after(() => secrets.forEach((name, i) => {
+    if (previous[i] !== undefined) process.env[name] = previous[i];
+  }));
+
+  const memory = openDatabase(':memory:');
+  assert.equal(memory.memory, true);
+  assert.notDeepEqual(resolveIntegrationKey(memory).key, resolveIntegrationKey(memory).key);
+  memory.close();
+
+  const dbPath = path.join(dir, 'ops.sqlite');
+  const first = resolveIntegrationKey({ name: dbPath });
+  const ciphertext = encryptSecret('test-secret-round-trip', first.key);
+  assert.equal(fs.statSync(dbPath + '.tgkey').mode & 0o777, 0o600);
+  assert.equal(decryptSecret(ciphertext, resolveIntegrationKey({ name: dbPath }).key), 'test-secret-round-trip');
+  fs.chmodSync(dbPath + '.tgkey', 0o644);
+  assert.equal(resolveIntegrationKey({ name: dbPath }).key, null);
+
+  await withServer(async ({ db, baseUrl }) => {
+    const onboard = await json(baseUrl, '/api/onboarding/organizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationName: 'Key Check Utility', organizationSlug: 'key-check', displayName: 'Test Operator',
+        email: 'operator@key-check.test', password: 'TestOnly-Operator-Password-64!'
+      })
+    });
+    assert.equal(onboard.status, 201);
+    const headers = { Authorization: `Bearer ${onboard.body.token}` };
+    const telegram = await json(baseUrl, '/api/admin/integrations/telegram', {
+      method: 'PUT', headers, body: JSON.stringify({ mode: 'polling', botToken: '12345:synthetic_test_token_only_12345', verifyConnection: false })
+    });
+    const provider = await json(baseUrl, '/api/admin/communications/providers/webhook', {
+      method: 'PUT', headers, body: JSON.stringify({ enabled: true, mode: 'webhook', secret: 'synthetic-webhook-secret' })
+    });
+    assert.equal(telegram.status, 503);
+    assert.equal(provider.status, 503);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM telegram_configs').get().count, 0);
+    assert.equal(db.prepare("SELECT secret_enc FROM communication_providers WHERE channel = 'webhook'").get().secret_enc, '');
+  }, { databasePath: dbPath });
+});
+
+test('closing the API waits for an in-flight autonomous polling cycle and clears its timers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let notifyStarted;
+  let finishPoll;
+  const started = new Promise((resolve) => { notifyStarted = resolve; });
+  const poll = new Promise((resolve) => { finishPoll = resolve; });
+  await withServer(async ({ app, db, baseUrl }) => {
+    const onboard = await json(baseUrl, '/api/onboarding/organizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationName: 'Worker Check Utility', organizationSlug: 'worker-check', displayName: 'Test Operator',
+        email: 'operator@worker-check.test', password: 'TestOnly-Operator-Password-64!'
+      })
+    });
+    assert.equal(onboard.status, 201);
+    const headers = { Authorization: `Bearer ${onboard.body.token}` };
+    const config = await json(baseUrl, '/api/admin/integrations/telegram', {
+      method: 'PUT', headers, body: JSON.stringify({
+        mode: 'polling', pollIntervalMs: 2000, botToken: '12345:synthetic_test_token_only_12345', verifyConnection: false
+      })
+    });
+    assert.equal(config.status, 200);
+    t.mock.timers.tick(2000);
+    await started;
+    const closing = app.locals.closeDatabase();
+    await Promise.resolve();
+    assert.equal(db.open, true);
+    finishPoll([]);
+    await closing;
+    assert.equal(db.open, false);
+    t.mock.timers.tick(60_000);
+  }, {
+    telegramApi: (_token, method) => {
+      assert.equal(method, 'getUpdates');
+      notifyStarted();
+      return poll;
+    }
+  });
+});
+
+
+test('single-organization deployments can opt in to an administrator backup', async (t) => {
+  const prior = process.env.AQUAOPS_ALLOW_ADMIN_BACKUP;
+  t.after(() => {
+    if (prior === undefined) delete process.env.AQUAOPS_ALLOW_ADMIN_BACKUP;
+    else process.env.AQUAOPS_ALLOW_ADMIN_BACKUP = prior;
+  });
+  await withServer(async ({ db, baseUrl }) => {
+    seedRudnyOperationalWorkspace(db);
+    const login = await json(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'admin@rudvodokanal.kz', password: 'RudnyOps2026!' })
+    });
+    assert.equal(login.status, 200);
+    const headers = { Authorization: `Bearer ${login.body.token}` };
+    process.env.AQUAOPS_ALLOW_ADMIN_BACKUP = 'false';
+    assert.equal((await json(baseUrl, '/api/admin/backup', { headers })).status, 403);
+    process.env.AQUAOPS_ALLOW_ADMIN_BACKUP = 'true';
+    const response = await fetch(baseUrl + '/api/admin/backup', { headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/x-sqlite3');
+    const contents = Buffer.from(await response.arrayBuffer());
+    assert.equal(contents.subarray(0, 16).toString(), 'SQLite format 3\0');
+    assert.ok(contents.length > 4096);
+  });
+});
+
+test('autonomous Telegram polling scopes identical update IDs to each organization', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const botTokens = ['12345:synthetic_alpha_bot_token_12345', '67890:synthetic_bravo_bot_token_67890'];
+  const calls = [];
+  await withServer(async ({ app, db, baseUrl }) => {
+    try {
+      const tenants = [];
+      for (const [i, slug] of ['worker-alpha', 'worker-bravo'].entries()) {
+        const onboard = await json(baseUrl, '/api/onboarding/organizations', {
+          method: 'POST',
+          body: JSON.stringify({
+            organizationName: slug, organizationSlug: slug, displayName: 'Worker Operator',
+            email: `operator@${slug}.test`, password: 'TestOnly-Worker-Password-64!'
+          })
+        });
+        assert.equal(onboard.status, 201);
+        const headers = { Authorization: `Bearer ${onboard.body.token}` };
+        const config = await json(baseUrl, '/api/admin/integrations/telegram', {
+          method: 'PUT', headers, body: JSON.stringify({
+            mode: 'polling', pollIntervalMs: 2000, botToken: botTokens[i], verifyConnection: false
+          })
+        });
+        assert.equal(config.status, 200);
+        tenants.push(onboard.body.organization.id);
+      }
+
+      t.mock.timers.tick(2000);
+      await app.locals.closeBackgroundWorkers();
+      assert.deepEqual(calls.sort(), [...botTokens].sort());
+      const incoming = db.prepare(
+        "SELECT organization_id, body FROM comm_messages WHERE sender_type = 'resident' ORDER BY body"
+      ).all();
+      assert.deepEqual(incoming, [
+        { organization_id: tenants[0], body: 'Worker fixture 1' },
+        { organization_id: tenants[1], body: 'Worker fixture 2' }
+      ]);
+      assert.deepEqual(db.prepare('SELECT last_update_id FROM telegram_configs ORDER BY last_update_id').all(), [
+        { last_update_id: 701 }, { last_update_id: 701 }
+      ]);
+    } finally {
+      await app.locals.closeBackgroundWorkers();
+    }
+  }, {
+    telegramApi: async (token, method) => {
+      assert.equal(method, 'getUpdates');
+      calls.push(token);
+      return [{
+        update_id: 701,
+        message: {
+          message_id: 88, chat: { id: 6021, first_name: 'Synthetic Resident' },
+          from: { id: 6021, first_name: 'Synthetic Resident' },
+          text: `Worker fixture ${botTokens.indexOf(token) + 1}`
+        }
+      }];
+    }
   });
 });

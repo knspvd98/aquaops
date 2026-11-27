@@ -1,4 +1,5 @@
 const STREET_ABBREVIATIONS = new Map([
+  // Cyrillic / CIS abbreviations
   ['ул', 'улица'],
   ['мкр', 'микрорайон'],
   ['мкрн', 'микрорайон'],
@@ -11,21 +12,38 @@ const STREET_ABBREVIATIONS = new Map([
   ['ш', 'шоссе'],
   ['кв-л', 'квартал'],
   ['р-н', 'район'],
+  // International / English / European abbreviations
   ['st', 'street'],
   ['ave', 'avenue'],
+  ['av', 'avenue'],
   ['rd', 'road'],
   ['blvd', 'boulevard'],
   ['ln', 'lane'],
-  ['dr', 'drive']
+  ['dr', 'drive'],
+  ['ct', 'court'],
+  ['pl', 'place'],
+  ['ter', 'terrace'],
+  ['terr', 'terrace'],
+  ['pkwy', 'parkway'],
+  ['hwy', 'highway'],
+  ['cir', 'circle'],
+  ['sq', 'square'],
+  ['str', 'strasse'],
+  ['straße', 'strasse']
 ]);
 
 const GENERIC_STREET_TYPES = new Set([
   'улица', 'проспект', 'переулок', 'бульвар', 'шоссе', 'проезд', 'площадь', 'набережная', 'тупик',
-  'street', 'avenue', 'road', 'boulevard', 'lane', 'drive', 'way', 'court', 'place'
+  'street', 'avenue', 'road', 'boulevard', 'lane', 'drive', 'way', 'court', 'place', 'terrace',
+  'parkway', 'highway', 'circle', 'square', 'strasse', 'rue', 'calle', 'via', 'corso', 'allee'
 ]);
 
-const APARTMENT_MARKERS = new Set(['кв', 'квартира', 'apt', 'apartment', 'unit', 'подъезд', 'под', 'офис', 'оф', 'office']);
-const HOUSE_MARKERS = new Set(['д', 'дом', 'стр', 'здание', 'building', 'bldg']);
+const APARTMENT_MARKERS = new Set([
+  'кв', 'квартира', 'подъезд', 'под', 'офис', 'оф',
+  'apt', 'apartment', 'unit', 'suite', 'ste', 'flat', 'fl', 'floor', 'room', 'rm', 'office', 'lot'
+]);
+
+const HOUSE_MARKERS = new Set(['д', 'дом', 'стр', 'здание', 'корп', 'building', 'bldg', 'no', 'nr']);
 
 function searchKey(text) {
   return String(text || '')
@@ -36,24 +54,41 @@ function searchKey(text) {
     .replaceAll('ё', 'е');
 }
 
-function classifyDistrictGroup(district) {
+function classifyDistrictGroup(district, explicitGroup = '') {
+  if (explicitGroup && String(explicitGroup).trim()) return String(explicitGroup).trim();
   const folded = searchKey(district);
-  if (!folded) return 'Районы';
+  if (!folded) return 'Districts';
   if (folded.includes('микрорайон') || /\bмкр\b/u.test(folded)) return 'Микрорайоны';
   if (folded.includes('квартал')) return 'Кварталы';
-  return 'Районы';
+  if (/[\u0400-\u04FF]/u.test(folded)) return 'Районы';
+  if (folded.includes('ward')) return 'Wards';
+  if (folded.includes('zone') || folded.includes('sector')) return 'Zones';
+  if (folded.includes('borough') || folded.includes('parish')) return 'Boroughs';
+  return 'Districts';
+}
+
+function stripTrailingPostalCode(cleaned) {
+  // Strip common international trailing postal codes (5-6 digit ZIP/postcodes, UK/CA alphanumeric codes)
+  return cleaned
+    .replace(/(?:,|\s)+\b[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}\b\s*$/iu, '')
+    .replace(/(?:,|\s)+\b[a-z]\d[a-z]\s*\d[a-z]\d\b\s*$/iu, '')
+    .replace(/(?:,|\s)+\b\d{5}(?:-\d{4})?\b\s*$/u, '')
+    .replace(/(?:,|\s)+\b\d{6}\b\s*$/u, '')
+    .trim();
 }
 
 function tokenizeAddress(raw) {
-  const cleaned = searchKey(raw);
-  if (!cleaned) return [];
-  // Keep slash house numbers intact (e.g. "107/2", "12а/1")
-  const rawTokens = cleaned.match(/[\p{L}\p{N}]+(?:\/[\p{L}\p{N}]+)?/gu) || [];
+  const withoutPostal = stripTrailingPostalCode(searchKey(raw));
+  if (!withoutPostal) return [];
+  // Strip inline "#3B" apartment notation before tokenizing
+  const withoutHashUnit = withoutPostal.replace(/\s*#[\p{L}\p{N}-]+.*$/u, '').trim();
+  // Keep slash/hyphen house numbers intact (e.g. "107/2", "12а/1", "14-b")
+  const rawTokens = withoutHashUnit.match(/[\p{L}\p{N}]+(?:[/-][\p{L}\p{N}]+)?/gu) || [];
   const tokens = [];
   for (let i = 0; i < rawTokens.length; i += 1) {
     const token = rawTokens[i];
     if (APARTMENT_MARKERS.has(token)) {
-      // Stop at apartment/entrance suffix so building-level matching is exact
+      // Stop at apartment/unit/suite suffix so building-level matching stays exact
       break;
     }
     if (HOUSE_MARKERS.has(token)) {
@@ -70,15 +105,19 @@ function normalizeAddressKey(text) {
 }
 
 function isHouseToken(token) {
-  return /^\d+[a-zа-яё]?(?:\/[\da-zа-яё]+)?$/iu.test(token);
+  return /^\d+[a-zа-яё]?(?:[/-][\da-zа-яё]+)?$/iu.test(token);
 }
 
 /**
- * Parse an address into canonical building-level components:
- *  - "улица Ленина, 107"   -> { streetCore: "ленина", houseNumber: "107", canonicalKey: "ленина 107" }
- *  - "Ленина 107, кв. 12"  -> { streetCore: "ленина", houseNumber: "107", canonicalKey: "ленина 107" }
- *  - "улица Ленина, 10"    -> { streetCore: "ленина", houseNumber: "10",  canonicalKey: "ленина 10" }
- *  - "улица 50 лет Октября, 31" -> { streetCore: "50 лет октября", houseNumber: "31", canonicalKey: "50 лет октября 31" }
+ * Parse an international address into canonical building-level components:
+ *  - Street-first (RU/KZ/DE/ES):
+ *      "улица Ленина, 107"      -> { streetCore: "ленина", houseNumber: "107", canonicalKey: "ленина 107" }
+ *      "Ленина 107, кв. 12"     -> { streetCore: "ленина", houseNumber: "107", canonicalKey: "ленина 107" }
+ *      "Hauptstraße 42a, 10115" -> { streetCore: "hauptstraße", houseNumber: "42a", canonicalKey: "hauptstraße 42a" }
+ *  - Number-first (US/UK/CA/AU/FR):
+ *      "1420 Harbor Way, Unit 4B" -> { streetCore: "harbor", houseNumber: "1420", canonicalKey: "harbor 1420" }
+ *      "14B High Street, SW1A 1AA" -> { streetCore: "high", houseNumber: "14b", canonicalKey: "high 14b" }
+ *  - Never confuses house 10 with 107 or 42 with 420.
  */
 function parseCanonicalAddress(text, explicitStreet = '', explicitHouse = '') {
   const fullKey = normalizeAddressKey(text);
@@ -99,14 +138,27 @@ function parseCanonicalAddress(text, explicitStreet = '', explicitHouse = '') {
   }
 
   let houseIndex = -1;
-  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+  // 1. Check trailing house number (street-first format: "улица Ленина, 107", "Hauptstraße 42a")
+  for (let i = tokens.length - 1; i >= 1; i -= 1) {
     if (isHouseToken(tokens[i])) {
-      // Avoid mistaking "50" in "50 лет октября" (when no trailing house number exists) if followed by "лет"/"мкр"/"микрорайон"
       const next = tokens[i + 1] || '';
       if (next === 'лет' || next === 'микрорайон' || next === 'квартал' || next === 'й') continue;
       houseIndex = i;
       break;
     }
+  }
+
+  // 2. If no trailing house number, check leading house number (number-first format: "1420 Harbor Way", "14B High St")
+  if (houseIndex === -1 && tokens.length >= 2 && isHouseToken(tokens[0])) {
+    const second = tokens[1] || '';
+    if (second !== 'лет' && second !== 'микрорайон' && second !== 'квартал' && second !== 'й') {
+      houseIndex = 0;
+    }
+  }
+
+  // 3. Single numeric token fallback
+  if (houseIndex === -1 && tokens.length === 1 && isHouseToken(tokens[0])) {
+    houseIndex = 0;
   }
 
   const houseNumber = houseIndex >= 0 ? tokens[houseIndex] : '';
@@ -134,7 +186,7 @@ function canonicalAddressKey(text, explicitStreet = '', explicitHouse = '') {
 
 /**
  * Exact building comparison:
- *  - Never matches house 10 with house 107.
+ *  - Never matches house 10 with house 107 or 42 with 420.
  *  - Never uses substring `.includes()` on building numbers.
  *  - Respects district conflict if both sides have districts and they differ.
  */
@@ -159,5 +211,6 @@ module.exports = {
   normalizeAddressKey,
   parseCanonicalAddress,
   searchKey,
+  stripTrailingPostalCode,
   tokenizeAddress
 };

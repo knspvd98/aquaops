@@ -1,3 +1,4 @@
+import { getLang } from './i18n.js';
 import { appConfig } from './config.js';
 import { apiFetch, apiFetchBlob, getSessionToken } from './auth-service.js';
 import {
@@ -953,7 +954,7 @@ export async function exportOperationsAnalytics(format = 'csv', days = 30, filte
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     return;
   }
-  const lang = typeof localStorage !== 'undefined' ? (localStorage.getItem('aquaops.lang.v1') || 'en') : 'en';
+  const lang = getLang();
   const qs = new URLSearchParams({ format, days: String(days), lang });
   if (filters.priority && filters.priority !== 'all') qs.set('priority', filters.priority);
   if (filters.category && filters.category !== 'all') qs.set('category', filters.category);
@@ -1705,4 +1706,89 @@ export async function downloadAdminBackup() {
   a.download = `aquaops-backup-${new Date().toISOString().slice(0, 10)}.sqlite`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// --- Universal Platform APIs: Territories, Universal GIS Import, Workflows & Comm Providers ---
+
+export async function getTerritories(includeAll = false) {
+  if (!getSessionToken()) return [];
+  return apiFetch(`/api/territories${includeAll ? '?all=true' : ''}`);
+}
+
+export async function createTerritory(payload) {
+  return apiFetch('/api/admin/territories', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function updateTerritory(id, payload) {
+  return apiFetch(`/api/admin/territories/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+}
+
+export async function deleteTerritory(id) {
+  return apiFetch(`/api/admin/territories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function previewGisImport(payload) {
+  return apiFetch('/api/gis/import/preview', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function executeGisImport(payload) {
+  return apiFetch('/api/gis/import', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function registerManualGisAddress(payload) {
+  return apiFetch('/api/gis/addresses', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function getGisDatasets() {
+  if (!getSessionToken()) return [];
+  return apiFetch('/api/gis/datasets');
+}
+
+export async function deleteGisDataset(id) {
+  return apiFetch(`/api/gis/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function getGisFeatures(params = {}) {
+  if (!getSessionToken()) return [];
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
+  return apiFetch(`/api/gis/features?${qs}`);
+}
+
+export async function getWorkflowTemplates(includeAll = false) {
+  if (!getSessionToken()) return [];
+  return apiFetch(`/api/workflow-templates${includeAll ? '?all=true' : ''}`);
+}
+
+export async function createWorkflowTemplate(payload) {
+  return apiFetch('/api/admin/workflow-templates', { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function deleteWorkflowTemplate(id) {
+  return apiFetch(`/api/admin/workflow-templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function getWorkflowPolicy() {
+  if (!getSessionToken()) return null;
+  return apiFetch('/api/admin/workflow-policy');
+}
+
+export async function saveWorkflowPolicy(payload) {
+  return apiFetch('/api/admin/workflow-policy', { method: 'PUT', body: JSON.stringify(payload) });
+}
+
+export async function getCommProviders() {
+  if (!getSessionToken()) return [];
+  return apiFetch('/api/communications/providers');
+}
+
+export async function updateCommProvider(channel, payload) {
+  return apiFetch(`/api/admin/communications/providers/${encodeURIComponent(channel)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateUserPreferences(payload) {
+  if (!getSessionToken()) return payload;
+  return apiFetch('/api/auth/preferences', { method: 'PATCH', body: JSON.stringify(payload) });
 }

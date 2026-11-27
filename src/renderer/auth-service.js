@@ -1,4 +1,4 @@
-import { appConfig } from './config.js';
+import { appConfig, SESSION_DEPLOYMENT_KEY } from './config.js';
 
 const TOKEN_KEY = 'aquaops.session';
 const STAFF_ROLES = new Set(['dispatcher', 'supervisor', 'admin']);
@@ -56,7 +56,7 @@ async function clearClientSensitiveStorage({ clearLocalDrafts = false, scope = '
         await window.desktop.drafts.clearScope(scope).catch(() => {});
       }
     }
-    localStorage.removeItem('aquaops.deployment.v1');
+    sessionStorage.removeItem(SESSION_DEPLOYMENT_KEY);
   } catch { /* ignore storage restrictions */ }
 }
 
@@ -103,20 +103,22 @@ export async function signIn(email, password) {
     sessionToken = '';
     throw new Error('A dispatcher, supervisor, or administrator account is required.');
   }
+  sessionStorage.removeItem(SESSION_DEPLOYMENT_KEY);
   sessionToken = payload.token;
   sessionStorage.setItem(TOKEN_KEY, sessionToken);
   activeDraftScope = makeDraftScope(payload.user, payload.organization);
-  return { ...payload.user, organization: payload.organization };
+  return { ...payload.user, organization: payload.organization, settings: payload.settings || null };
 }
 
 export async function createOrganization(details) {
   const payload = await apiRequest('/api/onboarding/organizations', {
     method: 'POST', body: JSON.stringify(details)
   });
+  sessionStorage.removeItem(SESSION_DEPLOYMENT_KEY);
   sessionToken = payload.token;
   sessionStorage.setItem(TOKEN_KEY, sessionToken);
   activeDraftScope = makeDraftScope(payload.user, payload.organization);
-  return { ...payload.user, organization: payload.organization };
+  return { ...payload.user, organization: payload.organization, settings: payload.settings || null };
 }
 
 export async function signOut() {

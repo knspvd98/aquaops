@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const multer = require('multer');
 const { openDatabase } = require('./db');
+const { resolveIntegrationKey } = require('./lib/integration-secrets');
 const { ATTACHMENT_TYPES, allowedOrigins, createContext, seedCrews } = require('./lib/context');
 const { registerAddressRoutes } = require('./gis/routes');
 const { registerReportLog } = require('./report-log');
@@ -21,6 +22,8 @@ const { registerAnalyticsRoutes } = require('./domains/analytics');
 const { registerTelegramAndCommunicationRoutes } = require('./domains/telegram');
 const { registerShiftRoutes } = require('./domains/shifts');
 const { registerCategoryAndAuditRoutes } = require('./domains/categories');
+const { registerTerritoryAndWorkflowRoutes } = require('./domains/territories');
+const { registerCommProviderRoutes } = require('./domains/comm-providers');
 
 function createApp(options = {}) {
   const db = options.db || openDatabase(options.databasePath);
@@ -39,7 +42,11 @@ function createApp(options = {}) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', process.env.AQUAOPS_TRUST_PROXY === 'true' ? 1 : false);
-  app.use(express.json({ limit: '256kb', strict: true }));
+  const standardJsonParser = express.json({ limit: '256kb', strict: true });
+  app.use((req, res, next) => {
+    if (req.path === '/api/gis/import' || req.path === '/api/gis/import/preview') return next();
+    return standardJsonParser(req, res, next);
+  });
 
   app.use((req, res, next) => {
     const incomingRequestId = String(req.get('X-Request-ID') || '');
@@ -83,10 +90,14 @@ function createApp(options = {}) {
 
   const ctx = createContext(db, { attachmentDirectory, attachmentUpload });
 
+  ctx.integrationKey = resolveIntegrationKey(db);
+
   registerAuthRoutes(app, ctx);
   registerNotificationRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
   registerCategoryAndAuditRoutes(app, ctx);
+  registerTerritoryAndWorkflowRoutes(app, ctx);
+  registerCommProviderRoutes(app, ctx);
   registerAddressRoutes(app, db, ctx.authenticate, ctx.requireStaff, ctx.requireAdmin);
   const { notifyResidentsForOutage } = registerOutageRoutes(app, ctx);
   registerIncidents(app, db, ctx.authenticate, ctx.requireStaff, ctx.writeAudit, notifyResidentsForOutage);
@@ -134,8 +145,12 @@ function createApp(options = {}) {
   app.locals.telegramService = telegramService;
   app.locals.pmService = pmService;
   app.locals.closeBackgroundWorkers = () => {
-    telegramService.stop();
     pmService.stop();
+    return telegramService.stop();
+  };
+  app.locals.closeDatabase = async () => {
+    await app.locals.closeBackgroundWorkers();
+    if (db.open) db.close();
   };
   return app;
 }

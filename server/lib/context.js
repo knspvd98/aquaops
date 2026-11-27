@@ -59,26 +59,131 @@ function optionalHttpsUrl(value, label) {
   return candidate.replace(/\/$/, '');
 }
 
+function validTimezoneOrDefault(value, fallback = 'UTC') {
+  const candidate = String(value || '').trim();
+  if (!candidate) return fallback;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    throw new Error(`Invalid IANA timezone: ${candidate}`);
+  }
+}
+
+function normalizeSavedViews(raw) {
+  if (!Array.isArray(raw)) return [];
+  const views = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const label = validate.optionalText(item.label, 80);
+    const lat = Number(item.center?.[0] ?? item.lat);
+    const lng = Number(item.center?.[1] ?? item.lng);
+    const zoom = Number(item.zoom ?? 13);
+    if (!label || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    views.push({
+      label,
+      center: [lat, lng],
+      zoom: Number.isFinite(zoom) ? Math.max(2, Math.min(20, Math.round(zoom))) : 13
+    });
+  }
+  return views;
+}
+
+function normalizeWorkflowPolicy(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const allowedPriorities = new Set(['low', 'normal', 'high', 'critical']);
+  const allowedRoles = new Set(['dispatcher', 'supervisor', 'admin']);
+  const allowedAssign = new Set(['manual', 'workload', 'territory_and_specialization']);
+  const approvalList = Array.isArray(src.requireSupervisorApprovalFor)
+    ? [...new Set(src.requireSupervisorApprovalFor.map((v) => String(v || '').trim()).filter((v) => allowedPriorities.has(v) || v === 'preventive' || v === 'emergency'))]
+    : ['critical'];
+  const escRaw = src.escalationRules && typeof src.escalationRules === 'object' ? src.escalationRules : {};
+  const critMin = Math.max(15, Math.min(10080, Number(escRaw.criticalMinutes ?? 60) || 60));
+  const highMin = Math.max(30, Math.min(20160, Number(escRaw.highMinutes ?? 240) || 240));
+  const slaRaw = src.prioritySlaMinutes && typeof src.prioritySlaMinutes === 'object' ? src.prioritySlaMinutes : {};
+  return {
+    requireSupervisorApprovalFor: approvalList,
+    assignmentRule: allowedAssign.has(src.assignmentRule) ? src.assignmentRule : 'territory_and_specialization',
+    escalationRules: {
+      criticalMinutes: critMin,
+      highMinutes: highMin,
+      escalateToRole: allowedRoles.has(escRaw.escalateToRole) ? escRaw.escalateToRole : 'supervisor'
+    },
+    prioritySlaMinutes: {
+      critical: Math.max(15, Math.min(10080, Number(slaRaw.critical ?? 60) || 60)),
+      high: Math.max(30, Math.min(20160, Number(slaRaw.high ?? 240) || 240)),
+      normal: Math.max(60, Math.min(43200, Number(slaRaw.normal ?? 1440) || 1440)),
+      low: Math.max(120, Math.min(86400, Number(slaRaw.low ?? 2880) || 2880))
+    }
+  };
+}
+
 function normalizeWorkspaceSettings(input) {
   const latitude = Number(input.center?.[0] ?? input.latitude);
   const longitude = Number(input.center?.[1] ?? input.longitude);
-  const zoom = Number(input.zoom);
+  const zoom = Number(input.zoom ?? 12);
   if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) throw new Error('Latitude must be between -90 and 90.');
   if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) throw new Error('Longitude must be between -180 and 180.');
   if (!Number.isFinite(zoom) || zoom < 2 || zoom > 20) throw new Error('Map zoom must be between 2 and 20.');
   const networkUrl = optionalHttpsUrl(input.networkUrl, 'Network layer URL');
-  const currency = String(input.currency || 'KZT').trim().toUpperCase();
+  const tileUrl = optionalHttpsUrl(input.tileUrl || input.mapProvider?.tileUrl, 'Map tile URL') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const currency = String(input.currency || 'USD').trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must use a three-letter ISO code.');
+  const timezone = validTimezoneOrDefault(input.timezone, 'UTC');
+  const defaultLanguage = ['en', 'ru'].includes(String(input.defaultLanguage || '').toLowerCase())
+    ? String(input.defaultLanguage).toLowerCase()
+    : 'en';
+  const measurementSystem = ['metric', 'imperial'].includes(String(input.measurementSystem || '').toLowerCase())
+    ? String(input.measurementSystem).toLowerCase()
+    : 'metric';
+  const addressFormat = ['international', 'number_first', 'street_first'].includes(String(input.addressFormat || '').toLowerCase())
+    ? String(input.addressFormat).toLowerCase()
+    : 'international';
+  const servicesEnabled = Array.isArray(input.servicesEnabled) && input.servicesEnabled.length
+    ? [...new Set(input.servicesEnabled.filter((s) => ['water_supply', 'sewer', 'stormwater', 'reclaimed'].includes(s)))]
+    : ['water_supply', 'sewer'];
+  const workingHours = input.workingHours && typeof input.workingHours === 'object'
+    ? {
+        shiftStart: validate.optionalText(input.workingHours.shiftStart, 10) || '08:00',
+        shiftEnd: validate.optionalText(input.workingHours.shiftEnd, 10) || '20:00',
+        shiftPattern: validate.optionalText(input.workingHours.shiftPattern, 40) || '12h_2shift'
+      }
+    : { shiftStart: '08:00', shiftEnd: '20:00', shiftPattern: '12h_2shift' };
+  const terminologyRaw = input.terminology && typeof input.terminology === 'object' ? input.terminology : {};
+  const terminology = {
+    workOrderLabel: validate.optionalText(terminologyRaw.workOrderLabel, 60) || '',
+    districtLabel: validate.optionalText(terminologyRaw.districtLabel, 60) || '',
+    crewLabel: validate.optionalText(terminologyRaw.crewLabel, 60) || '',
+    waterServiceLabel: validate.optionalText(terminologyRaw.waterServiceLabel, 60) || '',
+    sewerServiceLabel: validate.optionalText(terminologyRaw.sewerServiceLabel, 60) || ''
+  };
+
   return {
     profile: validate.optionalText(input.profile, 40) || 'custom',
+    brandName: validate.optionalText(input.brandName, 120) || '',
     name: validate.text(input.name, 'Service area', 1, 80),
+    country: validate.optionalText(input.country, 80) || '',
     region: validate.optionalText(input.region, 120),
     center: [latitude, longitude],
     zoom,
+    bounds: Array.isArray(input.bounds) && input.bounds.length === 2 ? input.bounds : null,
+    timezone,
+    defaultLanguage,
     currency,
+    measurementSystem,
+    addressFormat,
+    servicesEnabled,
+    workingHours,
+    terminology,
+    tileUrl,
+    tileAttribution: validate.optionalText(input.tileAttribution || input.mapProvider?.attribution, 200) || '© OpenStreetMap contributors',
     networkUrl,
-    networkSourceName: validate.optionalText(input.networkSourceName, 120) || (networkUrl ? 'Utility network' : 'No utility network configured'),
-    networkSourceUrl: optionalHttpsUrl(input.networkSourceUrl, 'Source documentation URL')
+    networkSourceName: validate.optionalText(input.networkSourceName, 120) || (networkUrl ? 'Utility network layer' : 'Organization GIS catalog'),
+    networkSourceUrl: optionalHttpsUrl(input.networkSourceUrl, 'Source documentation URL'),
+    savedViews: normalizeSavedViews(input.savedViews),
+    workflowPolicy: normalizeWorkflowPolicy(input.workflowPolicy),
+    onboardingCompleted: input.onboardingCompleted !== false,
+    isDemo: Boolean(input.isDemo)
   };
 }
 
@@ -368,7 +473,14 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
     });
   }
 
+  function getConfiguredWorkflowPolicy(organizationId) {
+    const row = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?').get(organizationId);
+    return row?.config_json ? JSON.parse(row.config_json).workflowPolicy : null;
+  }
+
   function recommendCrew(workOrder) {
+    const rule = getConfiguredWorkflowPolicy(workOrder.organization_id)?.assignmentRule;
+    if (rule === 'manual') return { recommended: null, candidates: [], reason: 'manual_policy' };
     const crews = db.prepare(`
       SELECT * FROM crews WHERE organization_id = ? AND status <> 'offline' ORDER BY name
     `).all(workOrder.organization_id);
@@ -417,7 +529,10 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
         reasons,
         score: Number(score.toFixed(1))
       };
-    }).sort((a, b) => a.score - b.score || a.crew.name.localeCompare(b.crew.name));
+    }).sort((a, b) =>
+      (rule === 'workload' ? a.activeAssignments - b.activeAssignments : 0) ||
+      a.score - b.score || a.crew.name.localeCompare(b.crew.name)
+    );
     return { recommended: candidates[0] || null, candidates };
   }
 
@@ -552,6 +667,7 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
     notifyStaff,
     findAccessibleSupportThread,
     serializeSupportThread,
+    getConfiguredWorkflowPolicy,
     recommendCrew,
     assignRecommendedCrew,
     recommendDispatcher,
@@ -567,7 +683,9 @@ module.exports = {
   createRateLimiter,
   distanceKilometers,
   median,
+  normalizeWorkflowPolicy,
   normalizeWorkspaceSettings,
   safeDownloadName,
-  seedCrews
+  seedCrews,
+  validTimezoneOrDefault
 };

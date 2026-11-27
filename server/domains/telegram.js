@@ -1,14 +1,11 @@
 const {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  randomBytes,
   randomUUID,
   timingSafeEqual
 } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const validate = require('../validation');
+const { encryptSecret, decryptSecret } = require('../lib/integration-secrets');
 const { canonicalAddressKey } = require('../gis/address-match');
 
 const MAX_OUTBOX_ATTEMPTS = 8;
@@ -27,64 +24,6 @@ function maskToken(token) {
   if (!str) return '';
   if (str.length <= 10) return '••••••';
   return `${str.slice(0, 6)}••••${str.slice(-4)}`;
-}
-
-function resolveEncryptionKey(dbPath) {
-  const envSecret = process.env.AQUAOPS_INTEGRATION_SECRET || process.env.AQUAOPS_SESSION_SECRET || '';
-  if (envSecret && envSecret.length >= 16) {
-    return {
-      key: createHash('sha256').update(envSecret).digest(),
-      source: 'env_key'
-    };
-  }
-  if (dbPath && dbPath !== ':memory:') {
-    const keyFile = `${dbPath}.tgkey`;
-    try {
-      if (fs.existsSync(keyFile)) {
-        const raw = fs.readFileSync(keyFile, 'utf8').trim();
-        if (raw.length >= 32) {
-          return { key: createHash('sha256').update(raw).digest(), source: 'local_keyfile' };
-        }
-      }
-      const generated = randomBytes(32).toString('hex');
-      fs.writeFileSync(keyFile, generated, { mode: 0o600 });
-      return { key: createHash('sha256').update(generated).digest(), source: 'local_keyfile' };
-    } catch {
-      // Fallback below
-    }
-  }
-  return {
-    key: createHash('sha256').update(`aquaops-ephemeral:${dbPath || 'mem'}`).digest(),
-    source: 'ephemeral_memory'
-  };
-}
-
-function encryptSecret(plaintext, key) {
-  const raw = String(plaintext || '').trim();
-  if (!raw) return '';
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
-}
-
-function decryptSecret(ciphertext, key) {
-  const raw = String(ciphertext || '').trim();
-  if (!raw) return '';
-  if (!raw.startsWith('v1:')) return raw;
-  const parts = raw.split(':');
-  if (parts.length !== 4) return '';
-  try {
-    const iv = Buffer.from(parts[1], 'base64');
-    const tag = Buffer.from(parts[2], 'base64');
-    const data = Buffer.from(parts[3], 'base64');
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
-    return '';
-  }
 }
 
 function detectAllowedMime(buffer) {
@@ -196,10 +135,9 @@ function serializeCommMessage(row, storedAttachments = []) {
 }
 
 function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
-  const { db, authenticate, requireStaff, requireAdmin, writeAudit, notifyStaff, notifyUser, attachmentDirectory } = ctx;
+  const { db, authenticate, requireStaff, requireAdmin, writeAudit, notifyStaff, notifyUser, attachmentDirectory, integrationKey: keyInfo } = ctx;
   const telegramApi = options.telegramApi || callTelegramBotApi;
   const telegramFileFetcher = options.telegramFileFetcher || fetchTelegramFileBuffer;
-  const keyInfo = resolveEncryptionKey(db.name);
   const commAttachDir = path.join(attachmentDirectory || path.join(path.dirname(db.name || '.'), 'attachments'), 'comm');
   fs.mkdirSync(commAttachDir, { recursive: true, mode: 0o700 });
 
@@ -207,6 +145,7 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
   const activePolls = new Set();
   const activeOutboxFlushes = new Set();
   const pollTimers = new Map();
+  const backgroundTasks = new Set();
   let outboxSweepTimer = null;
   let stopped = false;
 
@@ -215,11 +154,8 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
   }
 
   function readBotToken(row) {
-    if (!row) return '';
-    if (row.bot_token_enc) {
-      const dec = decryptSecret(row.bot_token_enc, keyInfo.key);
-      if (dec) return dec;
-    }
+    if (!row || !keyInfo.key) return '';
+    if (row.bot_token_enc) return decryptSecret(row.bot_token_enc, keyInfo.key);
     return String(row.bot_token || '').trim();
   }
 
@@ -697,11 +633,14 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
     const timer = setTimeout(async () => {
       pollTimers.delete(organizationId);
       if (stopped) return;
+      const task = runPollCycle(organizationId, 'telegram-poller');
+      backgroundTasks.add(task);
       try {
-        await runPollCycle(organizationId, 'telegram-poller');
+        await task;
       } catch {
-        // Error recorded in telegram_configs.last_error & backoff_until
+        // Error recorded in telegram_configs.last_error & backoff_until.
       } finally {
+        backgroundTasks.delete(task);
         if (!stopped) schedulePollingForOrg(organizationId);
       }
     }, delay);
@@ -718,7 +657,12 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
         if (stopped) return;
         const liveOrgs = db.prepare("SELECT organization_id FROM telegram_configs WHERE mode IN ('polling', 'webhook')").all();
         for (const r of liveOrgs) {
-          dispatchQueuedTelegramOutbound(r.organization_id).catch(() => {});
+          const task = dispatchQueuedTelegramOutbound(r.organization_id);
+          backgroundTasks.add(task);
+          void task.then(
+            () => backgroundTasks.delete(task),
+            () => backgroundTasks.delete(task)
+          );
         }
       }, 5000);
       if (typeof outboxSweepTimer.unref === 'function') outboxSweepTimer.unref();
@@ -732,6 +676,7 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
       clearInterval(outboxSweepTimer);
       outboxSweepTimer = null;
     }
+    return Promise.allSettled(backgroundTasks);
   }
 
   // Start autonomous workers for any orgs already configured in polling/webhook mode
@@ -763,6 +708,9 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
       let botId = existing?.bot_id || '';
       let lastError = '';
 
+      if (!keyInfo.key && (incomingToken || mode === 'polling' || mode === 'webhook')) {
+        return res.status(503).json({ error: 'Integration encryption is unavailable. Configure AQUAOPS_INTEGRATION_SECRET or restore the private key file.' });
+      }
       if ((mode === 'polling' || mode === 'webhook') && !incomingToken) {
         return res.status(400).json({ error: 'A Telegram Bot API token is required when enabling polling or webhook mode.' });
       }
@@ -801,7 +749,9 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
         await telegramApi(incomingToken, 'deleteWebhook', { drop_pending_updates: false }).catch(() => {});
       }
 
-      const encryptedToken = incomingToken ? encryptSecret(incomingToken, keyInfo.key) : '';
+      const encryptedToken = incomingToken
+        ? encryptSecret(incomingToken, keyInfo.key)
+        : (body.botToken === undefined ? existing?.bot_token_enc || '' : '');
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO telegram_configs (

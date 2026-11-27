@@ -1,5 +1,8 @@
 const { randomUUID } = require('node:crypto');
 const { DEFAULT_ORGANIZATION } = require('../db');
+const { normalizeWorkspaceSettings } = require('../lib/context');
+const { ensureDefaultCategories } = require('./categories');
+const { ensureDefaultProviders } = require('./comm-providers');
 const { hashPassword, verifyPassword } = require('../security');
 const serialize = require('../serializers');
 const validate = require('../validation');
@@ -49,6 +52,49 @@ function registerAuthRoutes(app, ctx) {
       const now = new Date().toISOString();
       const organizationId = randomUUID();
       const userId = randomUUID();
+
+      // Optional full first-run setup configuration (no code/DB edits needed!)
+      const setup = req.body.setup && typeof req.body.setup === 'object' ? req.body.setup : req.body;
+      const hasSetupSettings = Boolean(
+        setup.city || setup.serviceArea || setup.country || setup.region || setup.timezone ||
+        setup.currency || setup.center || setup.latitude !== undefined || setup.defaultLanguage ||
+        setup.measurementSystem || setup.servicesEnabled || setup.workingHours || setup.tileUrl
+      );
+      const initialSettings = hasSetupSettings
+        ? normalizeWorkspaceSettings({
+            profile: setup.profile || 'custom',
+            brandName: setup.brandName || name,
+            name: setup.city || setup.serviceArea || name,
+            country: setup.country || '',
+            region: setup.region || '',
+            center: Array.isArray(setup.center)
+              ? setup.center
+              : [Number(setup.latitude ?? 0), Number(setup.longitude ?? 0)],
+            zoom: Number(setup.zoom ?? (setup.center || setup.latitude !== undefined ? 12 : 2)),
+            timezone: setup.timezone || 'UTC',
+            defaultLanguage: setup.defaultLanguage || 'en',
+            currency: setup.currency || 'USD',
+            measurementSystem: setup.measurementSystem || 'metric',
+            addressFormat: setup.addressFormat || 'international',
+            servicesEnabled: setup.servicesEnabled || ['water_supply', 'sewer'],
+            workingHours: setup.workingHours,
+            tileUrl: setup.tileUrl || setup.mapProvider?.tileUrl || '',
+            tileAttribution: setup.tileAttribution || setup.mapProvider?.attribution || '',
+            networkUrl: setup.networkUrl || '',
+            networkSourceName: setup.networkSourceName || '',
+            networkSourceUrl: setup.networkSourceUrl || '',
+            savedViews: setup.savedViews || [],
+            workflowPolicy: setup.workflowPolicy,
+            onboardingCompleted: true,
+            isDemo: false
+          })
+        : null;
+
+      const initialTerritories = Array.isArray(setup.territories) ? setup.territories.slice(0, 25) : [];
+      const initialCrews = Array.isArray(setup.crews) ? setup.crews.slice(0, 25) : [];
+      const initialCategories = Array.isArray(setup.categories) ? setup.categories.slice(0, 30) : [];
+      const enabledChannels = Array.isArray(setup.enabledChannels) ? setup.enabledChannels : null;
+
       db.transaction(() => {
         db.prepare(`
           INSERT INTO organizations (id, name, slug, status, plan, created_at, updated_at)
@@ -56,9 +102,89 @@ function registerAuthRoutes(app, ctx) {
         `).run(organizationId, name, slug, now, now);
         db.prepare(`
           INSERT INTO users (
-            id, email, password_hash, display_name, phone, role, organization_id, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, '', 'admin', ?, ?, ?)
-        `).run(userId, email, passwordHash, displayName, organizationId, now, now);
+            id, email, password_hash, display_name, phone, role, preferred_language, organization_id, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, '', 'admin', ?, ?, ?, ?)
+        `).run(userId, email, passwordHash, displayName, '', organizationId, now, now);
+
+        if (initialSettings) {
+          db.prepare(`
+            INSERT INTO organization_settings (organization_id, config_json, updated_by, updated_at)
+            VALUES (?, ?, ?, ?)
+          `).run(organizationId, JSON.stringify(initialSettings), userId, now);
+        }
+
+        // Initial service territories / branches / cities
+        const terrInsert = db.prepare(`
+          INSERT OR IGNORE INTO organization_territories (
+            id, organization_id, name, code, territory_type, country, region, timezone,
+            center_lat, center_lng, zoom, active, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        `);
+        for (const t of initialTerritories) {
+          const tName = validate.optionalText(t?.name || t, 120);
+          if (!tName) continue;
+          const tType = ['branch', 'department', 'dispatch_center', 'city', 'service_territory'].includes(t?.territoryType)
+            ? t.territoryType : 'service_territory';
+          const lat = Number.isFinite(Number(t?.center?.[0] ?? t?.lat)) ? Number(t?.center?.[0] ?? t?.lat) : (initialSettings?.center?.[0] ?? null);
+          const lng = Number.isFinite(Number(t?.center?.[1] ?? t?.lng)) ? Number(t?.center?.[1] ?? t?.lng) : (initialSettings?.center?.[1] ?? null);
+          terrInsert.run(
+            randomUUID(), organizationId, tName, validate.optionalText(t?.code, 40).toUpperCase(),
+            tType, validate.optionalText(t?.country, 80) || initialSettings?.country || '',
+            validate.optionalText(t?.region, 120) || initialSettings?.region || '',
+            validate.optionalText(t?.timezone, 60) || initialSettings?.timezone || '',
+            lat, lng, Number(t?.zoom || initialSettings?.zoom || 13), now, now
+          );
+        }
+
+        // Initial operational crews if requested during onboarding
+        const crewInsert = db.prepare(`
+          INSERT INTO crews (
+            id, name, lead, specialization, vehicle, status, members, shift_name, shift_start, shift_end,
+            home_district, updated_at, organization_id
+          ) VALUES (?, ?, ?, ?, ?, 'available', ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const c of initialCrews) {
+          const cName = validate.optionalText(c?.name || c, 120);
+          if (!cName) continue;
+          const spec = ['water_supply', 'sewer', 'valve_hydrant', 'electrical_pump', 'metering', 'universal'].includes(c?.specialization)
+            ? c.specialization : 'universal';
+          crewInsert.run(
+            randomUUID(), cName, validate.optionalText(c?.lead, 120), spec,
+            validate.optionalText(c?.vehicle, 80), Math.max(0, Math.min(100, Number(c?.members ?? 3) || 3)),
+            validate.optionalText(c?.shiftName, 80) || 'Day shift',
+            initialSettings?.workingHours?.shiftStart || '08:00',
+            initialSettings?.workingHours?.shiftEnd || '20:00',
+            validate.optionalText(c?.homeDistrict, 120), now, organizationId
+          );
+        }
+
+        // Initial categories (custom or universal water/wastewater defaults)
+        if (initialCategories.length) {
+          const catInsert = db.prepare(`
+            INSERT INTO organization_categories (
+              id, organization_id, service_domain, name_en, name_ru, subcategories_json,
+              default_priority, sla_minutes, active, sort_order, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+          `);
+          initialCategories.forEach((cat, idx) => {
+            const nameEn = validate.optionalText(cat?.nameEn || cat?.name, 100);
+            if (!nameEn) return;
+            const domain = ['water_supply', 'sewer', 'general'].includes(cat?.serviceDomain) ? cat.serviceDomain : 'water_supply';
+            const prio = ['low', 'normal', 'high', 'critical'].includes(cat?.defaultPriority) ? cat.defaultPriority : 'normal';
+            const sla = Math.max(15, Math.min(43200, Number(cat?.slaMinutes ?? 240) || 240));
+            catInsert.run(
+              randomUUID(), organizationId, domain, nameEn,
+              validate.optionalText(cat?.nameRu, 100) || nameEn,
+              JSON.stringify(Array.isArray(cat?.subcategories) ? cat.subcategories.slice(0, 15) : []),
+              prio, sla, idx, now
+            );
+          });
+        } else if (setup.seedDefaultCategories !== false) {
+          ensureDefaultCategories(db, organizationId);
+        }
+
+        // Communication providers (phone & mobile_app on by default; telegram/email/webhook off unless opted in)
+        ensureDefaultProviders(db, organizationId, enabledChannels);
       })();
       const user = db.prepare(`
         SELECT users.*, organizations.name AS organization_name,
@@ -71,7 +197,8 @@ function registerAuthRoutes(app, ctx) {
       res.status(201).json({
         ...session,
         user: serialize.user(user),
-        organization: organizationPayload(user)
+        organization: organizationPayload(user),
+        settings: initialSettings
       });
     } catch (error) {
       if (String(error.code).includes('SQLITE_CONSTRAINT_UNIQUE')) {
@@ -143,7 +270,20 @@ function registerAuthRoutes(app, ctx) {
   });
 
   app.get('/api/auth/me', authenticate, (req, res) => {
-    res.json({ user: serialize.user(req.user), organization: organizationPayload(req.user) });
+    res.json({
+      user: { ...serialize.user(req.user), preferredLanguage: req.user.preferred_language || '' },
+      organization: organizationPayload(req.user)
+    });
+  });
+
+  app.patch('/api/auth/preferences', authenticate, (req, res) => {
+    const lang = String(req.body?.preferredLanguage || '').trim().toLowerCase();
+    if (lang && !['en', 'ru'].includes(lang)) {
+      return res.status(400).json({ error: 'Supported languages are en and ru (or empty to follow organization default).' });
+    }
+    db.prepare('UPDATE users SET preferred_language = ?, updated_at = ? WHERE id = ?')
+      .run(lang, new Date().toISOString(), req.user.id);
+    res.json({ preferredLanguage: lang });
   });
 
   app.post('/api/auth/logout', authenticate, (req, res) => {
