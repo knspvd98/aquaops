@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const serialize = require('../serializers');
 const validate = require('../validation');
+const { canonicalAddressKey } = require('../gis/address-match');
 
 function registerServiceAccountRoutes(app, ctx) {
   const { db, authenticate, requireStaff, requireAdmin, writeAudit } = ctx;
@@ -176,17 +177,17 @@ function registerServiceAccountRoutes(app, ctx) {
       WHERE organization_id = ? AND service_account_id = ?
       ORDER BY created_at DESC LIMIT 20
     `).all(req.user.organization_id, row.id).map(serialize.workOrder);
-    const affectedOutages = db.prepare(`
-      SELECT DISTINCT o.* FROM outages o
-      LEFT JOIN outage_addresses oa ON oa.outage_id = o.id
-      WHERE o.organization_id = ?
-        AND (LOWER(o.address) LIKE ? OR LOWER(COALESCE(oa.address, '')) LIKE ?)
-      ORDER BY o.start_at DESC LIMIT 10
-    `).all(
-      req.user.organization_id,
-      `%${String(row.service_address || '').toLowerCase()}%`,
-      `%${String(row.service_address || '').toLowerCase()}%`
-    ).map((o) => serialize.outage(o));
+    const canonKey = row.canonical_address_key || canonicalAddressKey(row.service_address);
+    const affectedOutages = canonKey
+      ? db.prepare(`
+          SELECT DISTINCT o.*, oa.restored_at AS building_restored_at FROM outages o
+          LEFT JOIN outage_addresses oa ON oa.outage_id = o.id AND oa.canonical_address_key = ?
+          WHERE o.organization_id = ?
+            AND (oa.id IS NOT NULL OR (o.canonical_address_key = ? AND NOT EXISTS (SELECT 1 FROM outage_addresses oa2 WHERE oa2.outage_id = o.id)))
+          ORDER BY o.start_at DESC LIMIT 15
+        `).all(canonKey, req.user.organization_id, canonKey)
+          .map((o) => ({ ...serialize.outage(o), buildingRestoredAt: o.building_restored_at || '' }))
+      : [];
     res.json({ ...serialize.serviceAccount(row), recentReports, affectedOutages });
   });
 
@@ -230,15 +231,15 @@ function registerServiceAccountRoutes(app, ctx) {
         INSERT INTO service_accounts (
           id, organization_id, account_number, customer_name, customer_type, status,
           billing_source, service_types_json, comm_preferences_json, meter_history_json, notes,
-          service_address, district, phone, email, contact_user_id, balance_cents,
+          service_address, canonical_address_key, district, phone, email, contact_user_id, balance_cents,
           meter_serial, meter_reading, last_read_at, latitude, longitude,
           created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, req.user.organization_id, item.accountNumber, item.customerName,
         item.customerType, item.status, item.billingSource, JSON.stringify(item.serviceTypes),
         JSON.stringify(item.commPreferences), JSON.stringify(item.meterHistory), item.notes,
-        item.serviceAddress, item.district, item.phone,
+        item.serviceAddress, canonicalAddressKey(item.serviceAddress), item.district, item.phone,
         item.email, item.contactUserId, item.balanceCents, item.meterSerial,
         item.meterReading, item.lastReadAt, item.latitude, item.longitude,
         req.user.id, now, now
@@ -270,7 +271,7 @@ function registerServiceAccountRoutes(app, ctx) {
         UPDATE service_accounts SET account_number = ?, customer_name = ?, customer_type = ?,
           status = ?, billing_source = ?, service_types_json = ?, comm_preferences_json = ?,
           meter_history_json = ?, notes = ?,
-          service_address = ?, district = ?, phone = ?, email = ?,
+          service_address = ?, canonical_address_key = ?, district = ?, phone = ?, email = ?,
           contact_user_id = ?, balance_cents = ?, meter_serial = ?, meter_reading = ?,
           last_read_at = ?, latitude = ?, longitude = ?, updated_at = ?
         WHERE id = ? AND organization_id = ?
@@ -278,7 +279,7 @@ function registerServiceAccountRoutes(app, ctx) {
         item.accountNumber, item.customerName, item.customerType, item.status,
         item.billingSource, JSON.stringify(item.serviceTypes), JSON.stringify(item.commPreferences),
         JSON.stringify(item.meterHistory), item.notes,
-        item.serviceAddress, item.district, item.phone, item.email, item.contactUserId,
+        item.serviceAddress, canonicalAddressKey(item.serviceAddress), item.district, item.phone, item.email, item.contactUserId,
         item.balanceCents, item.meterSerial, item.meterReading, item.lastReadAt,
         item.latitude, item.longitude, now, existing.id, req.user.organization_id
       );

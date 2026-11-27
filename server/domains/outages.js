@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const serialize = require('../serializers');
 const validate = require('../validation');
-const { normalizeAddressKey } = require('./duplicate-detection');
+const { canonicalAddressKey, normalizeAddressKey } = require('../gis/address-match');
 
 const OUTAGE_TRANSITIONS = Object.freeze({
   scheduled: new Set(['scheduled', 'active', 'cancelled']),
@@ -100,14 +100,15 @@ function registerOutageRoutes(app, ctx) {
       entries.push(...catalog);
     }
     const insert = db.prepare(`
-      INSERT INTO outage_addresses (outage_id, address, address_key, district)
-      VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+      INSERT INTO outage_addresses (outage_id, address, address_key, canonical_address_key, district)
+      VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
     `);
     const known = new Set(entries.filter((e) => e.district).map((e) => normalizeAddressKey(e.address)));
     for (const row of entries) {
       const key = normalizeAddressKey(row.address);
+      const canon = canonicalAddressKey(row.address);
       if (!key) continue;
-      if (row.district || !known.has(key)) insert.run(outageId, row.address, key, row.district);
+      if (row.district || !known.has(key)) insert.run(outageId, row.address, key, canon, row.district);
     }
   }
 
@@ -255,16 +256,16 @@ function registerOutageRoutes(app, ctx) {
       db.transaction(() => {
         db.prepare(`
           INSERT INTO outages (
-            id, title, address, reason, outage_type, affected_service, cause_category,
+            id, title, address, canonical_address_key, reason, outage_type, affected_service, cause_category,
             responsible_master_id, water_tanker_required, water_tanker_schedule, public_notice, polygon_json,
             status, impacted_customers,
             start_at, scheduled_start_at, actual_start_at, estimated_restore_at,
             revised_restore_at, actual_restore_at, affected_districts,
             incident_id, linked_work_order_id, latitude, longitude,
             created_by, created_at, updated_at, organization_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          id, item.title, item.address, item.reason, item.outageType, item.affectedService, item.causeCategory,
+          id, item.title, item.address, canonicalAddressKey(item.address), item.reason, item.outageType, item.affectedService, item.causeCategory,
           item.responsibleMasterId, item.waterTankerRequired ? 1 : 0, item.waterTankerSchedule, item.publicNotice,
           item.polygon ? JSON.stringify(item.polygon) : '',
           item.status, item.impactedCustomers,
@@ -352,7 +353,7 @@ function registerOutageRoutes(app, ctx) {
         const actualStartAt = item.status === 'active' ? (existing.actual_start_at || item.actualStartAt || now) : (item.actualStartAt || existing.actual_start_at || '');
         const actualRestoreAt = item.status === 'resolved' ? (existing.actual_restore_at || item.actualRestoreAt || now) : '';
         const update = db.prepare(`
-          UPDATE outages SET title = ?, address = ?, reason = ?, outage_type = ?, affected_service = ?,
+          UPDATE outages SET title = ?, address = ?, canonical_address_key = ?, reason = ?, outage_type = ?, affected_service = ?,
             cause_category = ?, responsible_master_id = ?, water_tanker_required = ?,
             water_tanker_schedule = ?, public_notice = ?, polygon_json = ?,
             status = ?, impacted_customers = ?, start_at = ?, scheduled_start_at = ?, actual_start_at = ?,
@@ -361,7 +362,7 @@ function registerOutageRoutes(app, ctx) {
             latitude = ?, longitude = ?, updated_at = ?
           WHERE id = ? AND organization_id = ? AND revision = ?
         `).run(
-          item.title, item.address, item.reason, item.outageType, item.affectedService,
+          item.title, item.address, canonicalAddressKey(item.address), item.reason, item.outageType, item.affectedService,
           item.causeCategory, item.responsibleMasterId, item.waterTankerRequired ? 1 : 0,
           item.waterTankerSchedule, item.publicNotice, item.polygon ? JSON.stringify(item.polygon) : '',
           item.status, item.impactedCustomers, item.startAt, item.scheduledStartAt, actualStartAt,

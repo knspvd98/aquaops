@@ -1,6 +1,7 @@
 const Database = require('better-sqlite3');
 const fs = require('node:fs');
 const path = require('node:path');
+const { canonicalAddressKey, classifyDistrictGroup } = require('./gis/address-match');
 
 function databasePath() {
   return path.resolve(
@@ -806,6 +807,239 @@ function applyVersionedMigrations(db) {
       db.prepare('INSERT INTO schema_migrations VALUES (17, ?, ?)').run('cmms work orders, rudny gis metadata, pm schedules, telegram omnichannel, shifts, categories', now);
     })();
     version = 17;
+  }
+
+  if (version < 18) {
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      const tableExists = (table) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
+      );
+      const addCols = (table, cols) => {
+        if (!tableExists(table)) return;
+        for (const [col, def] of cols) {
+          if (!hasColumn(db, table, col)) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+          }
+        }
+      };
+
+      // 1. Canonical address identifiers & Rudny district classification/provenance
+      addCols('gis_addresses', [
+        ['canonical_key', "TEXT NOT NULL DEFAULT ''"],
+        ['district_group', "TEXT NOT NULL DEFAULT 'Районы'"],
+        ['district_source', "TEXT NOT NULL DEFAULT 'osm_boundary'"]
+      ]);
+      addCols('work_orders', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"],
+        ['pm_schedule_id', 'TEXT REFERENCES asset_pm_schedules(id) ON DELETE SET NULL'],
+        ['pm_occurrence_date', "TEXT NOT NULL DEFAULT ''"],
+        ['parent_work_order_id', 'TEXT REFERENCES work_orders(id) ON DELETE SET NULL'],
+        ['completed_asset_condition', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('incidents', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('outages', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('outage_addresses', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('network_assets', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('service_accounts', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      // 2. Operational Telegram service, outbox retry state & unified mobile/omnichannel bridge
+      addCols('telegram_configs', [
+        ['bot_token_enc', "TEXT NOT NULL DEFAULT ''"],
+        ['webhook_url', "TEXT NOT NULL DEFAULT ''"],
+        ['poll_interval_ms', 'INTEGER NOT NULL DEFAULT 5000'],
+        ['last_poll_ok_at', 'TEXT'],
+        ['last_webhook_at', 'TEXT'],
+        ['consecutive_errors', 'INTEGER NOT NULL DEFAULT 0'],
+        ['backoff_until', 'TEXT']
+      ]);
+      addCols('comm_threads', [
+        ['canonical_address_key', "TEXT NOT NULL DEFAULT ''"],
+        ['gis_address_id', "TEXT NOT NULL DEFAULT ''"],
+        ['support_thread_id', 'TEXT REFERENCES support_threads(id) ON DELETE SET NULL'],
+        ['resident_user_id', 'TEXT REFERENCES users(id) ON DELETE SET NULL']
+      ]);
+      addCols('comm_messages', [
+        ['delivery_phase', "TEXT NOT NULL DEFAULT ''"],
+        ['attempt_count', 'INTEGER NOT NULL DEFAULT 0'],
+        ['next_retry_at', 'TEXT'],
+        ['claimed_by', "TEXT NOT NULL DEFAULT ''"],
+        ['claimed_at', 'TEXT'],
+        ['sent_at', 'TEXT'],
+        ['support_message_id', "TEXT NOT NULL DEFAULT ''"],
+        ['work_order_message_id', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      // 3. Shift concurrency, timezone, and explicit outgoing/incoming handover integrity
+      addCols('shifts', [
+        ['revision', 'INTEGER NOT NULL DEFAULT 1'],
+        ['timezone', "TEXT NOT NULL DEFAULT 'Asia/Qostanay'"],
+        ['scheduled_start_at', "TEXT NOT NULL DEFAULT ''"],
+        ['scheduled_end_at', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+      addCols('shift_handovers', [
+        ['expected_incoming_user_id', 'TEXT REFERENCES users(id) ON DELETE SET NULL'],
+        ['revision', 'INTEGER NOT NULL DEFAULT 1'],
+        ['superseded_at', 'TEXT'],
+        ['superseded_reason', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      // 4. Full Preventive Maintenance lifecycle & occurrence tracking
+      addCols('asset_pm_schedules', [
+        ['status', "TEXT NOT NULL DEFAULT 'active'"],
+        ['cadence_mode', "TEXT NOT NULL DEFAULT 'fixed_schedule'"],
+        ['auto_generate', 'INTEGER NOT NULL DEFAULT 1'],
+        ['missed_count', 'INTEGER NOT NULL DEFAULT 0'],
+        ['last_completed_at', 'TEXT'],
+        ['reschedule_reason', "TEXT NOT NULL DEFAULT ''"],
+        ['cancellation_reason', "TEXT NOT NULL DEFAULT ''"]
+      ]);
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS comm_attachments (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          thread_id TEXT NOT NULL REFERENCES comm_threads(id) ON DELETE CASCADE,
+          message_id TEXT NOT NULL REFERENCES comm_messages(id) ON DELETE CASCADE,
+          external_file_id TEXT NOT NULL DEFAULT '',
+          file_name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          byte_size INTEGER NOT NULL DEFAULT 0,
+          storage_name TEXT NOT NULL DEFAULT '',
+          download_status TEXT NOT NULL DEFAULT 'pending' CHECK (download_status IN ('pending', 'ready', 'failed')),
+          download_error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_comm_attachments_msg ON comm_attachments(message_id);
+
+        CREATE TABLE IF NOT EXISTS asset_pm_occurrences (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          schedule_id TEXT NOT NULL REFERENCES asset_pm_schedules(id) ON DELETE CASCADE,
+          asset_id TEXT NOT NULL REFERENCES network_assets(id) ON DELETE CASCADE,
+          planned_date TEXT NOT NULL,
+          generated_work_order_id TEXT REFERENCES work_orders(id) ON DELETE SET NULL,
+          actual_completed_at TEXT,
+          status TEXT NOT NULL CHECK (status IN ('generated', 'completed', 'missed', 'skipped', 'cancelled')),
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_occ_unique
+          ON asset_pm_occurrences(organization_id, schedule_id, planned_date);
+        CREATE INDEX IF NOT EXISTS idx_pm_occ_org_status
+          ON asset_pm_occurrences(organization_id, status, planned_date DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_gis_org_canonical ON gis_addresses(organization_id, canonical_key);
+        CREATE INDEX IF NOT EXISTS idx_gis_org_ext ON gis_addresses(organization_id, external_id);
+        CREATE INDEX IF NOT EXISTS idx_wo_org_canon_addr ON work_orders(organization_id, canonical_address_key, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_wo_org_lat_lng ON work_orders(organization_id, latitude, longitude);
+        CREATE INDEX IF NOT EXISTS idx_inc_org_canon_addr ON incidents(organization_id, canonical_address_key, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_inc_org_district ON incidents(organization_id, district, status);
+        CREATE INDEX IF NOT EXISTS idx_out_addr_canon ON outage_addresses(canonical_address_key, restored_at);
+        CREATE INDEX IF NOT EXISTS idx_outages_org_canon ON outages(organization_id, canonical_address_key, status);
+        CREATE INDEX IF NOT EXISTS idx_comm_threads_org_canon ON comm_threads(organization_id, canonical_address_key, last_message_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_comm_threads_support ON comm_threads(organization_id, support_thread_id);
+        CREATE INDEX IF NOT EXISTS idx_comm_messages_outbox ON comm_messages(organization_id, delivery_status, next_retry_at, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_shifts_one_active_per_org
+          ON shifts(organization_id) WHERE status = 'active';
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_handovers_one_submitted_per_shift
+          ON shift_handovers(from_shift_id) WHERE status = 'submitted' AND from_shift_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_wo_pm_unique_occurrence
+          ON work_orders(organization_id, pm_schedule_id, pm_occurrence_date)
+          WHERE pm_schedule_id IS NOT NULL AND pm_occurrence_date <> '';
+      `);
+
+      if (tableExists('network_assets')) {
+        db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_assets_org_canon ON network_assets(organization_id, canonical_address_key);
+          CREATE INDEX IF NOT EXISTS idx_assets_org_lat_lng ON network_assets(organization_id, latitude, longitude);
+        `);
+      }
+      if (tableExists('service_accounts')) {
+        db.exec('CREATE INDEX IF NOT EXISTS idx_sa_org_canon ON service_accounts(organization_id, canonical_address_key);');
+      }
+
+      // Deterministic backfill of canonical_address_key & district_group on existing rows
+      const backfillAddr = (table, idCol, addrCol, extraSelect = '', updateFn = null) => {
+        if (!tableExists(table) || !hasColumn(db, table, addrCol)) return;
+        const targetCol = table === 'gis_addresses' ? 'canonical_key' : 'canonical_address_key';
+        if (!hasColumn(db, table, targetCol)) return;
+        const rows = db.prepare(`SELECT ${idCol} AS rid, ${addrCol} AS addr ${extraSelect} FROM ${table} WHERE ${targetCol} = ''`).all();
+        if (!rows.length) return;
+        if (updateFn) {
+          updateFn(rows);
+        } else {
+          const stmt = db.prepare(`UPDATE ${table} SET ${targetCol} = ? WHERE ${idCol} = ?`);
+          for (const r of rows) {
+            const key = canonicalAddressKey(r.addr);
+            if (key) stmt.run(key, r.rid);
+          }
+        }
+      };
+
+      // Preserve optimistic-concurrency revisions during one-time schema backfill
+      const hadWoRevTrigger = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'work_order_revision'").get());
+      const hadOutRevTrigger = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'outage_revision'").get());
+      if (hadWoRevTrigger) db.exec('DROP TRIGGER IF EXISTS work_order_revision');
+      if (hadOutRevTrigger) db.exec('DROP TRIGGER IF EXISTS outage_revision');
+
+      backfillAddr('gis_addresses', 'rowid', 'address', ', street, house_number, district', (rows) => {
+        const stmt = db.prepare('UPDATE gis_addresses SET canonical_key = ?, district_group = ? WHERE rowid = ?');
+        for (const r of rows) {
+          stmt.run(canonicalAddressKey(r.addr, r.street, r.house_number), classifyDistrictGroup(r.district), r.rid);
+        }
+      });
+      backfillAddr('work_orders', 'id', 'address');
+      backfillAddr('incidents', 'id', 'address');
+      backfillAddr('outages', 'id', 'address');
+      backfillAddr('outage_addresses', 'id', 'address');
+      backfillAddr('network_assets', 'id', 'address');
+      backfillAddr('service_accounts', 'id', 'service_address');
+      backfillAddr('comm_threads', 'id', 'participant_address');
+
+      if (hadWoRevTrigger) {
+        db.exec(`
+          CREATE TRIGGER work_order_revision AFTER UPDATE ON work_orders
+          WHEN NEW.revision = OLD.revision
+          BEGIN UPDATE work_orders SET revision = OLD.revision + 1 WHERE id = NEW.id; END;
+        `);
+      }
+      if (hadOutRevTrigger) {
+        db.exec(`
+          CREATE TRIGGER outage_revision AFTER UPDATE ON outages
+          WHEN NEW.revision = OLD.revision
+          BEGIN UPDATE outages SET revision = OLD.revision + 1 WHERE id = NEW.id; END;
+        `);
+      }
+
+      // Sync asset_pm_schedules.status with active column
+      if (tableExists('asset_pm_schedules')) {
+        db.exec("UPDATE asset_pm_schedules SET status = CASE WHEN active = 1 THEN 'active' ELSE 'paused' END WHERE status = 'active' AND active = 0");
+      }
+
+      db.prepare('INSERT INTO schema_migrations VALUES (18, ?, ?)').run(
+        'canonical address matching & indexes, telegram outbox/encryption/attachments, shift concurrency/timezone, pm lifecycle occurrences',
+        now
+      );
+    })();
+    version = 18;
   }
 }
 

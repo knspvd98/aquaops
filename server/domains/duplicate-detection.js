@@ -1,39 +1,13 @@
 const { distanceKilometers } = require('../lib/context');
-
-const STREET_ALIASES = new Map([
-  ['ул', 'улица'],
-  ['мкр', 'микрорайон'],
-  ['просп', 'проспект'],
-  ['пр', 'проспект'],
-  ['пер', 'переулок'],
-  ['st', 'street'],
-  ['ave', 'avenue'],
-  ['rd', 'road'],
-  ['blvd', 'boulevard'],
-  ['ln', 'lane'],
-  ['dr', 'drive']
-]);
-
-function normalizeAddressKey(text) {
-  const cleaned = String(text || '')
-    .normalize('NFC')
-    .trim()
-    .toLowerCase()
-    .replaceAll('ё', 'е');
-  const tokens = (cleaned.match(/[\p{L}\p{N}]+/gu) || []).map((word) => STREET_ALIASES.get(word) || word);
-  return tokens.join(' ');
-}
+const { normalizeAddressKey, parseCanonicalAddress } = require('../gis/address-match');
 
 function parseAddressParts(text) {
-  const key = normalizeAddressKey(text);
-  const tokens = key ? key.split(' ') : [];
-  const houseTokens = tokens.filter((token) => /^\d+[a-zа-я]?$/i.test(token));
-  const streetTokens = tokens.filter((token) => !/^\d+[a-zа-я]?$/i.test(token) && token.length > 1);
+  const parsed = parseCanonicalAddress(text);
   return {
-    key,
-    houseNumber: houseTokens[0] || '',
-    streetKey: streetTokens.join(' '),
-    tokens
+    key: parsed.canonicalKey || parsed.fullKey,
+    houseNumber: parsed.houseNumber,
+    streetKey: parsed.streetCore,
+    tokens: parsed.fullKey ? parsed.fullKey.split(' ') : []
   };
 }
 

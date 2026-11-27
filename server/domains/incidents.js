@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const validate = require('../validation');
-const { findRelatedIncidentCandidates, normalizeAddressKey, resolveDistrictForAddress } = require('./duplicate-detection');
+const { findRelatedIncidentCandidates, resolveDistrictForAddress } = require('./duplicate-detection');
+const { canonicalAddressKey, normalizeAddressKey } = require('../gis/address-match');
 
 const INCIDENT_TRANSITIONS = Object.freeze({
   reported: new Set(['verified', 'assigned', 'in_progress', 'cancelled']),
@@ -279,8 +280,8 @@ function registerIncidents(app, db, authenticate, requireStaff, audit, notifyRes
     // Backfill incident address/coords if currently blank
     const inc = db.prepare('SELECT address, district, latitude, longitude FROM incidents WHERE id = ?').get(id);
     if (inc && !inc.address && order.address) {
-      db.prepare('UPDATE incidents SET address = ?, district = ?, latitude = COALESCE(latitude, ?), longitude = COALESCE(longitude, ?) WHERE id = ?')
-        .run(order.address, order.district || '', order.latitude, order.longitude, id);
+      db.prepare('UPDATE incidents SET address = ?, canonical_address_key = ?, district = ?, latitude = COALESCE(latitude, ?), longitude = COALESCE(longitude, ?) WHERE id = ?')
+        .run(order.address, canonicalAddressKey(order.address), order.district || '', order.latitude, order.longitude, id);
     }
     return order;
   }
@@ -311,22 +312,24 @@ function registerIncidents(app, db, authenticate, requireStaff, audit, notifyRes
     const oid = randomUUID();
     db.prepare(`
       INSERT INTO outages (
-        id, organization_id, incident_id, title, address, reason, outage_type, status,
+        id, organization_id, incident_id, title, address, canonical_address_key, reason, outage_type, status,
         impacted_customers, start_at, scheduled_start_at, actual_start_at,
         estimated_restore_at, affected_districts, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       oid, user.organization_id, id, title, body.district || addresses[0].address,
+      canonicalAddressKey(body.district || addresses[0].address),
       reason, outageType, status, impactedCustomers, startAt, scheduledStartAt,
       actualStartAt, estimatedRestoreAt, JSON.stringify(affectedDistricts),
       user.id, now, now
     );
-    const insert = db.prepare('INSERT INTO outage_addresses(outage_id, address, address_key, district) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING');
+    const insert = db.prepare('INSERT INTO outage_addresses(outage_id, address, address_key, canonical_address_key, district) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING');
     const known = new Set(addresses.filter((row) => row.district).map((row) => normalizeAddressKey(row.address)));
     for (const row of addresses) {
       const key = normalizeAddressKey(row.address);
+      const canon = canonicalAddressKey(row.address);
       if (!key) continue;
-      if (row.district || !known.has(key)) insert.run(oid, row.address, key, row.district);
+      if (row.district || !known.has(key)) insert.run(oid, row.address, key, canon, row.district);
     }
     return {
       outageId: oid,
@@ -402,12 +405,12 @@ function registerIncidents(app, db, authenticate, requireStaff, audit, notifyRes
       db.prepare(`
         INSERT INTO incidents (
           id, organization_id, reference, title, description, category, priority, status,
-          responsible_dispatcher_id, address, district, latitude, longitude,
+          responsible_dispatcher_id, address, canonical_address_key, district, latitude, longitude,
           estimated_resolution_at, created_at, updated_at, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, user.organization_id, reference, title, description, category, priority, initialStatus,
-        responsibleDispatcherId, address, district, coords.latitude, coords.longitude,
+        responsibleDispatcherId, address, canonicalAddressKey(address), district, coords.latitude, coords.longitude,
         estimatedResolutionAt, now, now, user.id
       );
       if (body.orderId) linkOrder(user, id, body.orderId);
@@ -471,12 +474,12 @@ function registerIncidents(app, db, authenticate, requireStaff, audit, notifyRes
         db.prepare(`
           UPDATE incidents SET
             title = ?, description = ?, category = ?, priority = ?, responsible_dispatcher_id = ?,
-            address = ?, district = ?, latitude = ?, longitude = ?,
+            address = ?, canonical_address_key = ?, district = ?, latitude = ?, longitude = ?,
             estimated_resolution_at = ?, root_cause = ?, resolution_summary = ?, updated_at = ?
           WHERE id = ? AND organization_id = ?
         `).run(
           title, description, category, priority, responsibleDispatcherId,
-          address, district, coords.latitude, coords.longitude,
+          address, canonicalAddressKey(address), district, coords.latitude, coords.longitude,
           estimatedResolutionAt, rootCause, resolutionSummary, now, id, user.organization_id
         );
         event = { priority, category, responsibleDispatcherId };

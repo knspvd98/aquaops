@@ -10,9 +10,40 @@ from pathlib import Path
 from catalog import clean, geojson, key, parse_address, read_csv, read_catalog
 
 
+GENERIC_STREET_TYPES = {
+    "улица", "проспект", "переулок", "бульвар", "шоссе", "проезд", "площадь", "набережная", "тупик",
+    "street", "avenue", "road", "boulevard", "lane", "drive", "way", "court", "place",
+}
+
+
 def address_key(address):
-    aliases = {"ул": "улица", "мкр": "микрорайон", "просп": "проспект", "пер": "переулок"}
-    return " ".join(aliases.get(word, word) for word in re.findall(r"[^\W_]+", key(address)))
+    aliases = {"ул": "улица", "мкр": "микрорайон", "просп": "проспект", "пр": "проспект", "пер": "переулок"}
+    return " ".join(aliases.get(word, word) for word in re.findall(r"[^\W_]+(?:/[^\W_]+)?", key(address)))
+
+
+def canonical_key(address):
+    tokens = address_key(address).split()
+    house_idx = -1
+    for i in range(len(tokens) - 1, -1, -1):
+        if re.fullmatch(r"\d+[a-zа-яё]?(?:/[\da-zа-яё]+)?", tokens[i], flags=re.IGNORECASE):
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if nxt in {"лет", "микрорайон", "квартал", "й"}:
+                continue
+            house_idx = i
+            break
+    house = tokens[house_idx] if house_idx >= 0 else ""
+    street = [t for idx, t in enumerate(tokens) if idx != house_idx and t not in GENERIC_STREET_TYPES]
+    core = " ".join(street) or " ".join(t for idx, t in enumerate(tokens) if idx != house_idx)
+    return f"{core} {house}".strip() if house else core
+
+
+def classify_district_group(district):
+    folded = key(district)
+    if "микрорайон" in folded or re.search(r"\bмкр\b", folded):
+        return "Микрорайоны"
+    if "квартал" in folded:
+        return "Кварталы"
+    return "Районы"
 
 
 def points(source, strict):
@@ -39,7 +70,8 @@ def replace(db, slug, source, strict=False):
         district = clean(props["district"])
         if row is None or not district or len(district) > 120:
             raise ValueError("invalid address feature")
-        rows.add((row.address, district, address_key(row.address), key(district), row.lat, row.lng))
+        group = clean(props.get("group") or "") or classify_district_group(district)
+        rows.add((row.address, district, address_key(row.address), canonical_key(row.address), key(district), group, "imported_poly", row.lat, row.lng))
     if not rows:
         raise ValueError("source contains no address points")
     with db:
@@ -49,8 +81,8 @@ def replace(db, slug, source, strict=False):
             raise ValueError("active organization not found")
         db.execute("DELETE FROM gis_addresses WHERE organization_id=?", org)
         db.executemany(
-            "INSERT INTO gis_addresses(organization_id,address,district,address_key,district_key,lat,lng) "
-            "VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", [(org[0], *r) for r in sorted(rows)],
+            "INSERT INTO gis_addresses(organization_id,address,district,address_key,canonical_key,district_key,district_group,district_source,lat,lng) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", [(org[0], *r) for r in sorted(rows)],
         )
         report["stored"] = db.execute("SELECT COUNT(*) FROM gis_addresses WHERE organization_id=?", org).fetchone()[0]
     return report

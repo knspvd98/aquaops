@@ -2,7 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { DEFAULT_ORGANIZATION, openDatabase } = require('../db');
 const { hashPassword } = require('../security');
 const { DEFAULT_CATEGORIES } = require('../domains/categories');
-const { normalizeAddressKey } = require('../domains/duplicate-detection');
+const { canonicalAddressKey, normalizeAddressKey } = require('../gis/address-match');
 const { importRudnyCatalogForOrganization } = require('../gis/routes');
 
 function importRudnyCatalogIntoDb(db, organizationId) {
@@ -554,6 +554,23 @@ function seedRudnyOperationalWorkspace(db, options = {}) {
         'Согласовать с главным инженером график замены участка ДУ250 по ул. Ленина.',
         'acknowledged', iso(-240), iso(-235)
       );
+      // Backfill canonical_address_key on all seeded operational records for exact indexed 360° matching
+      for (const [table, idCol, addrCol] of [
+        ['work_orders', 'id', 'address'],
+        ['incidents', 'id', 'address'],
+        ['outages', 'id', 'address'],
+        ['outage_addresses', 'id', 'address'],
+        ['network_assets', 'id', 'address'],
+        ['service_accounts', 'id', 'service_address'],
+        ['comm_threads', 'id', 'participant_address']
+      ]) {
+        const rows = db.prepare(`SELECT ${idCol} AS rid, ${addrCol} AS addr FROM ${table} WHERE canonical_address_key = ''`).all();
+        const upd = db.prepare(`UPDATE ${table} SET canonical_address_key = ? WHERE ${idCol} = ?`);
+        for (const r of rows) {
+          const key = canonicalAddressKey(r.addr);
+          if (key) upd.run(key, r.rid);
+        }
+      }
     }
   }).immediate();
 
