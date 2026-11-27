@@ -3,7 +3,7 @@ const { STAFF_ROLES } = require('../lib/context');
 const serialize = require('../serializers');
 const validate = require('../validation');
 
-function registerMessagingRoutes(app, ctx) {
+function registerMessagingRoutes(app, ctx, hooks = {}) {
   const {
     db,
     authenticate,
@@ -248,6 +248,9 @@ function registerMessagingRoutes(app, ctx) {
         `).run(assignedStaffId, now, thread.id);
       });
       transaction();
+      if (typeof hooks.onSupportMessage === 'function') {
+        hooks.onSupportMessage(req.user.organization_id);
+      }
       writeAudit('support_thread', thread.id, req.user.id, 'message_sent');
       const supportTargets = new Set([thread.resident_id]);
       db.prepare(`

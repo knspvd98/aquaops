@@ -93,11 +93,20 @@ function createApp(options = {}) {
   registerReportLog(app, db, ctx.authenticate, ctx.requireStaff, ctx.writeAudit);
   registerCrewRoutes(app, ctx);
   registerServiceAccountRoutes(app, ctx);
-  registerAssetRoutes(app, ctx);
+  const pmService = registerAssetRoutes(app, ctx, {
+    disableAutonomousPmScheduler: options.disableAutonomousPmScheduler
+  });
   registerAnalyticsRoutes(app, ctx);
   registerWorkOrderRoutes(app, ctx);
-  registerMessagingRoutes(app, ctx);
-  registerTelegramAndCommunicationRoutes(app, ctx);
+  const telegramService = registerTelegramAndCommunicationRoutes(app, ctx, {
+    telegramApi: options.telegramApi,
+    telegramFileFetcher: options.telegramFileFetcher,
+    disableAutonomousPolling: options.disableAutonomousPolling,
+    allowLocalWebhookUrl: options.allowLocalWebhookUrl
+  });
+  registerMessagingRoutes(app, ctx, {
+    onSupportMessage: (orgId) => telegramService.syncSupportThreadsForOrg(orgId)
+  });
   registerShiftRoutes(app, ctx);
 
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }));
@@ -122,6 +131,12 @@ function createApp(options = {}) {
   });
 
   app.locals.db = db;
+  app.locals.telegramService = telegramService;
+  app.locals.pmService = pmService;
+  app.locals.closeBackgroundWorkers = () => {
+    telegramService.stop();
+    pmService.stop();
+  };
   return app;
 }
 
