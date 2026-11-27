@@ -1,3 +1,4 @@
+const { initializeInsertedOrder } = require('../lib/workflow');
 const { randomUUID } = require('node:crypto');
 const serialize = require('../serializers');
 const validate = require('../validation');
@@ -181,12 +182,9 @@ function registerAssetRoutes(app, ctx, options = {}) {
           sched.asset_id, sched.id, plannedDate, plannedStartIso, dueIso
         );
 
-        const checklist = serialize.parseJsonArray(sched.checklist_json);
-        checklist.forEach((label, idx) => {
-          db.prepare(`
-            INSERT INTO work_order_checklist (id, work_order_id, organization_id, label, completed, sort_order, created_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?)
-          `).run(randomUUID(), woId, organizationId, String(label).slice(0, 200), idx, now);
+        initializeInsertedOrder(db, organizationId, woId, {
+          preservePriority: true, preserveType: true, allowUnassigned: true,
+          checklist: serialize.parseJsonArray(sched.checklist_json)
         });
 
         db.prepare(`

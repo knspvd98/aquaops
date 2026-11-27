@@ -59,6 +59,7 @@ function registerAdminRoutes(app, ctx) {
       const masterName = validate.optionalText(req.body.masterName, 120);
       const specialization = CREW_SPECIALIZATIONS.has(req.body.specialization) ? req.body.specialization : 'water_supply';
       const equipment = sanitizeStringArray(req.body.equipment, 25, 80);
+      const skills = sanitizeStringArray(req.body.skills, 25, 80);
       const serviceDistricts = sanitizeStringArray(req.body.serviceDistricts, 40, 120);
       const vehicle = validate.optionalText(req.body.vehicle, 80);
       const status = ['available', 'assigned', 'en_route', 'on_site', 'offline'].includes(req.body.status)
@@ -83,11 +84,11 @@ function registerAdminRoutes(app, ctx) {
       db.prepare(`
         INSERT INTO crews (
           id, name, lead, master_name, specialization, equipment_json, service_districts_json,
-          vehicle, status, members, shift_name, shift_start, shift_end, home_district, territory_id, department, updated_at, organization_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          vehicle, status, members, shift_name, shift_start, shift_end, home_district, territory_id, department, updated_at, organization_id, skills_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, name, lead, masterName, specialization, JSON.stringify(equipment), JSON.stringify(serviceDistricts),
-        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, territoryId, department, now, req.user.organization_id
+        vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, territoryId, department, now, req.user.organization_id, JSON.stringify(skills)
       );
       writeAudit('crew', id, req.user.id, 'created', { name, vehicle, specialization });
       res.status(201).json(serialize.crew(db.prepare('SELECT * FROM crews WHERE id = ?').get(id)));
@@ -111,6 +112,7 @@ function registerAdminRoutes(app, ctx) {
       const equipmentJson = req.body.equipment === undefined
         ? (existing.equipment_json || '[]')
         : JSON.stringify(sanitizeStringArray(req.body.equipment, 25, 80));
+      const skillsJson = req.body.skills === undefined ? existing.skills_json : JSON.stringify(sanitizeStringArray(req.body.skills, 25, 80));
       const serviceDistrictsJson = req.body.serviceDistricts === undefined
         ? (existing.service_districts_json || '[]')
         : JSON.stringify(sanitizeStringArray(req.body.serviceDistricts, 40, 120));
@@ -137,12 +139,12 @@ function registerAdminRoutes(app, ctx) {
       const now = new Date().toISOString();
       db.prepare(`
         UPDATE crews SET name = ?, lead = ?, master_name = ?, specialization = ?,
-          equipment_json = ?, service_districts_json = ?,
+          equipment_json = ?, service_districts_json = ?, skills_json = ?,
           vehicle = ?, status = ?, members = ?,
           shift_name = ?, shift_start = ?, shift_end = ?, home_district = ?, territory_id = ?, department = ?, updated_at = ?
         WHERE id = ? AND organization_id = ?
       `).run(
-        name, lead, masterName, specialization, equipmentJson, serviceDistrictsJson,
+        name, lead, masterName, specialization, equipmentJson, serviceDistrictsJson, skillsJson,
         vehicle, status, members, shiftName, shiftStart, shiftEnd, homeDistrict, territoryId, department, now, existing.id, req.user.organization_id
       );
       writeAudit('crew', existing.id, req.user.id, 'updated', { status, members, specialization });

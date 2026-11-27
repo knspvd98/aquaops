@@ -1759,8 +1759,27 @@ export async function getWorkflowTemplates(includeAll = false) {
   return apiFetch(`/api/workflow-templates${includeAll ? '?all=true' : ''}`);
 }
 
-export async function createWorkflowTemplate(payload) {
-  return apiFetch('/api/admin/workflow-templates', { method: 'POST', body: JSON.stringify(payload) });
+export async function saveWorkflowTemplate(payload, id = '') {
+  const suffix = id ? '/' + encodeURIComponent(id) : '';
+  return apiFetch('/api/admin/workflow-templates' + suffix, {
+    method: id ? 'PATCH' : 'POST', body: JSON.stringify(payload)
+  });
+}
+
+export async function applyWorkflowTemplate(orderId, templateId, expectedRevision) {
+  return apiFetch(`/api/work-orders/${encodeURIComponent(orderId)}/apply-template`, {
+    method: 'POST', body: JSON.stringify({ templateId, expectedRevision })
+  });
+}
+
+export async function getWorkflowQueue(history = false) {
+  return apiFetch(`/api/workflow-queue?history=${history}`);
+}
+
+export async function acknowledgeEscalation(id, note) {
+  return apiFetch(`/api/workflow-queue/escalations/${encodeURIComponent(id)}/acknowledge`, {
+    method: 'POST', body: JSON.stringify({ note })
+  });
 }
 
 export async function deleteWorkflowTemplate(id) {
@@ -1785,6 +1804,12 @@ export async function updateCommProvider(channel, payload) {
   return apiFetch(`/api/admin/communications/providers/${encodeURIComponent(channel)}`, {
     method: 'PUT',
     body: JSON.stringify(payload)
+  });
+}
+
+export async function retryCommProviderDelivery(channel, messageId) {
+  return apiFetch(`/api/communications/providers/${encodeURIComponent(channel)}/outbox/${encodeURIComponent(messageId)}/retry`, {
+    method: 'POST'
   });
 }
 

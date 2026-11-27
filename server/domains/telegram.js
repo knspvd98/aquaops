@@ -1,3 +1,4 @@
+const { initializeInsertedOrder } = require('../lib/workflow');
 const {
   randomUUID,
   timingSafeEqual
@@ -7,6 +8,7 @@ const path = require('node:path');
 const validate = require('../validation');
 const { encryptSecret, decryptSecret } = require('../lib/integration-secrets');
 const { canonicalAddressKey } = require('../gis/address-match');
+const { getExternalThreadProvider, relayEnabled } = require('./comm-providers');
 
 const MAX_OUTBOX_ATTEMPTS = 8;
 const CLAIM_LEASE_MS = 60_000;
@@ -76,6 +78,7 @@ function serializeThread(row, linked = {}) {
     id: row.id,
     channel: row.channel,
     externalChatId: row.external_chat_id || '',
+    externalProvider: getExternalThreadProvider(row),
     supportThreadId: row.support_thread_id || '',
     residentUserId: row.resident_user_id || '',
     participantName: row.participant_name,
@@ -935,6 +938,9 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
       const participantAddress = validate.optionalText(body.participantAddress, 240);
       const initialBody = validate.optionalText(body.initialMessage, 4000);
       const externalChatId = validate.optionalText(body.externalChatId, 80);
+      if (getExternalThreadProvider({ channel, external_chat_id: externalChatId })) {
+        return res.status(400).json({ error: 'Relay identities must come from a connected provider.' });
+      }
       const now = new Date().toISOString();
       const threadId = randomUUID();
 
@@ -1000,6 +1006,7 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
     let shouldFlushTelegram = false;
 
     if (visibility === 'external') {
+      const providerChannel = getExternalThreadProvider(thread);
       if (thread.channel === 'telegram') {
         const cfg = getConfigRow(actor.organization_id);
         const token = readBotToken(cfg);
@@ -1015,6 +1022,13 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
           deliveryPhase = 'local_only';
           deliveryError = 'Telegram bot token not configured; reply queued locally until connected.';
         }
+      } else if (providerChannel) {
+        const provider = db.prepare('SELECT * FROM communication_providers WHERE organization_id = ? AND channel = ?')
+          .get(actor.organization_id, providerChannel);
+        const ready = relayEnabled(provider) && Boolean(provider.secret_enc);
+        deliveryStatus = ready ? 'queued' : 'failed';
+        deliveryPhase = ready ? 'queued' : 'failed';
+        deliveryError = ready ? '' : 'Configure this provider’s delivery relay to send the reply.';
       } else if (thread.support_thread_id) {
         // Real delivery to resident mobile app via support_messages!
         supportMessageId = randomUUID();
@@ -1170,6 +1184,9 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
           thread.participant_name, thread.participant_phone, priority, source, thread.id,
           coords.latitude, coords.longitude, req.user.id, now, now, req.user.organization_id
         );
+        initializeInsertedOrder(db, req.user.organization_id, woId, {
+          preservePriority: body.priority !== undefined
+        });
         db.prepare(`
           UPDATE comm_threads SET linked_work_order_id = ?, participant_address = ?, canonical_address_key = ?, updated_at = ?
           WHERE id = ?

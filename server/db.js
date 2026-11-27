@@ -1205,6 +1205,55 @@ function applyVersionedMigrations(db) {
     })();
     version = 19;
   }
+  if (version < 20) {
+    const migrateWorkflow = db.transaction(() => {
+      db.exec(`
+        ALTER TABLE organization_categories ADD COLUMN default_checklist_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE work_order_templates ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE work_order_templates ADD COLUMN required_skills_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE work_order_templates ADD COLUMN required_materials_json TEXT NOT NULL DEFAULT '[]';
+        CREATE UNIQUE INDEX work_order_template_automatic_category
+          ON work_order_templates(organization_id, category_id)
+          WHERE automatic = 1 AND active = 1 AND category_id IS NOT NULL;
+        ALTER TABLE crews ADD COLUMN skills_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE work_orders ADD COLUMN workflow_template_id TEXT REFERENCES work_order_templates(id) ON DELETE SET NULL;
+        ALTER TABLE work_orders ADD COLUMN workflow_template_name TEXT NOT NULL DEFAULT '';
+        ALTER TABLE work_orders ADD COLUMN required_skills_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE work_orders ADD COLUMN required_materials_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE work_orders ADD COLUMN workflow_approval_required INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE work_orders ADD COLUMN template_approval_required INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE work_orders ADD COLUMN workflow_sla_managed INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE work_orders ADD COLUMN escalation_minutes_override INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE work_orders ADD COLUMN escalation_due_at TEXT NOT NULL DEFAULT '';
+        ALTER TABLE work_orders ADD COLUMN crew_accepted_at TEXT;
+        ALTER TABLE work_orders ADD COLUMN crew_accepted_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+
+        CREATE TABLE work_order_escalations (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          work_order_id TEXT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+          stage TEXT NOT NULL CHECK (stage IN ('threshold', 'sla_breach')),
+          target_role TEXT NOT NULL CHECK (target_role IN ('dispatcher', 'supervisor', 'admin')),
+          deadline_at TEXT NOT NULL,
+          raised_at TEXT NOT NULL,
+          acknowledged_at TEXT,
+          acknowledged_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          acknowledgement TEXT NOT NULL DEFAULT '',
+          UNIQUE (work_order_id, stage)
+        );
+        CREATE INDEX work_order_workflow_escalations ON work_order_escalations(organization_id, acknowledged_at, raised_at);
+        CREATE INDEX work_order_workflow_threshold ON work_orders(escalation_due_at)
+          WHERE escalation_due_at <> '' AND status NOT IN ('resolved', 'closed');
+        CREATE INDEX work_order_workflow_sla ON work_orders(due_at)
+          WHERE due_at <> '' AND status NOT IN ('resolved', 'closed');
+        CREATE INDEX work_order_workflow_review ON work_orders(organization_id, resolved_at)
+          WHERE status = 'resolved' AND supervisor_review_status = 'pending';
+      `);
+      db.prepare('INSERT INTO schema_migrations VALUES (20, ?, ?)')
+        .run('work order workflow execution, crew acceptance and escalation history', now);
+    });
+    migrateWorkflow.immediate();
+  }
 }
 
 function migrate(db) {

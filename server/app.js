@@ -24,6 +24,7 @@ const { registerShiftRoutes } = require('./domains/shifts');
 const { registerCategoryAndAuditRoutes } = require('./domains/categories');
 const { registerTerritoryAndWorkflowRoutes } = require('./domains/territories');
 const { registerCommProviderRoutes } = require('./domains/comm-providers');
+const { registerWorkflowQueue } = require('./domains/workflow-queue');
 
 function createApp(options = {}) {
   const db = options.db || openDatabase(options.databasePath);
@@ -109,6 +110,7 @@ function createApp(options = {}) {
   });
   registerAnalyticsRoutes(app, ctx);
   registerWorkOrderRoutes(app, ctx);
+  const workflowService = registerWorkflowQueue(app, ctx, { disabled: options.disableWorkflowScheduler });
   const telegramService = registerTelegramAndCommunicationRoutes(app, ctx, {
     telegramApi: options.telegramApi,
     telegramFileFetcher: options.telegramFileFetcher,
@@ -144,8 +146,10 @@ function createApp(options = {}) {
   app.locals.db = db;
   app.locals.telegramService = telegramService;
   app.locals.pmService = pmService;
+  app.locals.workflowService = workflowService;
   app.locals.closeBackgroundWorkers = () => {
     pmService.stop();
+    workflowService.stop();
     return telegramService.stop();
   };
   app.locals.closeDatabase = async () => {

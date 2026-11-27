@@ -100,13 +100,24 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await category.locator('[name=nameRu]').fill('Утечка на задвижке');
     await category.locator('[name=defaultPriority]').selectOption('high');
     await category.locator('[name=slaMinutes]').fill('95');
+    await category.locator('[name=defaultChecklist]').fill('Verify the service valve location');
     await category.locator('[type=submit]').click();
     await page.locator('#admin-categories-body').getByText('Service valve leak').waitFor();
 
     const policy = page.locator('#admin-policy-form');
     await policy.locator('[name=assignmentRule]').selectOption('manual');
+    await policy.locator('[name=approval][value=high]').check();
     await policy.locator('[type=submit]').click();
     await page.locator('#toast').getByText(/policy/i).waitFor();
+    const template = page.locator('#admin-template-form');
+    await template.locator('[name=name]').fill('Service valve field procedure');
+    await template.locator('[name=categoryId]').selectOption({ label: 'Service valve leak' });
+    await template.locator('[name=defaultPriority]').selectOption('high');
+    await template.locator('[name=automatic]').check();
+    await template.locator('[name=checklist]').fill('Check isolation and service pressure');
+    await template.locator('[name=requiredMaterials]').fill('Service valve gasket');
+    await template.locator('[type=submit]').click();
+    await page.locator('#admin-templates-list').getByText('Service valve field procedure').waitFor();
 
     const emailProvider = page.locator('[data-prov-toggle=email]');
     await emailProvider.click();
@@ -157,6 +168,15 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await page.locator('#toast').getByText(/Alpine Response dispatched/).waitFor();
     const [savedOrder] = await (await sessionRequest('/api/work-orders')).json();
     assert.equal(Math.round((Date.parse(savedOrder.dueAt) - Date.parse(savedOrder.createdAt)) / 60_000), 95);
+    assert.equal(savedOrder.workflowTemplateName, 'Service valve field procedure');
+    assert.equal(savedOrder.approvalRequired, true);
+    assert.deepEqual(savedOrder.requiredMaterials, ['Service valve gasket']);
+    const steps = await (await sessionRequest('/api/work-orders/' + savedOrder.id + '/checklist')).json();
+    assert.deepEqual(steps.map(({ label }) => label), ['Verify the service valve location', 'Check isolation and service pressure']);
+    await page.locator('[data-view=workOrders]').click();
+    await page.locator('[data-workflow-queue]').click();
+    await page.locator('#workflow-queue-dialog').getByText('No work orders awaiting review.').waitFor();
+    await page.locator('[data-close=workflow-queue-dialog]').click();
     const suggestion = await sessionRequest('/api/work-orders/' + savedOrder.id + '/assignment-suggestion');
     assert.equal((await suggestion.json()).reason, 'manual_policy');
 

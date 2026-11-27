@@ -1,5 +1,7 @@
 import L from 'leaflet';
+import { localDateTime, localDateTimeToIso } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
+import { formatOrgDateTime } from './i18n.js';
 import {
   INCIDENT_STATUS_LABELS,
   PRIORITIES,
@@ -202,10 +204,7 @@ function el(tag, text, className) {
 }
 
 function toDateTimeLocal(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  return localDateTime(value, appConfig.timezone);
 }
 
 export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutated, onToast }) {
@@ -365,7 +364,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
           const row = el('div', undefined, 'incident-address-row');
           row.append(el('span', [a.district, a.address].filter(Boolean).join(' · ')));
           if (a.restoredAt) {
-            row.append(el('span', `Restored ${new Date(a.restoredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, 'status-pill status-pill--resolved'));
+            row.append(el('span', `Restored ${formatOrgDateTime(a.restoredAt, appConfig.timezone)}`, 'status-pill status-pill--resolved'));
           } else if (!isTerminal && o.status !== 'cancelled') {
             const btn = el('button', 'Restore address', 'button button--secondary button--sm');
             btn.type = 'button';
@@ -460,7 +459,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
         const row = el('div', undefined, 'incident-address-row');
         const info = el('div');
         info.append(
-          el('strong', `${h.author} · ${new Date(h.time).toLocaleString()}`),
+          el('strong', `${h.author} · ${formatOrgDateTime(h.time, appConfig.timezone)}`),
           el('div', h.body)
         );
         row.append(info);
@@ -489,7 +488,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
         const detailText = ev.details?.to ? `${ev.details.from} → ${ev.details.to}` : ev.details?.address || ev.details?.reference || '';
         item.append(
           el('strong', `${ev.action.replaceAll('_', ' ')}${detailText ? ` (${detailText})` : ''}`),
-          el('small', `${ev.actor?.displayName || 'System'} · ${new Date(ev.createdAt).toLocaleString()}`)
+          el('small', `${ev.actor?.displayName || 'System'} · ${formatOrgDateTime(ev.createdAt, appConfig.timezone)}`)
         );
         return item;
       }));
@@ -554,10 +553,10 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
       priority: q('#inc-filter-priority').value,
       assignee: q('#inc-filter-assignee').value,
       q: q('#inc-search').value.trim(),
-      from: q('#inc-filter-from').value ? new Date(q('#inc-filter-from').value).toISOString() : '',
       order: contextOrderId
     };
     try {
+      params.from = localDateTimeToIso(q('#inc-filter-from').value, appConfig.timezone);
       const data = await getIncidentsList(params);
       incidents = data.items || [];
       districts = data.districts || [];
@@ -652,12 +651,17 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
   metaForm.onsubmit = (e) => {
     e.preventDefault();
     if (!current) return;
-    metaDirty = false;
     const data = Object.fromEntries(new FormData(metaForm));
+    try {
+      data.estimatedResolutionAt = localDateTimeToIso(data.estimatedResolutionAt, appConfig.timezone, current.estimatedResolutionAt);
+    } catch (error) {
+      statusMsg.textContent = error.message;
+      return;
+    }
+    metaDirty = false;
     void runMutation(current.id, {
       action: 'update',
-      ...data,
-      estimatedResolutionAt: data.estimatedResolutionAt ? new Date(data.estimatedResolutionAt).toISOString() : ''
+      ...data
     });
   };
 
@@ -665,6 +669,12 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     e.preventDefault();
     if (!current) return;
     const data = Object.fromEntries(new FormData(outageForm));
+    try {
+      data.estimatedRestoreAt = localDateTimeToIso(data.estimatedRestoreAt, appConfig.timezone);
+    } catch (error) {
+      statusMsg.textContent = error.message;
+      return;
+    }
     const addresses = String(data.addresses || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     void runMutation(current.id, {
       action: 'outage',
@@ -672,7 +682,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
       outageType: data.outageType,
       district: data.district,
       addresses,
-      estimatedRestoreAt: data.estimatedRestoreAt ? new Date(data.estimatedRestoreAt).toISOString() : '',
+      estimatedRestoreAt: data.estimatedRestoreAt,
       reason: data.reason
     }, outageForm);
   };

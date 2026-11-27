@@ -4,6 +4,7 @@ const { DEFAULT_ORGANIZATION } = require('../db');
 const { createSessionToken, hashToken } = require('../security');
 const serialize = require('../serializers');
 const validate = require('../validation');
+const { missingSkills } = require('./workflow');
 
 const STAFF_ROLES = new Set(['dispatcher', 'supervisor', 'admin']);
 const SESSION_HOURS = 12;
@@ -95,20 +96,30 @@ function normalizeWorkflowPolicy(raw = {}) {
   const allowedRoles = new Set(['dispatcher', 'supervisor', 'admin']);
   const allowedAssign = new Set(['manual', 'workload', 'territory_and_specialization']);
   const approvalList = Array.isArray(src.requireSupervisorApprovalFor)
-    ? [...new Set(src.requireSupervisorApprovalFor.map((v) => String(v || '').trim()).filter((v) => allowedPriorities.has(v) || v === 'preventive' || v === 'emergency'))]
-    : ['critical'];
+    ? [...new Set(src.requireSupervisorApprovalFor.map((v) => String(v || '').trim()).filter((v) => allowedPriorities.has(v) || validate.WORK_TYPES.has(v)))]
+    : [];
   const escRaw = src.escalationRules && typeof src.escalationRules === 'object' ? src.escalationRules : {};
-  const critMin = Math.max(15, Math.min(10080, Number(escRaw.criticalMinutes ?? 60) || 60));
-  const highMin = Math.max(30, Math.min(20160, Number(escRaw.highMinutes ?? 240) || 240));
+  const minutes = (field, fallback, max) => {
+    const value = Number(escRaw[field] ?? fallback);
+    if (!Number.isInteger(value) || value < 0 || value > max) {
+      throw new Error(`${field} must be a whole number from 0 to ${max}.`);
+    }
+    return value;
+  };
   const slaRaw = src.prioritySlaMinutes && typeof src.prioritySlaMinutes === 'object' ? src.prioritySlaMinutes : {};
   return {
     requireSupervisorApprovalFor: approvalList,
     assignmentRule: allowedAssign.has(src.assignmentRule) ? src.assignmentRule : 'territory_and_specialization',
     escalationRules: {
-      criticalMinutes: critMin,
-      highMinutes: highMin,
+      enabled: escRaw.enabled !== false,
+      slaBreach: escRaw.slaBreach !== false,
+      criticalMinutes: minutes('criticalMinutes', 60, 10080),
+      highMinutes: minutes('highMinutes', 240, 20160),
+      normalMinutes: minutes('normalMinutes', 0, 43200),
+      lowMinutes: minutes('lowMinutes', 0, 86400),
       escalateToRole: allowedRoles.has(escRaw.escalateToRole) ? escRaw.escalateToRole : 'supervisor'
     },
+    slaClock: src.slaClock === 'working' ? 'working' : 'elapsed',
     prioritySlaMinutes: {
       critical: Math.max(15, Math.min(10080, Number(slaRaw.critical ?? 60) || 60)),
       high: Math.max(30, Math.min(20160, Number(slaRaw.high ?? 240) || 240)),
@@ -116,6 +127,28 @@ function normalizeWorkflowPolicy(raw = {}) {
       low: Math.max(120, Math.min(86400, Number(slaRaw.low ?? 2880) || 2880))
     }
   };
+}
+
+function normalizeWorkingCalendar(calendar) {
+  const src = calendar && typeof calendar === 'object' ? calendar : {};
+  const days = Array.isArray(src.days) ? [...new Set(src.days)] : [1, 2, 3, 4, 5];
+  if (!days.length || days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) {
+    throw new Error('Working calendar must have at least one valid day.');
+  }
+  const start = src.start ?? '08:00';
+  const end = src.end ?? '17:00';
+  if (![start, end].every((time) => typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))) {
+    throw new Error('Working calendar hours must use HH:mm.');
+  }
+  const closedDates = Array.isArray(src.closedDates) ? [...new Set(src.closedDates)] : [];
+  if (closedDates.length > 366 || closedDates.some((day) => {
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return true;
+    const date = new Date(day + 'T00:00:00Z');
+    return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day;
+  })) {
+    throw new Error('Calendar closures must contain up to 366 valid dates (YYYY-MM-DD).');
+  }
+  return { days: days.sort((a, b) => a - b), start, end, closedDates: closedDates.sort() };
 }
 
 function normalizeWorkspaceSettings(input) {
@@ -174,6 +207,7 @@ function normalizeWorkspaceSettings(input) {
     addressFormat,
     servicesEnabled,
     workingHours,
+    workingCalendar: normalizeWorkingCalendar(input.workingCalendar),
     terminology,
     tileUrl,
     tileAttribution: validate.optionalText(input.tileAttribution || input.mapProvider?.attribution, 200) || '© OpenStreetMap contributors',
@@ -390,7 +424,7 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
       }).catch(() => {});
   }
 
-  function notifyUser(userId, kind, title, body, entityType = '', entityId = '', actorId = '') {
+  function notifyUser(userId, kind, title, body, entityType = '', entityId = '', actorId = '', { push = true } = {}) {
     if (!userId || userId === actorId) return false;
     const user = db.prepare('SELECT account_status FROM users WHERE id = ?').get(userId);
     if (!user || (user.account_status || 'active') !== 'active') return false;
@@ -410,7 +444,7 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
         SELECT id FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 500
       )
     `).run(userId, userId);
-    dispatchPushNotifications(userId, title, body, entityType, entityId);
+    if (push) dispatchPushNotifications(userId, title, body, entityType, entityId);
     return true;
   }
 
@@ -487,7 +521,7 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
     const statusPenalty = { available: 0, assigned: 12, en_route: 24, on_site: 38 };
     const woDomain = workOrder.service_domain || (/sewer|канализ|засор|люк/i.test(`${workOrder.category} ${workOrder.description}`) ? 'sewer' : 'water_supply');
     const woDistrict = String(workOrder.district || '').trim().toLowerCase();
-    const candidates = crews.map((crew) => {
+    const candidates = crews.filter((crew) => !missingSkills(workOrder, crew).length).map((crew) => {
       const activeAssignments = db.prepare(`
         SELECT COUNT(*) AS count FROM work_orders
         WHERE organization_id = ? AND assigned_crew_id = ? AND status NOT IN ('resolved', 'closed')
@@ -548,9 +582,13 @@ function createContext(db, { attachmentDirectory, attachmentUpload }) {
       const now = new Date().toISOString();
       const rev = expectedRevision ?? workOrder.revision;
       const result = db.prepare(`
-        UPDATE work_orders SET assigned_crew_id = ?, status = ?, updated_at = ?
+        UPDATE work_orders SET
+          crew_accepted_at = CASE WHEN assigned_crew_id IS ? THEN crew_accepted_at END,
+          crew_accepted_by = CASE WHEN assigned_crew_id IS ? THEN crew_accepted_by END,
+          assigned_crew_id = ?, status = ?, updated_at = ?
         WHERE id = ? AND organization_id = ? AND revision = ?
-      `).run(recommendation.crew.id, nextStatus, now, workOrder.id, workOrder.organization_id, rev);
+      `).run(recommendation.crew.id, recommendation.crew.id, recommendation.crew.id, nextStatus, now,
+        workOrder.id, workOrder.organization_id, rev);
       if (result.changes !== 1) return { conflict: true };
       db.prepare(`
         UPDATE crews SET status = CASE WHEN status = 'available' THEN 'assigned' ELSE status END,
@@ -684,6 +722,7 @@ module.exports = {
   distanceKilometers,
   median,
   normalizeWorkflowPolicy,
+  normalizeWorkingCalendar,
   normalizeWorkspaceSettings,
   safeDownloadName,
   seedCrews,

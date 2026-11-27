@@ -1,5 +1,7 @@
 const { median } = require('../lib/context');
 const { normalizeAddressKey } = require('./duplicate-detection');
+const { getRegionalSettings } = require('../lib/workflow');
+const { localDateTime, localDayStart } = require('../lib/regional.mjs');
 const serialize = require('../serializers');
 
 const DEFAULT_SLA_MINUTES = Object.freeze({ critical: 60, high: 240, normal: 1440, low: 2880 });
@@ -31,10 +33,10 @@ function registerAnalyticsRoutes(app, ctx) {
     return map;
   }
 
-  function slaTargetForOrder(order, categorySlaMap) {
+  function slaTargetForOrder(order, categorySlaMap, prioritySla) {
     const byCategory = categorySlaMap.get(String(order.category || '').toLowerCase());
     if (Number.isFinite(byCategory) && byCategory > 0) return byCategory;
-    return DEFAULT_SLA_MINUTES[order.priority] || 1440;
+    return prioritySla[order.priority] || prioritySla.normal;
   }
 
   function filterOrders(rawOrders, query) {
@@ -55,12 +57,17 @@ function registerAnalyticsRoutes(app, ctx) {
     const requestedDays = Number(query.days);
     const days = allowedDays.has(requestedDays) ? requestedDays : 30;
     const now = new Date();
-    const from = query.from && !Number.isNaN(new Date(query.from).getTime())
-      ? new Date(query.from)
-      : new Date(now.getTime() - days * 86_400_000);
+    const settings = getRegionalSettings(db, organizationId);
+    const timeZone = settings.timezone || 'UTC';
+    const localDay = (timestamp) => localDateTime(timestamp, timeZone).slice(0, 10);
     const to = query.to && !Number.isNaN(new Date(query.to).getTime())
       ? new Date(query.to)
       : now;
+    const lastDay = Date.parse(localDay(to) + 'T00:00Z');
+    const defaultStart = new Date(lastDay - (days - 1) * 86_400_000).toISOString().slice(0, 10);
+    const from = query.from && !Number.isNaN(new Date(query.from).getTime())
+      ? new Date(query.from)
+      : localDayStart(defaultStart, timeZone);
     const spanMs = Math.max(86_400_000, to.getTime() - from.getTime());
     const prevFromIso = new Date(from.getTime() - spanMs).toISOString();
     const fromIso = from.toISOString();
@@ -71,6 +78,11 @@ function registerAnalyticsRoutes(app, ctx) {
     const domainFilter = ['water_supply', 'sewer', 'general'].includes(query.serviceDomain) ? query.serviceDomain : '';
 
     const categorySlaMap = loadCategorySlaMap(organizationId);
+    const prioritySla = { ...DEFAULT_SLA_MINUTES, ...settings.workflowPolicy?.prioritySlaMinutes };
+    const deadlineForOrder = (item) => item.due_at
+      ? Date.parse(item.due_at)
+      : Date.parse(item.created_at) + slaTargetForOrder(item, categorySlaMap, prioritySla) * 60_000;
+    const withinSla = (item) => Date.parse(item.resolved_at || item.updated_at) <= deadlineForOrder(item);
 
     const rawOrders = db.prepare(`
       SELECT work_orders.*,
@@ -95,13 +107,7 @@ function registerAnalyticsRoutes(app, ctx) {
       return ['resolved', 'closed'].includes(item.status) && completionTs >= prevFromIso && completionTs < fromIso;
     });
 
-    const isOverdueOrder = (item) => {
-      const target = slaTargetForOrder(item, categorySlaMap);
-      const deadline = item.due_at
-        ? new Date(item.due_at).getTime()
-        : new Date(item.created_at).getTime() + target * 60_000;
-      return Number.isFinite(deadline) && now.getTime() > deadline;
-    };
+    const isOverdueOrder = (item) => now.getTime() > deadlineForOrder(item);
     const backlog = allOrders.filter((item) => !['resolved', 'closed'].includes(item.status));
     const overdueWorkOrders = backlog.filter(isOverdueOrder);
 
@@ -115,44 +121,37 @@ function registerAnalyticsRoutes(app, ctx) {
       .filter((value) => Number.isFinite(value) && value >= 0);
 
     const resolvedCohort = periodOrders.filter((item) => ['resolved', 'closed'].includes(item.status));
-    const resolvedWithinSla = resolvedCohort.filter((item) => {
-      const elapsed = (new Date(item.resolved_at || item.updated_at) - new Date(item.created_at)) / 60_000;
-      return elapsed <= slaTargetForOrder(item, categorySlaMap);
-    }).length;
+    const resolvedWithinSla = resolvedCohort.filter(withinSla).length;
 
     const prevResolvedCohort = prevOrders.filter((item) => ['resolved', 'closed'].includes(item.status));
-    const prevWithinSla = prevResolvedCohort.filter((item) => {
-      const elapsed = (new Date(item.resolved_at || item.updated_at) - new Date(item.created_at)) / 60_000;
-      return elapsed <= slaTargetForOrder(item, categorySlaMap);
-    }).length;
+    const prevWithinSla = prevResolvedCohort.filter(withinSla).length;
 
     const dailyMap = new Map();
-    const spanDays = Math.max(1, Math.min(90, Math.ceil((to.getTime() - from.getTime()) / 86_400_000)));
+    const firstDay = Date.parse(localDay(from) + 'T00:00Z');
+    const spanDays = Math.max(1, Math.min(91, (lastDay - firstDay) / 86_400_000 + 1));
     for (let offset = spanDays - 1; offset >= 0; offset -= 1) {
-      const date = new Date(to.getTime() - offset * 86_400_000).toISOString().slice(0, 10);
+      const date = new Date(lastDay - offset * 86_400_000).toISOString().slice(0, 10);
       dailyMap.set(date, { date, received: 0, resolved: 0 });
     }
     periodOrders.forEach((item) => {
-      const bucket = dailyMap.get(item.created_at.slice(0, 10));
+      const bucket = dailyMap.get(localDay(item.created_at));
       if (bucket) bucket.received += 1;
     });
     resolvedInPeriod.forEach((item) => {
-      const bucket = dailyMap.get((item.resolved_at || item.updated_at).slice(0, 10));
+      const bucket = dailyMap.get(localDay(item.resolved_at || item.updated_at));
       if (bucket) bucket.resolved += 1;
     });
 
     const priorities = ['critical', 'high', 'normal', 'low'].map((priority) => {
       const cohort = periodOrders.filter((item) => item.priority === priority);
       const completed = cohort.filter((item) => ['resolved', 'closed'].includes(item.status));
-      const within = completed.filter((item) =>
-        (new Date(item.resolved_at || item.updated_at) - new Date(item.created_at)) / 60_000 <= slaTargetForOrder(item, categorySlaMap)
-      ).length;
+      const within = completed.filter(withinSla).length;
       const openBreaches = backlog.filter((item) =>
         item.priority === priority && isOverdueOrder(item)
       ).length;
       return {
         priority,
-        targetMinutes: DEFAULT_SLA_MINUTES[priority],
+        targetMinutes: prioritySla[priority],
         received: cohort.length,
         completed: completed.length,
         completedWithinTarget: within,

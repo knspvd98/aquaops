@@ -1,4 +1,7 @@
 import { apiFetch } from './auth-service.js';
+import { formatStructuredAddress } from '../../server/lib/regional.mjs';
+import { appConfig } from './config.js';
+import { t } from './i18n.js';
 
 export function attachAddressPicker(form) {
   const { address, latitude, longitude } = form.elements;
@@ -9,6 +12,7 @@ export function attachAddressPicker(form) {
   nearest.type = 'button';
   nearest.className = 'button button--ghost';
   nearest.textContent = 'Find address near coordinates';
+  nearest.dataset.i18n = 'gis.addressNearCoordinates';
   const results = document.createElement('div');
   results.setAttribute('aria-live', 'polite');
   panel.append(nearest, results);
@@ -27,12 +31,12 @@ export function attachAddressPicker(form) {
       if (sequence !== revision || !form.closest('dialog').open || panel.hidden) return;
       const rows = Array.isArray(data) ? data : data ? [data] : [];
       results.replaceChildren();
-      if (!rows.length) results.textContent = 'No matching catalog address. You can enter the address manually.';
+      if (!rows.length) results.textContent = t('gis.noCatalogMatch', 'No matching catalog address. You can enter the address manually.');
       for (const row of rows) {
         const choice = document.createElement('button');
         choice.type = 'button';
         choice.className = 'button button--secondary';
-        choice.textContent = [row.address, row.district, row.lat + ', ' + row.lng].join(' · ');
+        choice.textContent = [formatStructuredAddress(row, appConfig.addressFormat), row.district, row.lat + ', ' + row.lng].join(' · ');
         choice.onclick = () => {
           address.value = row.address;
           latitude.value = row.lat;

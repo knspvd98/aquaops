@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const serialize = require('../serializers');
 const validate = require('../validation');
-const { canonicalAddressKey, normalizeAddressKey } = require('../gis/address-match');
+const { canonicalAddressKey, normalizeAddressKey, parseCanonicalAddress } = require('../gis/address-match');
 
 const OUTAGE_TRANSITIONS = Object.freeze({
   scheduled: new Set(['scheduled', 'active', 'cancelled']),
@@ -163,6 +163,29 @@ function registerOutageRoutes(app, ctx) {
       LIMIT 1000
     `).all(req.user.organization_id);
     res.json(rows.map((row) => sanitizeOutageForRole(serialize.outage(row), req.user.role)));
+  });
+
+  app.get('/api/outages/for-address', authenticate, (req, res) => {
+    const parsed = parseCanonicalAddress(validate.optionalText(req.query.address, 200));
+    if (!parsed.hasHouseNumber || !parsed.canonicalKey) return res.json(null);
+    const matches = db.prepare(`
+      SELECT DISTINCT o.id FROM outages o
+      JOIN outage_addresses a ON a.outage_id = o.id
+      WHERE o.organization_id = ? AND o.status IN ('active', 'scheduled')
+        AND a.canonical_address_key = ? AND a.restored_at IS NULL
+      UNION
+      SELECT o.id FROM outages o
+      WHERE o.organization_id = ? AND o.status IN ('active', 'scheduled')
+        AND o.canonical_address_key = ?
+        AND NOT EXISTS (SELECT 1 FROM outage_addresses a WHERE a.outage_id = o.id)
+    `).all(req.user.organization_id, parsed.canonicalKey, req.user.organization_id, parsed.canonicalKey);
+    if (matches.length !== 1) return res.json(null);
+    const item = fetchOutageWithDetails(matches[0].id, req.user.organization_id);
+    res.json(item ? {
+      id: item.id, title: item.title, status: item.status,
+      reason: item.reason, address: req.query.address, waterTankerSchedule: item.waterTankerSchedule,
+      estimatedRestoreAt: item.estimatedRestoreAt, revisedRestoreAt: item.revisedRestoreAt
+    } : null);
   });
 
   app.get('/api/outages/:id', authenticate, (req, res) => {

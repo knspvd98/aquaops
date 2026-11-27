@@ -430,6 +430,40 @@ test('Universal Platform Acceptance Scenarios 1-12: onboarding, GIS import, mult
     });
     assert.equal(inboundEmail.status, 201);
 
+    const replyPath = `/api/communications/threads/${inboundEmail.body.threadId}/messages`;
+    const reply = await api(srv.baseUrl, replyPath, {
+      method: 'POST', token: alpineToken, body: { body: 'The utility is investigating.' }
+    });
+    assert.equal(reply.status, 201);
+    assert.equal(reply.body.deliveryStatus, 'failed');
+    const enabledRelay = await api(srv.baseUrl, '/api/admin/communications/providers/email', {
+      method: 'PUT', token: alpineToken, body: { enabled: true, mode: 'smtp_relay' }
+    });
+    const relayHeaders = { 'X-AquaOps-Webhook-Secret': 'alpine-email-secret-2026' };
+    const retryPath = '/api/communications/providers/email/outbox/' + reply.body.id + '/retry';
+    const retry = () => api(srv.baseUrl, retryPath, { method: 'POST', token: alpineToken });
+    const takeJobs = () => api(srv.baseUrl, enabledRelay.body.relayPath, { method: 'POST', headers: relayHeaders });
+    assert.equal((await retry()).body.deliveryStatus, 'queued');
+    const [claims, concurrent] = await Promise.all([takeJobs(), takeJobs()]);
+    const [delivery] = [...claims.body.items, ...concurrent.body.items];
+    assert.equal(claims.body.items.length + concurrent.body.items.length, 1);
+    assert.equal(delivery.id, reply.body.id);
+    const settle = (input, headers = relayHeaders) => api(srv.baseUrl,
+      `/api/webhooks/comm/alpine-water/email/outbox/${delivery.id}/settle`,
+      { method: 'POST', headers, body: input });
+    assert.equal((await settle({ result: 'sent', lease: delivery.lease }, {})).status, 401);
+    assert.equal((await settle({ result: 'sent', lease: 'stale' })).status, 409);
+    assert.equal((await settle({ result: 'retry', lease: delivery.lease })).body.phase, 'retry_scheduled');
+    assert.deepEqual((await takeJobs()).body.items, []);
+    srv.app.locals.db.prepare('UPDATE comm_messages SET next_retry_at = ? WHERE id = ?')
+      .run('2000-01-01T00:00:00.000Z', delivery.id);
+    const retryLease = (await takeJobs()).body.items[0];
+    assert.notEqual(retryLease.lease, delivery.lease);
+    assert.equal(retryLease.attempt, 2);
+    assert.equal((await settle({ result: 'sent', lease: retryLease.lease, remoteId: 'mail-102' })).body.deliveryStatus, 'sent');
+    assert.equal((await settle({ result: 'sent', lease: retryLease.lease })).status, 409);
+    assert.deepEqual((await takeJobs()).body.items, []);
+
     // Disable Email -> webhook cleanly rejects with 403 CHANNEL_DISABLED
     await api(srv.baseUrl, '/api/admin/communications/providers/email', {
       method: 'PUT',

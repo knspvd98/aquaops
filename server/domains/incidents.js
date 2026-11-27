@@ -359,6 +359,11 @@ function registerIncidents(app, db, authenticate, requireStaff, audit, notifyRes
       if (linkedOrders.some((w) => !['closed', 'resolved'].includes(w.status))) {
         fail(409, 'Resolve linked work orders and restore all addresses before closing.');
       }
+      if (db.prepare(`
+        SELECT 1 FROM work_orders WHERE incident_id = ? AND status = 'resolved' AND supervisor_review_status = 'pending'
+      `).get(id)) {
+        fail(409, 'Complete supervisor review of linked work orders before closing.');
+      }
       if (unrestoredCount > 0 || linkedOutages.some((o) => !['resolved', 'cancelled'].includes(o.status))) {
         fail(409, 'Resolve linked work and restore all addresses before closing.');
       }

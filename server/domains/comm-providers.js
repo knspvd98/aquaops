@@ -9,10 +9,23 @@ const PROVIDER_CATALOG = Object.freeze([
   { channel: 'telegram', displayName: 'Telegram Bot Adapter', defaultEnabled: false, defaultMode: 'disabled', allowedModes: ['disabled', 'demo', 'polling', 'webhook'] },
   { channel: 'email', displayName: 'Email Intake & Relay', defaultEnabled: false, defaultMode: 'disabled', allowedModes: ['disabled', 'webhook', 'smtp_relay'] },
   { channel: 'external_crm', displayName: 'External Customer Service / CRM', defaultEnabled: false, defaultMode: 'disabled', allowedModes: ['disabled', 'webhook', 'api'] },
-  { channel: 'webhook', displayName: 'Custom Outbound / Inbound Webhook', defaultEnabled: false, defaultMode: 'disabled', allowedModes: ['disabled', 'webhook'] }
+  { channel: 'webhook', displayName: 'Custom Webhook & Relay', defaultEnabled: false, defaultMode: 'disabled', allowedModes: ['disabled', 'webhook', 'relay'] }
 ]);
 
 const PROVIDER_MAP = new Map(PROVIDER_CATALOG.map((p) => [p.channel, p]));
+const RELAY_MODES = { email: 'smtp_relay', external_crm: 'api', webhook: 'relay' };
+const MAX_RELAY_ATTEMPTS = 6;
+const RELAY_LEASE_MS = 120_000;
+
+function getExternalThreadProvider(thread) {
+  if (thread.channel !== 'phone') return '';
+  const channel = String(thread.external_chat_id || '').split(':', 1)[0];
+  return Object.hasOwn(RELAY_MODES, channel) ? channel : '';
+}
+
+function relayEnabled(provider) {
+  return provider?.enabled && provider.mode === RELAY_MODES[provider.channel];
+}
 
 function safeCompare(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
@@ -83,6 +96,14 @@ function registerCommProviderRoutes(app, ctx) {
     let config = {};
     try { config = JSON.parse(row.config_json || '{}'); } catch { config = {}; }
     const spec = PROVIDER_MAP.get(row.channel) || {};
+    const endpoint = `/api/webhooks/comm/${orgSlug}/${row.channel}`;
+    const supportsInbound = ['email', 'external_crm', 'webhook', 'phone'].includes(row.channel);
+    const needsSecret = supportsInbound && row.mode !== 'manual';
+    let health = row.health_status || 'idle';
+    if (!row.enabled) health = 'disabled';
+    else if (needsSecret && !row.secret_enc) health = 'setup_required';
+    else if (['manual', 'api'].includes(row.mode) && !supportsInbound) health = 'available';
+    else if (health !== 'degraded' && needsSecret && !row.last_activity_at) health = 'awaiting_activity';
     return {
       id: row.id,
       channel: row.channel,
@@ -92,10 +113,9 @@ function registerCommProviderRoutes(app, ctx) {
       allowedModes: spec.allowedModes || ['disabled', 'webhook'],
       config,
       hasSecret: Boolean(row.secret_enc),
-      webhookPath: ['email', 'external_crm', 'webhook', 'phone'].includes(row.channel)
-        ? `/api/webhooks/comm/${orgSlug}/${row.channel}`
-        : (row.channel === 'telegram' ? `/api/webhooks/telegram/${orgSlug}` : ''),
-      healthStatus: row.enabled ? (row.health_status || 'healthy') : 'disabled',
+      webhookPath: supportsInbound ? endpoint : (row.channel === 'telegram' ? `/api/integrations/telegram/webhook/${orgSlug}` : ''),
+      relayPath: relayEnabled(row) ? endpoint + '/outbox/claim' : '',
+      healthStatus: health,
       lastError: row.last_error || '',
       lastActivityAt: row.last_activity_at || '',
       updatedAt: row.updated_at
@@ -161,7 +181,7 @@ function registerCommProviderRoutes(app, ctx) {
         WHERE organization_id = ? AND channel = ?
       `).run(
         displayName, Number(enabled), mode, JSON.stringify(config), secretEnc,
-        enabled ? 'healthy' : 'disabled', req.user.id, now, req.user.organization_id, channel
+        enabled ? 'idle' : 'disabled', req.user.id, now, req.user.organization_id, channel
       );
 
       // Keep telegram_configs consistent when toggling Telegram through the universal providers API
@@ -180,6 +200,131 @@ function registerCommProviderRoutes(app, ctx) {
       if (/must use HTTPS|valid URL|at least/i.test(error.message || '')) return res.status(400).json({ error: error.message });
       next(error);
     }
+  });
+
+  function authenticateRelay(req, res, next) {
+    const { channel, orgSlug } = req.params;
+    const provider = db.prepare(`
+      SELECT p.* FROM communication_providers p
+      JOIN organizations o ON o.id = p.organization_id
+      WHERE o.slug = ? AND o.status = 'active' AND p.channel = ?
+    `).get(orgSlug, channel);
+    if (!relayEnabled(provider)) return res.status(404).json({ error: 'Delivery relay is unavailable.' });
+    const secret = decryptSecret(provider.secret_enc, integrationKey.key);
+    if (!secret || !safeCompare(req.get('X-AquaOps-Webhook-Secret'), secret)) {
+      return res.status(401).json({ error: 'Invalid or missing webhook secret.' });
+    }
+    req.commProvider = provider;
+    next();
+  }
+
+  const relayMessages = `
+    SELECT m.*, t.external_chat_id, t.participant_name, t.blocked FROM comm_messages m
+    JOIN comm_threads t ON t.id = m.thread_id AND t.organization_id = m.organization_id
+    WHERE m.organization_id = ? AND t.channel = 'phone' AND substr(t.external_chat_id, 1, length(?)) = ?
+      AND m.sender_type = 'staff' AND m.visibility = 'external'
+  `;
+  function updateRelayHealth(provider, status, error, now) {
+    db.prepare(`
+      UPDATE communication_providers SET health_status = ?, last_error = ?, last_activity_at = ?
+      WHERE id = ?
+    `).run(status, error, now, provider.id);
+  }
+
+  app.post('/api/webhooks/comm/:orgSlug/:channel/outbox/claim', authenticateRelay, (req, res) => {
+    const provider = req.commProvider;
+    const prefix = provider.channel + ':';
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const expired = new Date(now.getTime() - RELAY_LEASE_MS).toISOString();
+    const expiresAt = new Date(now.getTime() + RELAY_LEASE_MS).toISOString();
+    const items = db.transaction(() => {
+      const candidates = db.prepare(`
+        ${relayMessages} AND m.delivery_status = 'queued'
+          AND (m.next_retry_at IS NULL OR m.next_retry_at <= ?)
+          AND (m.claimed_at IS NULL OR m.claimed_at <= ?)
+        ORDER BY m.created_at, m.id LIMIT 20
+      `).all(provider.organization_id, prefix, prefix, nowIso, expired);
+      const claim = db.prepare(`
+        UPDATE comm_messages SET claimed_by = ?, claimed_at = ?, attempt_count = attempt_count + 1,
+          delivery_phase = 'sending', next_retry_at = NULL WHERE id = ?
+      `);
+      const fail = db.prepare(`
+        UPDATE comm_messages SET delivery_status = 'failed', delivery_phase = 'failed',
+          claimed_by = '', claimed_at = NULL, delivery_error = ? WHERE id = ?
+      `);
+      const leased = [];
+      for (const item of candidates) {
+        if (item.blocked || item.attempt_count >= MAX_RELAY_ATTEMPTS) {
+          fail.run(item.blocked ? 'Participant is blocked.' : 'Relay attempt limit reached.', item.id);
+          continue;
+        }
+        const lease = randomUUID();
+        claim.run(lease, nowIso, item.id);
+        leased.push({
+          id: item.id, threadId: item.thread_id, externalThreadId: item.external_chat_id.slice(prefix.length),
+          recipient: item.participant_name, text: item.body, attempt: item.attempt_count + 1, lease, expiresAt
+        });
+      }
+      if (provider.health_status !== 'degraded') updateRelayHealth(provider, 'healthy', '', nowIso);
+      return leased;
+    }).immediate();
+    res.json({ items });
+  });
+
+  app.post('/api/webhooks/comm/:orgSlug/:channel/outbox/:id/settle', authenticateRelay, (req, res) => {
+    const provider = req.commProvider;
+    const prefix = provider.channel + ':';
+    const { result, lease } = req.body || {};
+    if (!['sent', 'retry', 'failed'].includes(result) || typeof lease !== 'string') {
+      return res.status(400).json({ error: 'Provide the lease and a result of sent, retry, or failed.' });
+    }
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const outcome = db.transaction(() => {
+      const item = db.prepare(relayMessages + ' AND m.id = ?').get(provider.organization_id, prefix, prefix, req.params.id);
+      if (!item) return { status: 404 };
+      if (item.claimed_by !== lease || !item.claimed_at || Date.parse(item.claimed_at) + RELAY_LEASE_MS <= now.getTime()) {
+        return { status: 409, deliveryStatus: item.delivery_status };
+      }
+      const retrying = result === 'retry' && item.attempt_count < MAX_RELAY_ATTEMPTS;
+      const status = result === 'sent' ? 'sent' : retrying ? 'queued' : 'failed';
+      const phase = result === 'sent' ? 'sent_at_least_once' : retrying ? 'retry_scheduled' : 'failed';
+      const error = result === 'sent' ? '' : 'External relay reported a delivery failure.';
+      const retryAt = retrying ? new Date(now.getTime() + 2000 * 2 ** (item.attempt_count - 1)).toISOString() : null;
+      const remoteId = result === 'sent' ? validate.optionalText(req.body.remoteId, 120) : '';
+      db.prepare(`
+        UPDATE comm_messages SET delivery_status = ?, delivery_phase = ?, delivery_error = ?,
+          next_retry_at = ?, claimed_by = '', claimed_at = NULL, sent_at = ?, external_message_id = ?
+        WHERE id = ?
+      `).run(status, phase, error, retryAt, result === 'sent' ? nowIso : null, remoteId, item.id);
+      updateRelayHealth(provider, error ? 'degraded' : 'healthy', error, nowIso);
+      return { status: 200, deliveryStatus: status, phase, retryAt };
+    }).immediate();
+    const { status, ...details } = outcome;
+    if (status === 404) return res.status(404).json({ error: 'Delivery not found.' });
+    if (status === 409) return res.status(409).json({ error: 'The delivery lease has expired or was settled.', ...details });
+    res.json(details);
+  });
+
+  app.post('/api/communications/providers/:channel/outbox/:id/retry', authenticate, requireStaff, (req, res) => {
+    const { channel, id } = req.params;
+    const provider = db.prepare('SELECT * FROM communication_providers WHERE organization_id = ? AND channel = ?')
+      .get(req.user.organization_id, channel);
+    if (!relayEnabled(provider)) return res.status(409).json({ error: 'Enable the external delivery relay first.' });
+    const prefix = channel + ':';
+    const retried = db.transaction(() => {
+      const item = db.prepare(relayMessages + ' AND m.id = ?').get(req.user.organization_id, prefix, prefix, id);
+      if (!item || item.blocked || item.delivery_status !== 'failed') return false;
+      db.prepare(`
+        UPDATE comm_messages SET delivery_status = 'queued', delivery_phase = 'queued', attempt_count = 0,
+          claimed_by = '', claimed_at = NULL, next_retry_at = NULL, delivery_error = '' WHERE id = ?
+      `).run(id);
+      writeAudit('comm_provider', channel, req.user.id, 'delivery_retried', { messageId: id });
+      return true;
+    }).immediate();
+    if (!retried) return res.status(404).json({ error: 'Failed delivery not found.' });
+    res.json({ deliveryStatus: 'queued' });
   });
 
   // Standardized secret-verified inbound webhook for Email / External CRM / Generic Webhooks / PBX
@@ -276,5 +421,7 @@ function registerCommProviderRoutes(app, ctx) {
 module.exports = {
   PROVIDER_CATALOG,
   ensureDefaultProviders,
-  registerCommProviderRoutes
+  getExternalThreadProvider,
+  registerCommProviderRoutes,
+  relayEnabled
 };

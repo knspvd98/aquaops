@@ -9,6 +9,7 @@ import {
   getGisAddressContext,
   linkOutageToCommThread,
   pollTelegramNow,
+  retryCommProviderDelivery,
   sendCommMessage,
   updateCommThread
 } from './data-store.js';
@@ -81,7 +82,7 @@ export const commCenterMarkup = `
 function esc(str) {
   const s = document.createElement('span');
   s.textContent = String(str ?? '');
-  return s.innerHTML;
+  return s.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 function deliveryLabel(msg) {
@@ -121,7 +122,7 @@ function deliveryLabel(msg) {
   return map[phase] || phase;
 }
 
-export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWorkspace, getOutages }) {
+export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWorkspace }) {
   const listEl = section.querySelector('#comm-thread-list');
   const msgsEl = section.querySelector('#comm-messages');
   const tgStatusEl = section.querySelector('#comm-tg-status');
@@ -240,7 +241,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
     const thr = threads.find((item) => item.id === id);
     if (!thr) return;
     headBadges.innerHTML = `
-      <span class="badge badge--channel-${esc(thr.channel)}">${esc(thr.channel.toUpperCase())}</span>
+      <span class="badge badge--channel-${esc(thr.channel)}">${esc((thr.externalProvider || thr.channel).toUpperCase())}</span>
       <span class="badge">${esc(thr.status)}</span>
       ${thr.supportThreadId ? `<span class="badge">${esc(ru ? 'Мобильное приложение' : 'Mobile App Sync')}</span>` : ''}
       ${thr.blocked ? `<span class="badge badge--danger">${esc(ru ? 'Заблокирован' : 'Blocked')}</span>` : ''}
@@ -267,6 +268,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
 
   function renderMessages() {
     const ru = getLang() === 'ru';
+    const provider = threads.find((thread) => thread.id === selectedId)?.externalProvider;
     clearBlobUrls();
     if (!activeMessages.length) {
       msgsEl.innerHTML = `<div class="chat-placeholder"><strong>${esc(ru ? 'Сообщений пока нет' : 'No messages yet')}</strong></div>`;
@@ -287,9 +289,24 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
               : `<span class="mini-tag">📎 ${esc(a.fileName || a.type || 'Attachment')} (${esc(a.downloadStatus || 'pending')})</span>`).join('')}
           </div>
         ` : ''}
-        <div class="comm-bubble__delivery">${esc(deliveryLabel(m))}${m.deliveryError ? ` · ${esc(m.deliveryError)}` : ''}</div>
+        <div class="comm-bubble__delivery">${esc(deliveryLabel(m))}${m.deliveryError ? ` · ${esc(m.deliveryError)}` : ''}
+          ${provider && m.deliveryStatus === 'failed' ? ` <button type="button" class="text-button" data-delivery-retry="${esc(m.id)}">${esc(t('provider.retry', 'Retry delivery'))}</button>` : ''}
+        </div>
       </div>
     `).join('');
+
+    msgsEl.querySelectorAll('[data-delivery-retry]').forEach((button) => {
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await retryCommProviderDelivery(provider, button.dataset.deliveryRetry);
+          await selectThread(selectedId);
+        } catch (error) {
+          button.disabled = false;
+          onToast?.(error.message, true);
+        }
+      };
+    });
 
     msgsEl.querySelectorAll('.comm-att-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -326,8 +343,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
       ctx = await getGisAddressContext({ address: thr.participantAddress }).catch(() => null);
     }
     if (ctx?.district) ctxDistrict.textContent = ctx.district;
-    const allOutages = getOutages?.() || [];
-    const activeOutages = ctx?.activeOutages?.length ? ctx.activeOutages : allOutages.filter((o) => ['active', 'scheduled'].includes(o.status));
+    const activeOutages = ctx?.activeOutages || [];
     const bestOutage = activeOutages[0] || null;
 
     ctxBody.innerHTML = `

@@ -52,6 +52,126 @@ async function login(baseUrl, email, password) {
   return { Authorization: `Bearer ${res.body.token}` };
 }
 
+test('organization workflow applies templates, protects approval, and raises each SLA escalation once', async () => {
+  await withServer(async ({ app, baseUrl }) => {
+    const password = 'Workflow-test-pass-1!';
+    const actors = {};
+    for (const role of ['admin', 'dispatcher', 'supervisor', 'crew']) {
+      const email = `workflow-${role}@example.test`;
+      seedUser(app.locals.db, { email, password, displayName: role, role, crewId: role === 'crew' ? 'crew-north' : null });
+      actors[role] = await login(baseUrl, email, password);
+    }
+    const call = async (role, method, route, input, expected = 200) => {
+      const { response, body } = await json(baseUrl, route, {
+        method, headers: actors[role], body: input ? JSON.stringify(input) : undefined
+      });
+      assert.equal(response.status, expected, JSON.stringify(body));
+      return body;
+    };
+    const callPolicy = (policy) => call('admin', 'PUT', '/api/admin/workflow-policy', policy);
+    await callPolicy({
+      prioritySlaMinutes: { high: 180 },
+      requireSupervisorApprovalFor: ['high'],
+      escalationRules: { highMinutes: 20, enabled: true, slaBreach: true, escalateToRole: 'supervisor' },
+      slaClock: 'working', workingCalendar: { days: [0, 1, 2, 3, 4, 5, 6], start: '08:00', end: '16:00', closedDates: [] }
+    });
+    const category = await call('admin', 'POST', '/api/admin/categories', {
+      nameEn: 'Valve survey', nameRu: 'Обход задвижек', slaMinutes: 120, defaultChecklist: ['Confirm isolation']
+    }, 201);
+    const template = await call('admin', 'POST', '/api/admin/workflow-templates', {
+      name: 'Survey procedure', categoryId: category.id, automatic: true, defaultPriority: 'high',
+      defaultChecklist: ['Confirm isolation', 'Measure upstream pressure'],
+      requiredSkills: ['Hydraulics'], requiredMaterials: ['Seal kit'], requiredEquipment: ['Gauge']
+    }, 201);
+    await call('admin', 'POST', '/api/admin/workflow-templates', {
+      name: 'Duplicate automatic template', categoryId: category.id, automatic: true
+    }, 409);
+    const newOrder = (overrides = {}) => call('dispatcher', 'POST', '/api/work-orders', {
+      category: category.nameRu, address: 'Абая 19', description: 'Inspect the valve station and document findings.',
+      status: 'new', source: 'phone', ...overrides
+    }, 201);
+    let order = await newOrder();
+    const url = `/api/work-orders/${order.id}`;
+    assert.equal(order.workflowTemplateId, template.id);
+    assert.equal(order.priority, 'high');
+    assert.equal(order.approvalRequired, true);
+    assert.deepEqual(order.requiredMaterials, ['Seal kit']);
+    assert.equal(order.equipmentRequired, 'Gauge');
+    const { deadline } = require('../server/lib/regional.mjs');
+    const settings = JSON.parse(app.locals.db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?').get('org-default').config_json);
+    assert.equal(order.dueAt, deadline(order.createdAt, 120, settings.timezone, settings.workingCalendar));
+    const items = await call('dispatcher', 'GET', url + '/checklist');
+    assert.deepEqual(items.map((item) => item.label), ['Confirm isolation', 'Measure upstream pressure']);
+    const rejected = await call('dispatcher', 'POST', url + '/assign-crew', { crewId: 'crew-north', expectedRevision: order.revision }, 409);
+    assert.equal(rejected.code, 'CREW_SKILLS_REQUIRED');
+    const bulk = await call('dispatcher', 'POST', '/api/work-orders/bulk-assign', { workOrderIds: [order.id, order.id], crewId: 'crew-north' });
+    assert.equal(bulk.assignedCount, 0);
+    assert.deepEqual(bulk.skipped.map((item) => item.missingSkills), [['Hydraulics']]);
+    app.locals.db.prepare('UPDATE crews SET skills_json = ? WHERE id = ?').run('["hydraulics"]', 'crew-north');
+    order = await call('dispatcher', 'POST', url + '/assign-crew', { crewId: 'crew-north', expectedRevision: order.revision });
+    const future = new Date(Date.parse(order.dueAt) + 60_000).toISOString();
+    assert.equal(app.locals.workflowService.dispatchDue(future), 2);
+    assert.equal(app.locals.workflowService.dispatchDue(future), 0);
+    const queue = await call('supervisor', 'GET', '/api/workflow-queue');
+    assert.deepEqual(queue.escalations.map((event) => event.stage).sort(), ['sla_breach', 'threshold']);
+    const notifications = await call('supervisor', 'GET', '/api/notifications');
+    assert.equal(notifications.filter((event) => event.kind === 'escalation' && event.entityId === order.id).length, 2);
+    const ack = `/api/workflow-queue/escalations/${queue.escalations[0].id}/acknowledge`;
+    await call('dispatcher', 'POST', ack, { note: 'Unauthorized' }, 403);
+    const first = await call('supervisor', 'POST', ack, { note: 'Crew contacted' });
+    assert.deepEqual(await call('supervisor', 'POST', ack, { note: 'Duplicate retry' }), first);
+    assert.equal((await call('supervisor', 'GET', '/api/workflow-queue')).escalations.length, 1);
+    assert.equal((await call('supervisor', 'GET', '/api/workflow-queue?history=true')).escalations.length, 2);
+
+    const patch = async (role, input, expected = 200) => {
+      const result = await call(role, 'PATCH', url, { ...input, expectedRevision: order.revision }, expected);
+      if (expected === 200) order = result;
+      return result;
+    };
+    assert.equal((await patch('dispatcher', { status: 'closed', supervisorReviewStatus: 'approved' }, 409)).code, 'APPROVAL_REQUIRED');
+    await patch('crew', { acceptAssignment: true });
+    assert.ok(order.crewAcceptedAt);
+    await patch('crew', { status: 'en_route' });
+    await patch('crew', { status: 'on_site' });
+    for (const item of items) {
+      await call('crew', 'PATCH', url + '/checklist/' + item.id, { completed: true, expectedRevision: order.revision });
+      order = (await call('crew', 'GET', '/api/work-orders')).find((candidate) => candidate.id === order.id);
+    }
+    await patch('crew', { status: 'resolved', resolutionNotes: 'Pressure was stable.', fieldObservations: 'Seal replaced.' });
+    assert.equal(order.supervisorReviewStatus, 'pending');
+    assert.equal((await call('supervisor', 'GET', '/api/workflow-queue')).review[0].id, order.id);
+    const review = { expectedRevision: order.revision, decision: 'approved', notes: 'Readings checked.' };
+    await call('dispatcher', 'POST', url + '/review', review, 403);
+    assert.equal((await call('supervisor', 'POST', url + '/review', review)).status, 'closed');
+
+    await call('admin', 'PATCH', '/api/admin/workflow-templates/' + template.id, { automatic: false });
+    await callPolicy({ requireSupervisorApprovalFor: [] });
+    const manualOrder = await newOrder();
+    assert.equal(manualOrder.workflowTemplateId, '');
+    assert.equal(manualOrder.approvalRequired, false);
+    const manualUrl = `/api/work-orders/${manualOrder.id}/apply-template`;
+    const applied = await call('dispatcher', 'POST', manualUrl, { templateId: template.id, expectedRevision: manualOrder.revision });
+    assert.equal(applied.workflowTemplateId, template.id);
+    assert.equal((await call('dispatcher', 'POST', manualUrl, { templateId: template.id, expectedRevision: applied.revision })).revision, applied.revision);
+  });
+});
+
+test('regional formats preserve names and calendar deadlines handle DST, overnight periods and closures', () => {
+  const { deadline, localDateTime, localDateTimeToIso, formatQuantity, formatStructuredAddress } = require('../server/lib/regional.mjs');
+  const zone = 'America/Los_Angeles';
+  assert.throws(() => localDateTimeToIso('2026-03-08T02:30', zone), /valid local time/);
+  assert.equal(localDateTimeToIso('2026-11-01T01:30', zone), '2026-11-01T08:30:00.000Z');
+  assert.equal(localDateTime('2026-11-01T09:30:00Z', zone), '2026-11-01T01:30');
+  assert.equal(localDateTimeToIso('2026-11-01T01:30', zone, '2026-11-01T09:30:00Z'), '2026-11-01T09:30:00.000Z');
+  const calendar = { days: [1, 2, 3, 4, 5], start: '22:00', end: '06:00', closedDates: ['2026-03-10'] };
+  assert.equal(deadline('2026-03-10T06:00:00Z', 180, zone, calendar), '2026-03-12T07:00:00.000Z');
+  assert.equal(formatQuantity(1609.344, 'distance', 'imperial'), '1 mi');
+  assert.equal(formatQuantity(1, 'volume', 'imperial'), '264.17 US gal');
+  assert.equal(formatQuantity(68.94757, 'pressure', 'imperial'), '10 psi');
+  assert.equal(formatStructuredAddress({ address: 'ул. Ленина, 107', street: 'ул. Ленина', houseNumber: '107' }, 'number_first'), '107 ул. Ленина');
+  assert.equal(formatStructuredAddress({ address: '1420 Harbor Way, Unit 4', street: 'Harbor Way', houseNumber: '1420' }, 'street_first'), '1420 Harbor Way, Unit 4');
+});
+
 test('mandatory optimistic concurrency rejects missing and stale revisions across two independent sessions', async () => {
   await withServer(async ({ app, baseUrl }) => {
     const pass = 'Dispatcher-test-pass-1!';
@@ -184,6 +304,9 @@ test('incident lifecycle validates state transitions, enforces restoration/work 
     });
     assert.equal(inc.response.status, 200);
     assert.equal(inc.body.affectedAddressesSummary.unrestored, 2);
+    const findAffected = (address) => json(baseUrl, `/api/outages/for-address?address=${encodeURIComponent(address)}`, { headers: h1 });
+    assert.equal((await findAffected('Mira 10')).body.id, inc.body.outages[0].id);
+    assert.equal((await findAffected('Mira 100')).body, null);
 
     // Restore 1 of 2 -> partial restoration; resolving incident must still be blocked!
     const firstAddrId = inc.body.outages[0].addresses[0].id;
@@ -194,6 +317,8 @@ test('incident lifecycle validates state transitions, enforces restoration/work 
     });
     assert.equal(inc.body.outages[0].restorationProgress.partial, true);
     assert.equal(inc.body.outages[0].status, 'active');
+    assert.equal((await findAffected(inc.body.outages[0].addresses[0].address)).body, null);
+    assert.equal((await findAffected(inc.body.outages[0].addresses[1].address)).body.id, inc.body.outages[0].id);
 
     const prematureResolve = await json(baseUrl, `/api/incidents/${inc.body.id}`, {
       method: 'POST', headers: h1,
@@ -515,7 +640,7 @@ test('forward-only migrations v11 to v14 preserve existing incidents, outages, a
     const upgraded = openDatabase(databasePath);
     try {
       const maxVer = upgraded.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-      assert.equal(maxVer, 19);
+      assert.equal(maxVer, 20);
       const fkViolations = upgraded.prepare('PRAGMA foreign_key_check').all();
       assert.equal(fkViolations.length, 0);
 

@@ -1060,6 +1060,20 @@ td small { display: block; color: var(--muted); font-size: 11px; }
   background: var(--surface-subtle);
 }
 .modal header h2 { margin: 2px 0 0; font-size: 16px; }
+.workflow-queue-content { display: grid; gap: 10px; padding: 16px 18px; }
+.workflow-queue-content h3, .workflow-queue-content p { margin: 0; }
+.workflow-queue-content p, .workflow-queue-row small { color: var(--muted); }
+.workflow-queue-content .panel__header { margin: 8px 0 0; }
+.workflow-queue-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.workflow-queue-row small { flex: 1 1 100%; }
+.workflow-queue-row input { flex: 1 1 200px; min-width: 0; }
 .eyebrow { display: block; font-size: 10px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.06em; }
 .modal footer {
   display: flex;

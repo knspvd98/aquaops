@@ -72,6 +72,14 @@ function workOrder(row) {
     holdNotes: row.hold_notes || '',
     followUpRequired: Boolean(row.follow_up_required),
     followUpNotes: row.follow_up_notes || '',
+    workflowTemplateId: row.workflow_template_id || '',
+    workflowTemplateName: row.workflow_template_name || '',
+    approvalRequired: Boolean(row.workflow_approval_required),
+    escalationDueAt: row.escalation_due_at || '',
+    requiredSkills: parseJsonArray(row.required_skills_json),
+    requiredMaterials: parseJsonArray(row.required_materials_json),
+    crewAcceptedAt: row.crew_accepted_at || '',
+    crewAcceptedBy: row.crew_accepted_by || '',
     supervisorReviewStatus: row.supervisor_review_status || 'not_required',
     supervisorReviewedBy: row.supervisor_reviewed_by || '',
     supervisorReviewedAt: row.supervisor_reviewed_at || '',
@@ -224,6 +232,7 @@ function outage(row, addresses = null, notifications = null, enquiries = null) {
 
 function crew(row) {
   return {
+    skills: parseJsonArray(row.skills_json),
     id: row.id,
     name: row.name,
     lead: row.lead,
@@ -308,6 +317,7 @@ function operationalLocation(row) {
   return {
     userId: row.user_id,
     displayName: row.display_name,
+    preferredLanguage: row.preferred_language || '',
     role: row.role,
     crewId: row.crew_id || '',
     crewName: row.crew_name || '',

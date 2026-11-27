@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const validate = require('../validation');
+const { textList, listFromJson } = require('../lib/workflow');
 
 const DEFAULT_CATEGORIES = Object.freeze([
   { serviceDomain: 'water_supply', nameEn: 'Leak', nameRu: 'Порыв / течь водопровода', subcategories: ['Main break', 'Service connection leak', 'Yard hydrant leak', 'Basement leak'], defaultPriority: 'critical', slaMinutes: 60 },
@@ -46,6 +47,7 @@ function serializeCategory(row) {
     nameEn: row.name_en,
     nameRu: row.name_ru,
     subcategories,
+    defaultChecklist: listFromJson(row.default_checklist_json),
     defaultPriority: row.default_priority,
     slaMinutes: Number(row.sla_minutes || 1440),
     active: Boolean(row.active),
@@ -88,9 +90,10 @@ function registerCategoryAndAuditRoutes(app, ctx) {
       db.prepare(`
         INSERT INTO organization_categories (
           id, organization_id, service_domain, name_en, name_ru, subcategories_json,
-          default_priority, sla_minutes, active, sort_order, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(id, req.user.organization_id, serviceDomain, nameEn, nameRu, JSON.stringify(subcategories), defaultPriority, slaMinutes, maxSort + 1, now);
+          default_priority, sla_minutes, active, sort_order, updated_at, default_checklist_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).run(id, req.user.organization_id, serviceDomain, nameEn, nameRu, JSON.stringify(subcategories),
+        defaultPriority, slaMinutes, maxSort + 1, now, JSON.stringify(textList(body.defaultChecklist)));
       writeAudit('category', id, req.user.id, 'created', { nameEn, serviceDomain, slaMinutes });
       res.status(201).json(serializeCategory(db.prepare('SELECT * FROM organization_categories WHERE id = ?').get(id)));
     } catch (error) {
@@ -116,12 +119,14 @@ function registerCategoryAndAuditRoutes(app, ctx) {
         ? (Array.isArray(body.subcategories) ? body.subcategories.map((s) => validate.optionalText(s, 80)).filter(Boolean).slice(0, 20) : [])
         : JSON.parse(existing.subcategories_json || '[]');
       const active = body.active !== undefined ? Number(Boolean(body.active)) : existing.active;
+      const checklist = body.defaultChecklist === undefined ? existing.default_checklist_json : JSON.stringify(textList(body.defaultChecklist));
       const now = new Date().toISOString();
       db.prepare(`
         UPDATE organization_categories SET service_domain = ?, name_en = ?, name_ru = ?,
-          subcategories_json = ?, default_priority = ?, sla_minutes = ?, active = ?, updated_at = ?
+          subcategories_json = ?, default_priority = ?, sla_minutes = ?, active = ?, updated_at = ?, default_checklist_json = ?
         WHERE id = ? AND organization_id = ?
-      `).run(serviceDomain, nameEn, nameRu, JSON.stringify(subcategories), defaultPriority, slaMinutes, active, now, existing.id, req.user.organization_id);
+      `).run(serviceDomain, nameEn, nameRu, JSON.stringify(subcategories), defaultPriority, slaMinutes, active, now,
+        checklist, existing.id, req.user.organization_id);
       writeAudit('category', existing.id, req.user.id, 'updated', { nameEn, slaMinutes, active: Boolean(active) });
       res.json(serializeCategory(db.prepare('SELECT * FROM organization_categories WHERE id = ?').get(existing.id)));
     } catch (error) {

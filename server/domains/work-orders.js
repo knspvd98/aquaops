@@ -6,6 +6,10 @@ const { findRelatedIncidentCandidates, resolveDistrictForAddress } = require('./
 const { canonicalAddressKey } = require('../gis/address-match');
 const serialize = require('../serializers');
 const validate = require('../validation');
+const {
+  REVIEW_ROLES, missingSkills, createWorkflowPlan, appendChecklist, getRegionalSettings,
+  findCategory, needsApproval, workflowDates, listFromJson, initializeInsertedOrder
+} = require('../lib/workflow');
 
 const DRAFT_TTL_MS = 24 * 3_600_000;
 
@@ -108,7 +112,7 @@ function registerWorkOrderRoutes(app, ctx) {
       `).run(req.user.organization_id, req.user.id, draftKey, serialized, nowIso, expiresIso);
       return { ok: true };
     }).immediate();
-    if (outcome.error) return res.status(400).json({ error: outcome.error });
+    if (outcome.error) return res.status(400).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
     res.json({ saved: true, updatedAt: nowIso, expiresAt: expiresIso });
   });
 
@@ -243,11 +247,36 @@ function registerWorkOrderRoutes(app, ctx) {
         item.reporterName = req.user.display_name;
         item.reporterPhone = req.user.phone;
       }
+      const now = new Date().toISOString();
+      if (item.dueAt) {
+        if (!Number.isFinite(Date.parse(item.dueAt))) throw new Error('SLA deadline must be a valid date and time.');
+        item.dueAt = new Date(item.dueAt).toISOString();
+      }
+      const isStaff = STAFF_ROLES.has(req.user.role);
+      const workflow = createWorkflowPlan(db, req.user.organization_id, item, {
+        createdAt: now,
+        templateId: isStaff ? validate.optionalText(rawBody.templateId, 80) : '',
+        preservePriority: isStaff && rawBody.priority !== undefined,
+        preserveType: isStaff && rawBody.workType !== undefined && !rawBody.templateId,
+        useCategoryDomain: !isStaff,
+        checklist: isStaff ? rawBody.checklist : []
+      });
+      item.priority = workflow.priority;
+      item.workType = workflow.workType;
+      item.serviceDomain = workflow.serviceDomain;
+      item.equipmentRequired = workflow.equipmentRequired;
+      item.supervisorReviewStatus = workflow.approvalRequired && item.status === 'resolved' ? 'pending' : 'not_required';
+      item.supervisorReviewNotes = '';
+      if (workflow.approvalRequired && item.status === 'closed') {
+        return res.status(409).json({ code: 'APPROVAL_REQUIRED', error: 'Resolve and submit the work order for supervisor approval before closing.' });
+      }
       if (item.assignedCrewId) {
         const crewRow = db.prepare(`
-          SELECT id, status FROM crews WHERE id = ? AND organization_id = ?
+          SELECT id, status, skills_json FROM crews WHERE id = ? AND organization_id = ?
         `).get(item.assignedCrewId, req.user.organization_id);
         if (!crewRow) return res.status(400).json({ error: 'Assigned crew does not belong to this organization.' });
+        const missing = missingSkills({ required_skills_json: JSON.stringify(workflow.requiredSkills) }, crewRow);
+        if (missing.length) return res.status(409).json({ code: 'CREW_SKILLS_REQUIRED', error: 'Crew is missing required skills.', missing });
         if (crewRow.status === 'offline') {
           return res.status(409).json({ error: 'An offline crew cannot receive a new assignment.' });
         }
@@ -283,21 +312,10 @@ function registerWorkOrderRoutes(app, ctx) {
         return res.status(400).json({ error: 'Responsible master does not belong to this organization.' });
       }
       const district = resolveDistrictForAddress(db, req.user.organization_id, item.address, item.district);
-      const now = new Date().toISOString();
       const id = randomUUID();
       const actualStartAt = item.status === 'on_site' ? (item.actualStartAt || now) : item.actualStartAt;
       const resolvedAt = ['resolved', 'closed'].includes(item.status) ? now : null;
       const closedAt = item.status === 'closed' ? now : null;
-      // Auto-compute SLA dueAt from organization category if not explicitly provided
-      let dueAt = item.dueAt;
-      if (!dueAt) {
-        const catRow = db.prepare(`
-          SELECT sla_minutes FROM organization_categories
-          WHERE organization_id = ? AND (LOWER(name_en) = LOWER(?) OR LOWER(name_ru) = LOWER(?)) AND active = 1
-        `).get(req.user.organization_id, item.category, item.category);
-        const minutes = catRow?.sla_minutes || getConfiguredWorkflowPolicy(req.user.organization_id)?.prioritySlaMinutes?.[item.priority];
-        if (minutes) dueAt = new Date(Date.parse(now) + minutes * 60_000).toISOString();
-      }
       db.transaction(() => {
         db.prepare(`
           INSERT INTO work_orders (
@@ -308,8 +326,11 @@ function registerWorkOrderRoutes(app, ctx) {
             client_request_id, service_account_id, resolution_notes, materials_used, equipment_required,
             field_observations, hold_reason, hold_notes, follow_up_required, follow_up_notes,
             supervisor_review_status, supervisor_review_notes, planned_start_at, planned_end_at,
-            actual_start_at, due_at, resolved_at, closed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            actual_start_at, due_at, resolved_at, closed_at, workflow_template_id, workflow_template_name,
+            required_skills_json, required_materials_json, workflow_approval_required, template_approval_required,
+            workflow_sla_managed, escalation_minutes_override, escalation_due_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, item.reference, item.serviceDomain, item.category, item.subcategory, item.workType,
           item.description, item.address, canonicalAddressKey(item.address), district, item.reporterName, item.reporterPhone,
@@ -320,19 +341,12 @@ function registerWorkOrderRoutes(app, ctx) {
           item.resolutionNotes, item.materialsUsed, item.equipmentRequired,
           item.fieldObservations, item.holdReason, item.holdNotes, item.followUpRequired ? 1 : 0,
           item.followUpNotes, item.supervisorReviewStatus, item.supervisorReviewNotes,
-          item.plannedStartAt, item.plannedEndAt, actualStartAt, dueAt, resolvedAt, closedAt
+          item.plannedStartAt, item.plannedEndAt, actualStartAt, workflow.dueAt, resolvedAt, closedAt,
+          workflow.templateId, workflow.templateName, JSON.stringify(workflow.requiredSkills),
+          JSON.stringify(workflow.requiredMaterials), workflow.approvalRequired, workflow.templateApproval,
+          workflow.managed, workflow.escalationOverride, workflow.escalationDueAt
         );
-        // Only staff may seed field checklist items on creation
-        if (req.user.role !== 'resident' && Array.isArray(rawBody.checklist) && rawBody.checklist.length) {
-          const insertCheck = db.prepare(`
-            INSERT INTO work_order_checklist (id, work_order_id, organization_id, label, completed, sort_order, created_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?)
-          `);
-          rawBody.checklist.slice(0, 25).forEach((entry, idx) => {
-            const text = validate.optionalText(typeof entry === 'string' ? entry : entry?.label, 200);
-            if (text) insertCheck.run(randomUUID(), id, req.user.organization_id, text, idx, now);
-          });
-        }
+        appendChecklist(db, req.user.organization_id, id, workflow.checklist, now);
         writeAudit('work_order', id, req.user.id, 'created', {
           source: item.source, priority: item.priority, workType: item.workType, serviceDomain: item.serviceDomain
         });
@@ -426,13 +440,18 @@ function registerWorkOrderRoutes(app, ctx) {
         if (crew.status === 'offline') {
           return { status: 409, error: 'An offline crew cannot receive a new assignment.' };
         }
+        const missing = missingSkills(workOrder, crew);
+        if (missing.length) return { status: 409, code: 'CREW_SKILLS_REQUIRED', error: 'Crew is missing required skills.', missing };
         const previousCrewId = workOrder.assigned_crew_id;
         const nextStatus = ['new', 'triaged'].includes(workOrder.status) ? 'assigned' : workOrder.status;
         const now = new Date().toISOString();
         const result = db.prepare(`
-          UPDATE work_orders SET assigned_crew_id = ?, status = ?, updated_at = ?
+          UPDATE work_orders SET
+            crew_accepted_by = CASE WHEN assigned_crew_id IS ? THEN crew_accepted_by END,
+            crew_accepted_at = CASE WHEN assigned_crew_id IS ? THEN crew_accepted_at END,
+            assigned_crew_id = ?, status = ?, updated_at = ?
           WHERE id = ? AND organization_id = ? AND revision = ?
-        `).run(crew.id, nextStatus, now, workOrder.id, req.user.organization_id, expectedRevision);
+        `).run(crew.id, crew.id, crew.id, nextStatus, now, workOrder.id, req.user.organization_id, expectedRevision);
         if (result.changes !== 1) return { status: 409, conflictId: workOrder.id };
         db.prepare(`
           UPDATE crews SET status = CASE WHEN status = 'available' THEN 'assigned' ELSE status END,
@@ -459,7 +478,7 @@ function registerWorkOrderRoutes(app, ctx) {
         return { status: 200, workOrder, crew };
       }).immediate();
       if (outcome.conflictId) return conflictResponse(res, outcome.conflictId);
-      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
       const { workOrder, crew } = outcome;
       db.prepare(`
         SELECT id FROM users WHERE organization_id = ? AND role = 'crew'
@@ -628,9 +647,11 @@ function registerWorkOrderRoutes(app, ctx) {
 
         if (merged.assignedCrewId && merged.assignedCrewId !== existing.assigned_crew_id) {
           const crewRow = db.prepare(`
-            SELECT id, status FROM crews WHERE id = ? AND organization_id = ?
+            SELECT id, status, skills_json FROM crews WHERE id = ? AND organization_id = ?
           `).get(merged.assignedCrewId, req.user.organization_id);
           if (!crewRow) return { status: 400, error: 'Assigned crew does not belong to this organization.' };
+          const missing = missingSkills(existing, crewRow);
+          if (missing.length) return { status: 409, code: 'CREW_SKILLS_REQUIRED', error: 'Crew is missing required skills.', missing };
           if (crewRow.status === 'offline') {
             return { status: 409, error: 'An offline crew cannot receive a new assignment.' };
           }
@@ -673,6 +694,48 @@ function registerWorkOrderRoutes(app, ctx) {
         }
 
         const now = new Date().toISOString();
+        const settings = getRegionalSettings(db, req.user.organization_id);
+        const approvalRequired = Boolean(existing.workflow_approval_required || existing.template_approval_required ||
+          needsApproval(settings.workflowPolicy, merged.priority, merged.workType));
+        const reopensOrder = ['resolved', 'closed'].includes(existing.status) && !['resolved', 'closed'].includes(merged.status);
+        const submitsResolution = merged.status === 'resolved' && !['resolved', 'closed'].includes(existing.status);
+        merged.supervisorReviewStatus = existing.supervisor_review_status || 'not_required';
+        merged.supervisorReviewNotes = existing.supervisor_review_notes || '';
+        if (approvalRequired && merged.status === 'closed' && (existing.status !== 'closed' && merged.supervisorReviewStatus !== 'approved')) {
+          return { status: 409, code: 'APPROVAL_REQUIRED', error: 'Resolve and submit the work order for supervisor approval before closing.' };
+        }
+        const requiresNewReview = merged.status === 'resolved' && approvalRequired &&
+          (submitsResolution || merged.supervisorReviewStatus === 'not_required');
+        if (reopensOrder || submitsResolution || requiresNewReview) {
+          merged.supervisorReviewStatus = requiresNewReview ? 'pending' : 'not_required';
+          merged.supervisorReviewNotes = '';
+        }
+        const assignmentChanged = merged.assignedCrewId !== existing.assigned_crew_id;
+        let acceptedAt = assignmentChanged ? null : existing.crew_accepted_at;
+        let acceptedBy = assignmentChanged ? null : existing.crew_accepted_by;
+        if (req.user.role === 'crew' && existing.status === 'assigned' && (body.acceptAssignment === true || merged.status === 'en_route')) {
+          acceptedAt ||= now;
+          acceptedBy ||= req.user.id;
+        }
+        let managed = existing.workflow_sla_managed;
+        if (STAFF_ROLES.has(req.user.role) && body.dueAt !== undefined && merged.dueAt !== (existing.due_at || '')) {
+          managed = Number(!merged.dueAt);
+          if (merged.dueAt) {
+            if (!Number.isFinite(Date.parse(merged.dueAt))) return { status: 400, error: 'SLA deadline must be a valid date and time.' };
+            merged.dueAt = new Date(merged.dueAt).toISOString();
+          }
+        }
+        let escalationDueAt = existing.escalation_due_at;
+        const categoryChanged = merged.category !== existing.category || merged.serviceDomain !== existing.service_domain;
+        if (categoryChanged || merged.priority !== existing.priority || (managed && !merged.dueAt)) {
+          const category = findCategory(db, req.user.organization_id, merged.category, merged.serviceDomain);
+          const dates = workflowDates(settings, category, merged.priority, existing.created_at, existing.escalation_minutes_override);
+          if (managed) merged.dueAt = dates.dueAt;
+          escalationDueAt = dates.escalationDueAt;
+          if (categoryChanged) {
+            appendChecklist(db, req.user.organization_id, existing.id, listFromJson(category?.default_checklist_json), now);
+          }
+        }
         const district = resolveDistrictForAddress(db, req.user.organization_id, merged.address, merged.district);
         const actualStartAt = merged.status === 'on_site'
           ? (existing.actual_start_at || merged.actualStartAt || now)
@@ -687,7 +750,11 @@ function registerWorkOrderRoutes(app, ctx) {
             assigned_dispatcher_id = ?, resolution_notes = ?, materials_used = ?, equipment_required = ?,
             field_observations = ?, hold_reason = ?, hold_notes = ?, follow_up_required = ?, follow_up_notes = ?,
             supervisor_review_status = ?, supervisor_review_notes = ?, planned_start_at = ?, planned_end_at = ?,
-            actual_start_at = ?, due_at = ?, resolved_at = ?, closed_at = ?, completed_asset_condition = ?, updated_at = ?
+            actual_start_at = ?, due_at = ?, resolved_at = ?, closed_at = ?, completed_asset_condition = ?, updated_at = ?,
+            workflow_approval_required = ?, workflow_sla_managed = ?, escalation_due_at = ?,
+            crew_accepted_at = ?, crew_accepted_by = ?,
+            supervisor_reviewed_at = CASE WHEN ? THEN NULL ELSE supervisor_reviewed_at END,
+            supervisor_reviewed_by = CASE WHEN ? THEN NULL ELSE supervisor_reviewed_by END
           WHERE id = ? AND organization_id = ? AND revision = ?
         `).run(
           merged.serviceDomain, merged.category, merged.subcategory, merged.workType,
@@ -700,7 +767,8 @@ function registerWorkOrderRoutes(app, ctx) {
           merged.supervisorReviewStatus, merged.supervisorReviewNotes, merged.plannedStartAt, merged.plannedEndAt,
           actualStartAt, merged.dueAt, resolvedAt, closedAt,
           ['good', 'fair', 'poor', 'critical'].includes(body.completedAssetCondition) ? body.completedAssetCondition : (existing.completed_asset_condition || ''),
-          now,
+          now, Number(approvalRequired), managed, escalationDueAt, acceptedAt, acceptedBy,
+          Number(reopensOrder || submitsResolution), Number(reopensOrder || submitsResolution),
           existing.id, req.user.organization_id, expectedRevision
         );
         if (update.changes !== 1) return { status: 409, conflictId: existing.id };
@@ -787,7 +855,7 @@ function registerWorkOrderRoutes(app, ctx) {
       }).immediate();
 
       if (outcome.conflictId) return conflictResponse(res, outcome.conflictId);
-      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
       const { existing, merged } = outcome;
       notifyUser(
         existing.created_by, 'report', `${existing.reference} updated`,
@@ -898,7 +966,7 @@ function registerWorkOrderRoutes(app, ctx) {
       if (outcome.conflict) {
         return checklistConflictResponse(res, outcome.workOrderId, req.user.organization_id);
       }
-      if (outcome.status !== 201) return res.status(outcome.status).json({ error: outcome.error });
+      if (outcome.status !== 201) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
       const row = db.prepare(`
         SELECT c.*, u.display_name AS completed_by_name
         FROM work_order_checklist c LEFT JOIN users u ON u.id = c.completed_by WHERE c.id = ?
@@ -971,7 +1039,7 @@ function registerWorkOrderRoutes(app, ctx) {
       if (outcome.conflict) {
         return checklistConflictResponse(res, outcome.workOrderId, req.user.organization_id);
       }
-      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
       const row = db.prepare(`
         SELECT c.*, u.display_name AS completed_by_name
         FROM work_order_checklist c LEFT JOIN users u ON u.id = c.completed_by WHERE c.id = ?
@@ -1021,7 +1089,7 @@ function registerWorkOrderRoutes(app, ctx) {
       if (outcome.conflict) {
         return checklistConflictResponse(res, outcome.workOrderId, req.user.organization_id);
       }
-      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
       res.set('X-Work-Order-Revision', String(outcome.workOrderRevision));
       res.status(200).json({ deleted: true, itemId: outcome.itemId, workOrderRevision: outcome.workOrderRevision });
     } catch (error) {
@@ -1158,10 +1226,53 @@ function registerWorkOrderRoutes(app, ctx) {
     res.sendStatus(204);
   });
 
+  app.post('/api/work-orders/:id/apply-template', authenticate, requireStaff, (req, res, next) => {
+    try {
+      const org = req.user.organization_id;
+      const templateId = validate.text(req.body?.templateId, 'Workflow template', 1, 80);
+      const expectedRevision = validate.requireRevision(req.body?.expectedRevision);
+      const result = db.transaction(() => {
+        const existing = db.prepare('SELECT * FROM work_orders WHERE organization_id = ? AND id = ?').get(org, req.params.id);
+        if (!existing) return { status: 404, error: 'Work order not found.' };
+        if (existing.workflow_template_id === templateId) return { id: existing.id };
+        if (existing.revision !== expectedRevision) return { conflictId: existing.id };
+        if (existing.workflow_template_id || !['new', 'triaged', 'assigned'].includes(existing.status)) {
+          return { status: 409, error: 'Apply a template once, before the crew starts work.' };
+        }
+        const plan = createWorkflowPlan(db, org, {
+          ...serialize.workOrder(existing), dueAt: existing.workflow_sla_managed ? '' : existing.due_at
+        }, { templateId, createdAt: existing.created_at });
+        const assigned = db.prepare('SELECT * FROM crews WHERE organization_id = ? AND id = ?').get(org, existing.assigned_crew_id);
+        const missing = assigned ? missingSkills({ required_skills_json: JSON.stringify(plan.requiredSkills) }, assigned) : [];
+        if (missing.length) return { status: 409, code: 'CREW_SKILLS_REQUIRED', error: 'Assigned crew is missing required skills.', missing };
+        const now = new Date().toISOString();
+        db.prepare(`
+          UPDATE work_orders SET workflow_template_id = ?, workflow_template_name = ?,
+            work_type = ?, service_domain = ?, priority = ?, equipment_required = ?,
+            required_skills_json = ?, required_materials_json = ?, workflow_approval_required = ?,
+            template_approval_required = ?, workflow_sla_managed = ?, escalation_due_at = ?,
+            escalation_minutes_override = ?, due_at = ?, updated_at = ?
+          WHERE organization_id = ? AND id = ? AND revision = ?
+        `).run(plan.templateId, plan.templateName, plan.workType, plan.serviceDomain, plan.priority, plan.equipmentRequired,
+          JSON.stringify(plan.requiredSkills), JSON.stringify(plan.requiredMaterials), Math.max(existing.workflow_approval_required, plan.approvalRequired),
+          plan.templateApproval, plan.managed, plan.escalationDueAt, plan.escalationOverride, plan.dueAt,
+          now, org, existing.id, expectedRevision);
+        appendChecklist(db, org, existing.id, plan.checklist, now);
+        writeAudit('work_order', existing.id, req.user.id, 'template_applied', { templateId, name: plan.templateName });
+        return { id: existing.id };
+      }).immediate();
+      if (result.conflictId) return conflictResponse(res, result.conflictId);
+      if (result.status) return res.status(result.status).json({ error: result.error, code: result.code, missing: result.missing });
+      res.json(serialize.workOrder(fetchWorkOrderRow(result.id)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // Supervisory review (approve or request rework)
   app.post('/api/work-orders/:id/review', authenticate, requireStaff, (req, res, next) => {
     try {
-      if (!['supervisor', 'admin'].includes(req.user.role)) {
+      if (!REVIEW_ROLES.has(req.user.role)) {
         return res.status(403).json({ error: 'Supervisor or administrator role required for work order review.' });
       }
       const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -1174,9 +1285,17 @@ function registerWorkOrderRoutes(app, ctx) {
           .get(req.params.id, req.user.organization_id);
         if (!existing) return { status: 404, error: 'Work order not found.' };
         if (Number(existing.revision) !== expectedRevision) return { status: 409, conflictId: existing.id };
+        if (existing.status !== 'resolved' && !(existing.status === 'closed' && decision === 'rework_requested')) {
+          return { status: 409, code: 'REVIEW_NOT_READY', error: 'Only submitted resolutions can be reviewed.' };
+        }
+        if (decision === 'rework_requested' && existing.incident_id && db.prepare(`
+          SELECT 1 FROM incidents WHERE organization_id = ? AND id = ? AND status = 'closed'
+        `).get(req.user.organization_id, existing.incident_id)) {
+          return { status: 409, error: 'Reopen the parent incident before returning this work order for rework.' };
+        }
         const now = new Date().toISOString();
-        const nextStatus = decision === 'rework_requested' && ['resolved', 'closed'].includes(existing.status)
-          ? 'assigned'
+        const nextStatus = decision === 'rework_requested'
+          ? (existing.assigned_crew_id ? 'assigned' : 'triaged')
           : (decision === 'approved' && existing.status === 'resolved' ? 'closed' : existing.status);
         const closedAt = nextStatus === 'closed' ? (existing.closed_at || now) : null;
         const resolvedAt = ['resolved', 'closed'].includes(nextStatus) ? (existing.resolved_at || now) : null;
@@ -1191,7 +1310,7 @@ function registerWorkOrderRoutes(app, ctx) {
         return { status: 200, id: existing.id };
       }).immediate();
       if (outcome.conflictId) return conflictResponse(res, outcome.conflictId);
-      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, code: outcome.code, missing: outcome.missing });
       res.json(serialize.workOrder(fetchWorkOrderRow(outcome.id)));
     } catch (error) {
       next(error);
@@ -1238,6 +1357,7 @@ function registerWorkOrderRoutes(app, ctx) {
           parent.service_account_id || null, parent.id, validate.optionalText(body.plannedStartAt, 40),
           validate.optionalText(body.dueAt, 40)
         );
+        initializeInsertedOrder(db, req.user.organization_id, id, { preservePriority: true, preserveType: true });
         writeAudit('work_order', parent.id, req.user.id, 'follow_up_created', { followUpId: id, followUpRef: ref });
         writeAudit('work_order', id, req.user.id, 'created', { parentWorkOrderId: parent.id, workType: 'follow_up' });
       }).immediate();
@@ -1251,22 +1371,29 @@ function registerWorkOrderRoutes(app, ctx) {
   app.post('/api/work-orders/bulk-assign', authenticate, requireStaff, (req, res, next) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const ids = Array.isArray(body.workOrderIds) ? body.workOrderIds.slice(0, 50) : [];
+      const ids = Array.isArray(body.workOrderIds) ? [...new Set(body.workOrderIds.slice(0, 50).map(String))] : [];
       if (!ids.length) return res.status(400).json({ error: 'Select at least one work order.' });
       const crewId = validate.text(body.crewId, 'Crew', 2, 80);
-      const crew = db.prepare('SELECT id, name, status FROM crews WHERE id = ? AND organization_id = ?')
+      const crew = db.prepare('SELECT id, name, status, skills_json FROM crews WHERE id = ? AND organization_id = ?')
         .get(crewId, req.user.organization_id);
       if (!crew) return res.status(404).json({ error: 'Field crew not found.' });
       if (crew.status === 'offline') return res.status(409).json({ error: 'An offline crew cannot receive assignments.' });
       const now = new Date().toISOString();
       const updated = [];
+      const skipped = [];
       db.transaction(() => {
         for (const id of ids) {
-          const wo = db.prepare("SELECT id, status FROM work_orders WHERE id = ? AND organization_id = ? AND status NOT IN ('resolved', 'closed')")
-            .get(String(id), req.user.organization_id);
+          const wo = db.prepare("SELECT id, status, assigned_crew_id, required_skills_json FROM work_orders WHERE id = ? AND organization_id = ? AND status NOT IN ('resolved', 'closed')")
+            .get(id, req.user.organization_id);
           if (!wo) continue;
+          const missing = missingSkills(wo, crew);
+          if (missing.length) {
+            skipped.push({ workOrderId: wo.id, code: 'CREW_SKILLS_REQUIRED', missingSkills: missing });
+            continue;
+          }
+          if (wo.assigned_crew_id === crew.id) continue;
           const nextStatus = ['new', 'triaged'].includes(wo.status) ? 'assigned' : wo.status;
-          db.prepare('UPDATE work_orders SET assigned_crew_id = ?, status = ?, updated_at = ? WHERE id = ?')
+          db.prepare('UPDATE work_orders SET assigned_crew_id = ?, status = ?, updated_at = ?, crew_accepted_at = NULL, crew_accepted_by = NULL WHERE id = ?')
             .run(crew.id, nextStatus, now, wo.id);
           writeAudit('work_order', wo.id, req.user.id, 'crew_dispatched', { crewId: crew.id, source: 'bulk_assign' });
           updated.push(wo.id);
@@ -1276,7 +1403,7 @@ function registerWorkOrderRoutes(app, ctx) {
             .run(now, crew.id);
         }
       }).immediate();
-      res.json({ assignedCount: updated.length, workOrderIds: updated, crewId: crew.id });
+      res.json({ assignedCount: updated.length, workOrderIds: updated, crewId: crew.id, skipped });
     } catch (error) {
       next(error);
     }

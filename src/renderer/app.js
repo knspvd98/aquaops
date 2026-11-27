@@ -1,6 +1,8 @@
 import './app.css';
 import './dispatch-desk.css';
+import { formatQuantity, localDateTime, localDateTimeToIso } from '../../server/lib/regional.mjs';
 import { iconSvg } from './icons.js';
+import { mountWorkflowQueue, workflowQueueMarkup } from './workflow-queue.js';
 import {
   formatCurrencyAmount,
   formatOrgDateTime,
@@ -46,6 +48,7 @@ import {
 import {
   addAssetEvent,
   assignWorkOrderToCrew,
+  applyWorkflowTemplate,
   autoAssignWorkOrder,
   autoRouteWorkOrder,
   cancelOutage,
@@ -66,6 +69,7 @@ import {
   getWorkOrderAttachments,
   getWorkOrderMessages,
   getWorkspaceSettings,
+  getWorkflowTemplates,
   loadWorkspaceOnce,
   markWorkOrderMessagesRead,
   markSupportMessagesRead,
@@ -182,7 +186,7 @@ function mountShell() {
           <button class="nav-item is-active" data-view="desk" title="Dispatch desk"><span class="nav-icon">${iconSvg('desk')}</span><span class="nav-label" data-i18n="nav.desk">Dispatch desk</span></button>
           <button class="nav-item" data-view="incidents" title="Incidents"><span class="nav-icon">${iconSvg('incidents')}</span><span class="nav-label" data-i18n="nav.incidents">Incidents</span><b id="nav-incident-count" aria-label="Active incidents">0</b></button>
           <button class="nav-item" data-view="dashboard" title="Overview"><span class="nav-icon">${iconSvg('dashboard')}</span><span class="nav-label" data-i18n="nav.dashboard">Overview</span></button>
-          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label" data-i18n="nav.workOrders">Work orders</span><b id="nav-open-count" aria-label="Open work orders">0</b></button>
+          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label" data-i18n="nav.workOrders" data-org-term="workOrderLabel">Work orders</span><b id="nav-open-count" aria-label="Open work orders">0</b></button>
           <button class="nav-item" data-view="messages" title="Comm center"><span class="nav-icon">${iconSvg('messages')}</span><span class="nav-label" data-i18n="nav.messages">Comm center</span><b id="nav-message-count" aria-label="Unread messages">0</b></button>
           <button class="nav-item" data-view="customers" title="Subscribers"><span class="nav-icon">${iconSvg('customers')}</span><span class="nav-label" data-i18n="nav.customers">Subscribers</span></button>
           <button class="nav-item" data-view="outages" title="Outages"><span class="nav-icon">${iconSvg('outages')}</span><span class="nav-label" data-i18n="nav.outages">Outages</span></button>
@@ -190,7 +194,7 @@ function mountShell() {
           <span class="nav-group" data-i18n="nav.group.infra">GIS & Infrastructure</span>
           <button class="nav-item" data-view="network" title="GIS workstation"><span class="nav-icon">${iconSvg('network')}</span><span class="nav-label" data-i18n="nav.network">GIS workstation</span></button>
           <button class="nav-item" data-view="assets" title="Assets & PM"><span class="nav-icon">${iconSvg('assets')}</span><span class="nav-label" data-i18n="nav.assets">Assets & PM</span></button>
-          <button class="nav-item" data-view="crews" title="Workforce & crews"><span class="nav-icon">${iconSvg('crews')}</span><span class="nav-label" data-i18n="nav.crews">Workforce & crews</span></button>
+          <button class="nav-item" data-view="crews" title="Workforce & crews"><span class="nav-icon">${iconSvg('crews')}</span><span class="nav-label" data-i18n="nav.crews" data-org-term="crewLabel">Workforce & crews</span></button>
           <span class="nav-group" data-i18n="nav.group.mgmt">Control & Admin</span>
           <button class="nav-item" data-view="analytics" title="Intelligence"><span class="nav-icon">${iconSvg('analytics')}</span><span class="nav-label" data-i18n="nav.analytics">Intelligence</span></button>
           <button class="nav-item" data-view="archive" title="Archive"><span class="nav-icon">${iconSvg('archive')}</span><span class="nav-label" data-i18n="nav.archive">Archive</span></button>
@@ -261,6 +265,7 @@ function mountShell() {
               <label class="search"><span>⌕</span><input id="work-order-search" type="search" placeholder="Search reference, address, or reporter" /></label>
               <label class="filter"><span>Status</span><select id="work-order-status"><option value="all">All statuses</option></select></label>
               <label class="filter"><span>Priority</span><select id="work-order-priority"><option value="all">All priorities</option></select></label>
+              <button type="button" class="button button--secondary" data-workflow-queue data-i18n="workflow.queue">Workflow queue</button>
             </div>
             <article class="panel table-panel">
               <div class="table-heading"><strong id="work-order-result-count">0 work orders</strong><span>Click a row to review or update</span></div>
@@ -443,9 +448,16 @@ function mountShell() {
                   <label><span>Organization timezone (IANA)</span><input name="timezone" required maxlength="60" placeholder="UTC, America/Los_Angeles, Europe/Berlin, Asia/Qostanay" /></label>
                   <label><span>Default language</span><select name="defaultLanguage"><option value="en">English (en)</option><option value="ru">Русский (ru)</option></select></label>
                   <label><span>Currency (ISO 4217)</span><input name="currency" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" placeholder="USD" /></label>
-                  <label><span>Measurement units</span><select name="measurementSystem"><option value="metric">Metric (m, km, bar, m³)</option><option value="imperial">Imperial (ft, mi, psi, gal)</option></select></label>
+                  <label><span>Measurement units</span><select name="measurementSystem"><option value="metric">Metric (m, km, kPa, m³)</option><option value="imperial">Imperial (ft, mi, psi, US gal)</option></select></label>
                   <label><span>Address convention</span><select name="addressFormat"><option value="international">Auto / International</option><option value="number_first">Number first (e.g. 1420 Harbor Way)</option><option value="street_first">Street first (e.g. Hauptstraße 42 / ул. Ленина 107)</option></select></label>
                   <label><span>Shift hours (Start – End)</span><div class="inline-actions"><input name="shiftStart" value="08:00" maxlength="10" style="width:90px" /><input name="shiftEnd" value="20:00" maxlength="10" style="width:90px" /></div></label>
+                  <details class="advanced-settings deployment-form__wide"><summary data-i18n="region.terms">Organization terminology</summary><div class="advanced-settings__grid">
+                    <label><span data-i18n="region.workOrderLabel">Work orders</span><input name="workOrderLabel" maxlength="60" /></label>
+                    <label><span data-i18n="region.crewLabel">Field crews</span><input name="crewLabel" maxlength="60" /></label>
+                    <label><span data-i18n="region.districtLabel">District</span><input name="districtLabel" maxlength="60" /></label>
+                    <label><span data-i18n="region.waterServiceLabel">Water supply</span><input name="waterServiceLabel" maxlength="60" /></label>
+                    <label><span data-i18n="region.sewerServiceLabel">Wastewater</span><input name="sewerServiceLabel" maxlength="60" /></label>
+                  </div></details>
                   <details class="advanced-settings deployment-form__wide"><summary>Map provider, coordinates & external GIS overlay</summary><div class="advanced-settings__grid">
                     <label><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" required /></label>
                     <label><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" required /></label>
@@ -547,6 +559,11 @@ function mountShell() {
           <label class="field"><span>Service domain</span><select name="serviceDomain"><option value="water_supply">Water Supply (ХВС)</option><option value="sewer">Sewer (Водоотведение)</option><option value="general">General</option></select></label>
           <label class="field"><span>Work type</span><select name="workType"><option value="emergency">Emergency (АВР)</option><option value="routine">Routine</option><option value="inspection">Inspection</option><option value="corrective">Corrective</option><option value="preventive">Preventive (ППР)</option><option value="planned_repair">Planned repair</option><option value="replacement">Replacement</option><option value="follow_up">Follow-up</option></select></label>
           <label class="field"><span>Category</span><select name="category"></select></label>
+          <div class="field field--wide" id="work-order-template-section">
+            <label><span data-i18n="workflow.templateName">Template</span> <select name="templateId"></select></label>
+            <button type="button" class="button button--secondary button--sm" id="apply-work-order-template" data-i18n="workflow.apply">Apply template</button>
+            <small id="work-order-template-details"></small>
+          </div>
           <label class="field"><span>Priority</span><select name="priority"></select></label>
           <label class="field"><span>Status</span><select name="status"></select></label>
           <label class="field"><span>Assigned crew</span><select name="assignedCrewId"><option value="">Unassigned</option></select></label>
@@ -619,6 +636,7 @@ function mountShell() {
           <label class="field"><span>Vehicle</span><input name="vehicle" maxlength="80" /></label>
           <label class="field"><span>Shift name</span><input name="shiftName" maxlength="80" placeholder="Day shift" /></label>
           <label class="field"><span>Home district</span><input name="homeDistrict" maxlength="120" placeholder="Central" /></label>
+          <label class="field field--wide"><span data-i18n="workflow.crewSkills">Crew skills (comma-separated)</span><input name="skills" maxlength="1000" /></label>
           <label class="field"><span>Shift start</span><input name="shiftStart" type="time" value="08:00" /></label>
           <label class="field"><span>Shift end</span><input name="shiftEnd" type="time" value="20:00" /></label>
         </div>
@@ -725,6 +743,7 @@ function mountShell() {
         <footer><span></span><button type="button" class="button button--secondary" id="copy-temporary-password">Copy password</button></footer>
       </form>
     </dialog>
+    ${workflowQueueMarkup}
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   `;
 }
@@ -778,6 +797,10 @@ function formatOperationalDate(value) {
 
 function formatBalance(cents) {
   return formatCurrencyAmount(cents, appConfig.currency, getLang());
+}
+
+function formatMeterVolume(cubicMeters) {
+  return formatQuantity(cubicMeters, 'volume', appConfig.measurementSystem, getLang());
 }
 
 function crewName(id) {
@@ -984,7 +1007,7 @@ function renderServiceAccountDetail() {
     ['Email', account.email || '—'],
     [ru ? 'Каналы оповещения' : 'Channels', enabledChannels],
     [ru ? 'Прибор учёта' : 'Meter serial', account.meterSerial || (ru ? 'Не зарегистрирован' : 'Not registered')],
-    [ru ? 'Последнее показание' : 'Last reading', account.meterReading === null ? (ru ? 'Нет данных' : 'Not recorded') : `${Number(account.meterReading).toLocaleString()} м³ · ${formatAssetDate(account.lastReadAt)}`]
+    [ru ? 'Последнее показание' : 'Last reading', account.meterReading === null ? (ru ? 'Нет данных' : 'Not recorded') : `${formatMeterVolume(account.meterReading)} · ${formatAssetDate(account.lastReadAt)}`]
   ].forEach(([label, value]) => {
     const item = element('div');
     item.append(element('dt', '', label), element('dd', '', value));
@@ -1027,7 +1050,7 @@ function renderServiceAccountDetail() {
     ul.style.cssText = 'margin:6px 0 0;padding-left:18px;font-size:12px;color:var(--muted-strong)';
     historyList.slice(0, 6).forEach((entry) => {
       const li = document.createElement('li');
-      li.textContent = `${Number(entry.reading).toLocaleString()} м³ · ${formatAssetDate(entry.recordedAt)} (${entry.source || 'manual'})`;
+      li.textContent = `${formatMeterVolume(entry.reading)} · ${formatAssetDate(entry.recordedAt)} (${entry.source || 'manual'})`;
       ul.append(li);
     });
     meterSection.append(ul);
@@ -2225,22 +2248,75 @@ async function openWorkOrderDialog(item = null) {
   if (form.elements.holdReason) form.elements.holdReason.value = value.holdReason || '';
   if (form.elements.equipmentRequired) form.elements.equipmentRequired.value = value.equipmentRequired || '';
   const categoryControl = form.elements.category;
-  const categories = await getCategories().catch(() => []);
+  const [categories, templates] = await Promise.all([
+    getCategories().catch(() => []), getWorkflowTemplates().catch(() => [])
+  ]);
   const labels = Object.fromEntries(categories.map((category) => [
     category.nameEn, getLang() === 'ru' ? category.nameRu : category.nameEn
   ]));
   const names = categories.length ? Object.keys(labels) : WORK_ORDER_CATEGORIES;
   const current = item?.category || (names.includes(value.category) ? value.category : names[0]);
+  const templateControl = form.elements.templateId;
+  const details = document.querySelector('#work-order-template-details');
+  const apply = document.querySelector('#apply-work-order-template');
+  const categoryForForm = () => categories.find((entry) => entry.nameEn === categoryControl.value);
+  const refreshTemplateOptions = () => {
+    const category = categoryForForm();
+    const compatible = templates.filter((entry) => !entry.categoryId || entry.categoryId === category?.id);
+    templateControl.replaceChildren(new Option(t('workflow.autoSelection', 'Use category defaults'), ''));
+    for (const entry of compatible) templateControl.add(new Option(entry.name, entry.id));
+    if (item?.workflowTemplateId && !compatible.some((entry) => entry.id === item.workflowTemplateId)) {
+      templateControl.add(new Option(item.workflowTemplateName, item.workflowTemplateId));
+    }
+    templateControl.value = item?.workflowTemplateId || '';
+    templateControl.disabled = Boolean(item?.workflowTemplateName) || Boolean(item && !['new', 'triaged', 'assigned'].includes(item.status));
+    apply.hidden = !item || templateControl.disabled;
+    apply.disabled = true;
+  };
+  const showTemplate = (updateNewOrder = false) => {
+    const category = categoryForForm();
+    const selected = templates.find((entry) => entry.id === templateControl.value);
+    const automatic = !item && templates.find((entry) => entry.automatic && entry.categoryId === category?.id);
+    const template = selected || automatic;
+    details.textContent = item?.workflowTemplateName || [template?.name, ...(template?.requiredSkills || []), ...(template?.requiredMaterials || [])]
+      .filter(Boolean).join(' · ');
+    apply.disabled = !selected;
+    if (updateNewOrder && !item) {
+      if (template || category) form.elements.serviceDomain.value = template?.serviceDomain || category.serviceDomain;
+      if (template || category) form.elements.priority.value = template?.defaultPriority || category.defaultPriority;
+      if (template) form.elements.workType.value = template.workType;
+    }
+  };
+  templateControl.onchange = () => showTemplate(true);
   categoryControl.onchange = () => {
-    const category = categories.find((entry) => entry.nameEn === categoryControl.value);
-    if (!category) return;
-    form.elements.serviceDomain.value = category.serviceDomain;
-    form.elements.priority.value = category.defaultPriority;
+    refreshTemplateOptions();
+    showTemplate(true);
+  };
+  apply.onclick = async () => {
+    apply.disabled = true;
+    try {
+      const updated = await applyWorkflowTemplate(item.id, templateControl.value, Number(form.dataset.expectedRevision));
+      form.dataset.expectedRevision = String(updated.revision);
+      form.elements.priority.value = updated.priority;
+      form.elements.workType.value = updated.workType;
+      form.elements.serviceDomain.value = updated.serviceDomain;
+      form.elements.equipmentRequired.value = updated.equipmentRequired;
+      details.textContent = updated.workflowTemplateName;
+      templateControl.disabled = true;
+      apply.hidden = true;
+      setWorkspace(await loadWorkspaceOnce());
+      toast(t('workflow.applied', 'Workflow template applied.'));
+    } catch (error) {
+      toast(error.message, 'error');
+      apply.disabled = false;
+    }
   };
   categoryControl.replaceChildren();
   populateSelect(categoryControl, [...new Set([...names, current].filter(Boolean))], labels);
   categoryControl.value = current || '';
   form.elements.priority.value = value.priority;
+  refreshTemplateOptions();
+  showTemplate(!item);
   form.elements.status.value = value.status;
   form.elements.assignedCrewId.value = value.assignedCrewId || '';
   form.elements.assignedDispatcherId.value = value.assignedDispatcherId || '';
@@ -2274,6 +2350,7 @@ async function openWorkOrderDialog(item = null) {
           control.value = field;
         }
       }
+      showTemplate();
       document.querySelector('#intake-draft-status').textContent = restored.source === 'server'
         ? `Restored synced draft (${new Date(restored.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).`
         : restored.source === 'desktop-local'
@@ -2458,10 +2535,7 @@ async function autoRouteCurrentWorkOrder() {
 }
 
 function dateTimeInput(value) {
-  if (!value) return '';
-  const date = new Date(value);
-  const offset = date.getTimezoneOffset() * 60_000;
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+  return localDateTime(value, appConfig.timezone);
 }
 
 function assetDateInput(value) {
@@ -2521,7 +2595,7 @@ function openAssetDialog(item = null) {
 function openCrewDialog(item = null) {
   const form = document.querySelector('#crew-form');
   form.reset();
-  const value = item || { status: 'available', members: 2, shiftName: 'Day shift', shiftStart: '08:00', shiftEnd: '20:00', homeDistrict: '' };
+  const value = item || { status: 'available', members: 2, shiftName: 'Day shift', shiftStart: appConfig.workingHours.shiftStart, shiftEnd: appConfig.workingHours.shiftEnd, homeDistrict: '' };
   form.elements.id.value = value.id || '';
   form.elements.name.value = value.name || '';
   form.elements.status.value = value.status;
@@ -2532,6 +2606,7 @@ function openCrewDialog(item = null) {
   form.elements.shiftStart.value = value.shiftStart || '08:00';
   form.elements.shiftEnd.value = value.shiftEnd || '20:00';
   form.elements.homeDistrict.value = value.homeDistrict || '';
+  form.elements.skills.value = (value.skills || []).join(', ');
   document.querySelector('#crew-form-title').textContent = item ? `Edit ${value.name}` : 'Add field crew';
   document.querySelector('#crew-dialog').showModal();
 }
@@ -2738,6 +2813,8 @@ async function submitOutage(event, overrideRevision = null) {
   event?.preventDefault();
   const form = document.querySelector('#outage-form');
   const data = Object.fromEntries(new FormData(form));
+  const existing = state.pendingOutageConflict || state.outages.find((item) => item.id === data.id);
+  const outageTime = (field) => localDateTimeToIso(data[field], appConfig.timezone, existing?.[field]);
   try {
     const addresses = String(data.addresses || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const affectedDistricts = String(data.affectedDistricts || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -2746,9 +2823,9 @@ async function submitOutage(event, overrideRevision = null) {
       addresses,
       affectedDistricts,
       expectedRevision: overrideRevision ?? (Number(form.dataset.expectedRevision) || undefined),
-      startAt: new Date(data.startAt).toISOString(),
-      estimatedRestoreAt: data.estimatedRestoreAt ? new Date(data.estimatedRestoreAt).toISOString() : '',
-      revisedRestoreAt: data.revisedRestoreAt ? new Date(data.revisedRestoreAt).toISOString() : '',
+      startAt: outageTime('startAt'),
+      estimatedRestoreAt: outageTime('estimatedRestoreAt'),
+      revisedRestoreAt: outageTime('revisedRestoreAt'),
       location: data.latitude && data.longitude ? { lat: data.latitude, lng: data.longitude } : null
     }, data.id);
     state.pendingOutageConflict = null;
@@ -2938,6 +3015,9 @@ function fillDeploymentForm(deployment) {
   form.elements.networkUrl.value = deployment.networkUrl || '';
   form.elements.networkSourceName.value = deployment.networkSourceName || '';
   form.elements.networkSourceUrl.value = deployment.networkSourceUrl || '';
+  for (const key of ['workOrderLabel', 'crewLabel', 'districtLabel', 'waterServiceLabel', 'sewerServiceLabel']) {
+    form.elements[key].value = deployment.terminology?.[key] || '';
+  }
 }
 
 async function submitDeployment(event) {
@@ -2960,6 +3040,8 @@ async function submitDeployment(event) {
       currency: form.elements.currency.value,
       measurementSystem: form.elements.measurementSystem?.value || 'metric',
       addressFormat: form.elements.addressFormat?.value || 'international',
+      terminology: Object.fromEntries(['workOrderLabel', 'crewLabel', 'districtLabel', 'waterServiceLabel', 'sewerServiceLabel']
+        .map((key) => [key, form.elements[key].value])),
       workingHours: {
         shiftStart: form.elements.shiftStart?.value || '08:00',
         shiftEnd: form.elements.shiftEnd?.value || '20:00',
@@ -3311,6 +3393,7 @@ function configureStaticContent() {
     currency: appConfig.currency,
     measurementSystem: appConfig.measurementSystem,
     addressFormat: appConfig.addressFormat,
+    terminology: appConfig.terminology,
     workingHours: appConfig.workingHours,
     tileUrl: appConfig.map.tileUrl,
     tileAttribution: appConfig.map.tileAttribution,
@@ -3416,12 +3499,21 @@ function applySession(session) {
   document.querySelector('#admin-nav').hidden = !isAdmin;
   document.querySelector('#admin-users-card').hidden = !isAdmin;
   document.querySelector('#new-crew').hidden = !isAdmin;
+  document.querySelectorAll('[data-workflow-queue]').forEach((button) => { button.hidden = !connected; });
   document.querySelectorAll('.crew-admin-column').forEach((cell) => { cell.hidden = !isAdmin; });
   if (isAdmin && !state.adminLoaded) loadAdminUsers();
 }
 
 async function start() {
   mountShell();
+  mountWorkflowQueue({
+    openWorkOrder: async (id) => {
+      const latest = (await loadWorkspaceOnce()).workOrders.find((order) => order.id === id);
+      if (latest) await openWorkOrderDialog(latest);
+    },
+    refreshWorkspace: async () => setWorkspace(await loadWorkspaceOnce()),
+    getRole: () => state.session?.user?.role
+  });
   deskController = mountDispatchDesk(document.querySelector('[data-section="desk"]'), {
     edit: openWorkOrderDialog,
     assign: dispatchWorkOrder,
@@ -3462,8 +3554,7 @@ async function start() {
       const item = state.workOrders.find((w) => w.id === woId);
       if (item) openWorkOrderDialog(item);
     },
-    onRefreshWorkspace: async () => setWorkspace(await loadWorkspaceOnce()),
-    getOutages: () => state.outages
+    onRefreshWorkspace: async () => setWorkspace(await loadWorkspaceOnce())
   });
   shiftsController = mountShiftsView(document.querySelector('[data-section="shifts"]'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),

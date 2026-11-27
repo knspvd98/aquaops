@@ -1,4 +1,5 @@
 import L from 'leaflet';
+import { formatQuantity, formatStructuredAddress } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
 import { getLang } from './i18n.js';
 import {
@@ -79,11 +80,7 @@ function haversineMeters(a, b) {
 }
 
 function formatDistance(meters) {
-  if (appConfig.measurementSystem === 'imperial') {
-    const feet = meters * 3.28084;
-    return feet >= 5280 ? `${(feet / 5280).toFixed(2)} mi` : `${Math.round(feet)} ft`;
-  }
-  return meters >= 1000 ? `${(meters / 1000).toFixed(2)} km` : `${Math.round(meters)} m`;
+  return formatQuantity(meters, 'distance', appConfig.measurementSystem, getLang());
 }
 
 function esc(str) {
@@ -277,7 +274,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
           fillOpacity: 0.7,
           weight: 1
         }).bindPopup(`
-          <strong>${esc(row.address)}</strong><br/>
+          <strong>${esc(formatStructuredAddress(row, appConfig.addressFormat))}</strong><br/>
           <small>${esc(row.district || appConfig.city.name || 'Service area')} · ${esc(row.coordinateQuality || 'verified')}</small><br/>
           <small>${esc(row.source || 'Organization GIS catalog')}</small>
         `).addTo(layers.buildings);

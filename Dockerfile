@@ -13,6 +13,9 @@ COPY --from=dependencies /opt/aquaops/node_modules ./node_modules
 COPY server/package.json ./package.json
 COPY server/*.js ./
 COPY server/scripts ./scripts
+COPY server/domains ./domains
+COPY server/lib ./lib
+COPY server/gis ./gis
 RUN mkdir -p /var/lib/aquaops && chown -R node:node /var/lib/aquaops /opt/aquaops
 USER node
 EXPOSE 8787

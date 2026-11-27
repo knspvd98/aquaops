@@ -1,9 +1,10 @@
-import { getLang } from './i18n.js';
+import { appConfig } from './config.js';
+import { formatOrgDateTime, getLang, t } from './i18n.js';
 import {
   createFollowUpWorkOrder,
   createPmSchedule,
   createTerritory,
-  createWorkflowTemplate,
+  saveWorkflowTemplate,
   deleteCategory,
   deleteGisDataset,
   deleteTerritory,
@@ -38,7 +39,7 @@ import {
 function esc(str) {
   const s = document.createElement('span');
   s.textContent = String(str ?? '');
-  return s.innerHTML;
+  return s.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 export const pmPanelMarkup = `
@@ -521,7 +522,7 @@ export const adminExtrasMarkup = `
           </select>
         </label>
         <label><span>Bot Token (@BotFather)</span><input name="botToken" type="password" placeholder="123456:ABC-DEF…" autocomplete="off" /></label>
-        <label><span>Webhook URL (HTTPS)</span><input name="webhookUrl" type="url" placeholder="https://ops.example.org/api/webhooks/telegram/your-slug" /></label>
+        <label><span>Webhook URL (HTTPS)</span><input name="webhookUrl" type="url" placeholder="https://ops.example.org/api/integrations/telegram/webhook/your-slug" /></label>
         <label><span>Webhook Secret (min 12 chars)</span><input name="webhookSecret" type="password" placeholder="Secret token header" autocomplete="off" /></label>
         <label><span>Poll Interval (ms)</span><input name="pollIntervalMs" type="number" min="2000" max="60000" value="5000" /></label>
         <div class="inline-actions">
@@ -532,7 +533,7 @@ export const adminExtrasMarkup = `
       </form>
     </article>
 
-    <article class="panel admin-section">
+    <article class="panel admin-section admin-section--wide">
       <div class="admin-section__header">
         <div>
           <h3 id="admin-wf-heading">Workflow Templates & Escalation Policy</h3>
@@ -547,33 +548,73 @@ export const adminExtrasMarkup = `
             <option value="manual">Manual dispatch only</option>
           </select>
         </label>
-        <label><span>Critical escalation (min)</span><input name="criticalMinutes" type="number" min="15" max="10080" value="60" /></label>
-        <label><span>High escalation (min)</span><input name="highMinutes" type="number" min="30" max="20160" value="240" /></label>
-        <label><span>Escalate to role</span>
-          <select name="escalateToRole">
-            <option value="supervisor">Supervisor</option>
-            <option value="admin">Administrator</option>
-            <option value="dispatcher">Lead Dispatcher</option>
-          </select>
+        <label><span data-i18n="workflow.slaClock">Deadline clock</span>
+          <select name="slaClock"><option value="elapsed" data-i18n="workflow.elapsed">Elapsed time</option>
+            <option value="working" data-i18n="workflow.working">Working calendar</option></select>
         </label>
-        <div class="inline-actions">
-          <button type="submit" class="button button--secondary button--sm">Save policy</button>
+        <label><span data-i18n="workflow.escalateTo">Escalate to</span>
+          <select name="escalateToRole"><option value="supervisor" data-i18n="workflow.supervisor">Supervisor</option>
+            <option value="admin" data-i18n="nav.admin">Administration</option><option value="dispatcher" data-i18n="nav.desk">Dispatch desk</option></select>
+        </label>
+        <label><span data-i18n="workflow.escalationsEnabled">Automatic escalation</span><input type="checkbox" name="escalationEnabled" /></label>
+        <label><span data-i18n="workflow.onBreach">Escalate when SLA expires</span><input type="checkbox" name="slaBreach" /></label>
+        <div class="deployment-form__wide table-scroll">
+          <table><thead><tr><th data-i18n="workflow.priority">Priority</th><th data-i18n="workflow.slaMinutes">Fallback SLA (min)</th>
+            <th data-i18n="workflow.threshold">Escalate after (min, 0 disables)</th><th data-i18n="workflow.approval">Supervisor approval</th></tr></thead>
+            <tbody>${[
+              ['critical', 'Critical', 60], ['high', 'High', 240], ['normal', 'Normal', 1440], ['low', 'Low', 2880]
+            ].map(([key, label, sla]) => `<tr><th data-i18n="priority.${key}">${label}</th>
+              <td><input name="sla_${key}" type="number" min="1" max="86400" value="${sla}" required aria-label="${label} SLA minutes" /></td>
+              <td><input name="${key}Minutes" type="number" min="0" max="86400" value="0" required aria-label="${label} escalation minutes" /></td>
+              <td><input name="approval" type="checkbox" value="${key}" aria-label="${label} requires approval" /></td>
+            </tr>`).join('')}</tbody></table>
         </div>
+        <fieldset class="deployment-form__wide">
+          <legend data-i18n="workflow.approvalByType">Additional approval by work type</legend>
+          ${[
+            ['emergency', 'Emergency'], ['routine', 'Routine'], ['inspection', 'Inspection'], ['corrective', 'Corrective'],
+            ['preventive', 'Preventive'], ['planned_repair', 'Planned repair'], ['replacement', 'Replacement'], ['follow_up', 'Follow-up']
+          ].map(([type, label]) => `<label><input name="approval" type="checkbox" value="${type}" /> <span data-i18n="workType.${type}">${label}</span></label>`).join('')}
+        </fieldset>
+        <fieldset class="deployment-form__wide">
+          <legend data-i18n="workflow.calendar">Working calendar</legend>
+          ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day, key) => `<label><input type="checkbox" name="calendarDay" value="${key}" />
+            <span data-i18n="workflow.day${key}">${day}</span></label>`).join('')}
+        </fieldset>
+        <label><span data-i18n="workflow.calendarStart">Work starts</span><input name="calendarStart" type="time" required /></label>
+        <label><span data-i18n="workflow.calendarEnd">Work ends</span><input name="calendarEnd" type="time" required /></label>
+        <label class="deployment-form__wide"><span data-i18n="workflow.closures">Closure dates (YYYY-MM-DD, one per line)</span>
+          <textarea name="closedDates" rows="2"></textarea></label>
+        <div class="inline-actions"><button type="submit" class="button button--secondary button--sm" data-i18n="workflow.savePolicy">Save policy</button></div>
       </form>
-      <form id="admin-template-form" class="pm-add-form" style="margin:8px 0">
-        <input name="name" required placeholder="Template name (e.g. Main Break Repair)" />
-        <select name="serviceDomain">
-          <option value="water_supply">Water Supply</option>
-          <option value="sewer">Wastewater</option>
-          <option value="general">General</option>
-        </select>
-        <select name="defaultPriority">
-          <option value="critical">Critical</option>
-          <option value="high">High</option>
-          <option value="normal" selected>Normal</option>
-        </select>
-        <input name="checklist" placeholder="Checklist items (semicolon-separated)" />
-        <button type="submit" class="button button--primary button--sm">Add template</button>
+      <form id="admin-template-form" class="deployment-form">
+        <input type="hidden" name="id">
+        <label><span data-i18n="workflow.templateName">Template name</span><input name="name" required maxlength="120" /></label>
+        <label><span data-i18n="workflow.category">Service category</span><select name="categoryId"></select></label>
+        <label><span data-i18n="workflow.service">Service</span><select name="serviceDomain">
+          <option value="water_supply" data-i18n="domain.water_supply">Water Supply</option><option value="sewer" data-i18n="domain.sewer">Wastewater</option>
+          <option value="general" data-i18n="domain.general">General</option>
+        </select></label>
+        <label><span data-i18n="workflow.workType">Work type</span><select name="workType">
+          ${['emergency', 'routine', 'inspection', 'corrective', 'preventive', 'planned_repair', 'replacement', 'follow_up'].map((type) =>
+            `<option value="${type}" data-i18n="workType.${type}">${type.replaceAll('_', ' ')}</option>`).join('')}
+        </select></label>
+        <label><span data-i18n="workflow.priority">Priority</span><select name="defaultPriority">
+          <option value="critical" data-i18n="priority.critical">Critical</option><option value="high" data-i18n="priority.high">High</option>
+          <option value="normal" data-i18n="priority.normal" selected>Normal</option><option value="low" data-i18n="priority.low">Low</option>
+        </select></label>
+        <label><span data-i18n="workflow.escalationOverride">Escalation override in minutes (0 uses policy)</span><input name="escalationMinutes" type="number" min="0" max="43200" value="0" required /></label>
+        <label><span data-i18n="workflow.automatic">Apply automatically for this category</span><input type="checkbox" name="automatic" /></label>
+        <label><span data-i18n="workflow.approval">Supervisor approval</span><input type="checkbox" name="approvalRequired" /></label>
+        <label><span data-i18n="workflow.templateEnabled">Template enabled</span><input type="checkbox" name="active" checked /></label>
+        <label><span data-i18n="workflow.checklistLines">Checklist steps (one per line)</span><textarea rows="2" name="checklist"></textarea></label>
+        <label><span data-i18n="workflow.skillLines">Required skills (one per line)</span><textarea rows="2" name="requiredSkills"></textarea></label>
+        <label><span data-i18n="workflow.materialLines">Planned materials (one per line)</span><textarea rows="2" name="requiredMaterials"></textarea></label>
+        <label><span data-i18n="workflow.equipmentLines">Required equipment (one per line)</span><textarea rows="2" name="requiredEquipment"></textarea></label>
+        <div class="inline-actions">
+          <button type="submit" class="button button--primary button--sm" data-i18n="workflow.saveTemplate">Save template</button>
+          <button type="button" class="button button--ghost button--sm" id="admin-template-clear" data-i18n="workflow.newTemplate">New template</button>
+        </div>
       </form>
       <div id="admin-templates-list" style="display:flex;flex-direction:column;gap:6px;margin-top:6px"></div>
     </article>
@@ -600,7 +641,10 @@ export const adminExtrasMarkup = `
           <option value="low">Low</option>
         </select>
         <input name="slaMinutes" type="number" min="15" max="43200" value="240" style="width:90px" title="SLA minutes" />
-        <button type="submit" class="button button--primary button--sm" id="admin-cat-add-btn">Add</button>
+        <input type="hidden" name="id">
+        <label><span data-i18n="workflow.checklistLines">Checklist steps (one per line)</span><textarea name="defaultChecklist" rows="2"></textarea></label>
+        <button type="submit" class="button button--primary button--sm" id="admin-cat-add-btn" data-i18n="workflow.saveCategory">Save category</button>
+        <button type="button" class="button button--ghost button--sm" id="admin-cat-clear" data-i18n="workflow.newCategory">New category</button>
       </form>
       <div class="table-scroll">
         <table>
@@ -765,35 +809,53 @@ export function mountAdminExtras(root, { onToast }) {
     } catch (e) { onToast?.(e.message, true); }
   });
 
+  const priorities = ['critical', 'high', 'normal', 'low'];
+  const lines = (value) => String(value || '').split(/\r?\n|;/u).map((item) => item.trim()).filter(Boolean);
+  function resetEditor(form) {
+    form.reset();
+    form.elements.id.value = '';
+  }
+  root.querySelector('#admin-template-clear').onclick = () => resetEditor(tplForm);
+  root.querySelector('#admin-cat-clear').onclick = () => resetEditor(catForm);
+
   policyForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const fd = new FormData(policyForm);
     try {
       await saveWorkflowPolicy({
-        assignmentRule: String(fd.get('assignmentRule')),
+        assignmentRule: fd.get('assignmentRule'),
+        slaClock: fd.get('slaClock'),
+        requireSupervisorApprovalFor: fd.getAll('approval'),
+        prioritySlaMinutes: Object.fromEntries(priorities.map((key) => [key, Number(fd.get('sla_' + key))])),
         escalationRules: {
-          criticalMinutes: Number(fd.get('criticalMinutes')) || 60,
-          highMinutes: Number(fd.get('highMinutes')) || 240,
-          escalateToRole: String(fd.get('escalateToRole'))
+          ...Object.fromEntries(priorities.map((key) => [key + 'Minutes', Number(fd.get(key + 'Minutes'))])),
+          enabled: fd.has('escalationEnabled'),
+          slaBreach: fd.has('slaBreach'),
+          escalateToRole: fd.get('escalateToRole')
+        },
+        workingCalendar: {
+          days: fd.getAll('calendarDay').map(Number),
+          start: fd.get('calendarStart'), end: fd.get('calendarEnd'), closedDates: lines(fd.get('closedDates'))
         }
       });
-      onToast?.('Workflow & escalation policy saved.');
+      onToast?.(t('workflow.policySaved', 'Workflow & escalation policy saved.'));
     } catch (e) { onToast?.(e.message, true); }
   });
 
   tplForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const fd = new FormData(tplForm);
-    const checklist = String(fd.get('checklist') || '').split(';').map((s) => s.trim()).filter(Boolean);
     try {
-      await createWorkflowTemplate({
-        name: String(fd.get('name')).trim(),
-        serviceDomain: String(fd.get('serviceDomain')),
-        defaultPriority: String(fd.get('defaultPriority')),
-        defaultChecklist: checklist
-      });
-      tplForm.reset();
-      onToast?.('Work-order template added.');
+      await saveWorkflowTemplate({
+        name: fd.get('name'), categoryId: fd.get('categoryId'), serviceDomain: fd.get('serviceDomain'),
+        workType: fd.get('workType'), defaultPriority: fd.get('defaultPriority'), defaultChecklist: lines(fd.get('checklist')),
+        escalationMinutes: Number(fd.get('escalationMinutes')), automatic: fd.has('automatic'),
+        active: fd.has('active'), approvalRequired: fd.has('approvalRequired'),
+        requiredSkills: lines(fd.get('requiredSkills')), requiredMaterials: lines(fd.get('requiredMaterials')),
+        requiredEquipment: lines(fd.get('requiredEquipment'))
+      }, fd.get('id'));
+      resetEditor(tplForm);
+      onToast?.(t('workflow.templateSaved', 'Work-order template saved.'));
       await refresh();
     } catch (e) { onToast?.(e.message, true); }
   });
@@ -888,14 +950,42 @@ export function mountAdminExtras(root, { onToast }) {
         providersList.innerHTML = (providers || []).map((p) => `
           <div class="pm-row" style="padding:8px 10px">
             <div>
-              <strong>${esc(p.displayName)}</strong> <span class="badge ${p.enabled ? 'badge--good' : ''}">${esc(p.enabled ? p.mode : 'disabled')}</span>
+              <strong>${esc(p.displayName)}</strong>
+              <span class="badge ${['healthy', 'available'].includes(p.healthStatus) ? 'badge--good' : ''}">${esc(t('provider.' + p.healthStatus, p.healthStatus.replaceAll('_', ' ')))}</span>
               ${p.webhookPath ? `<div><small class="mono">${esc(p.webhookPath)}</small></div>` : ''}
+              ${p.relayPath ? `<div><small class="mono">${esc(p.relayPath)}</small></div>` : ''}
+              ${p.lastActivityAt ? `<div><small>${esc(formatOrgDateTime(p.lastActivityAt, appConfig.timezone))}</small></div>` : ''}
+              ${p.lastError ? `<div><small>${esc(p.lastError)}</small></div>` : ''}
+              ${['email', 'external_crm', 'webhook', 'phone'].includes(p.channel) ? `
+                <details class="advanced-settings">
+                  <summary>${esc(t('provider.configure', 'Configure connection'))}</summary>
+                  <form class="deployment-form" data-provider-form="${esc(p.channel)}">
+                    <label>${esc(t('provider.mode', 'Mode'))}<select name="mode">${p.allowedModes.map((mode) => `<option value="${esc(mode)}" ${mode === p.mode ? 'selected' : ''}>${esc(t('provider.mode.' + mode, mode.replaceAll('_', ' ')))}</option>`).join('')}</select></label>
+                    <label>${esc(t('provider.secret', 'Shared secret'))}<input type="password" name="secret" autocomplete="new-password" minlength="12" placeholder="${esc(p.hasSecret ? (ru ? 'Настроен' : 'Configured') : '')}" /></label>
+                    ${p.channel === 'email' ? `<label>${esc(t('provider.address', 'Intake email address'))}<input type="email" name="inboundAddress" value="${esc(p.config.inboundAddress || '')}" /></label>` : ''}
+                    ${p.channel === 'phone' ? `<label>${esc(t('provider.hotline', 'Hotline number'))}<input type="tel" name="hotlineNumber" value="${esc(p.config.hotlineNumber || '')}" /></label>` : ''}
+                    ${['webhook', 'external_crm'].includes(p.channel) ? `<label>${esc(t('provider.system', 'Connected system'))}<input name="systemName" value="${esc(p.config.systemName || '')}" maxlength="80" /></label>` : ''}
+                    <button type="submit" class="button button--secondary button--sm">${esc(t('provider.save', 'Save connection'))}</button>
+                  </form>
+                </details>` : ''}
             </div>
             <button type="button" class="button ${p.enabled ? 'button--ghost' : 'button--secondary'} button--sm" data-prov-toggle="${esc(p.channel)}" data-prov-next="${!p.enabled}">
               ${p.enabled ? (ru ? 'Отключить' : 'Disable') : (ru ? 'Включить' : 'Enable')}
             </button>
           </div>
         `).join('');
+        providersList.querySelectorAll('[data-provider-form]').forEach((form) => {
+          form.onsubmit = async (event) => {
+            event.preventDefault();
+            const provider = providers.find((item) => item.channel === form.dataset.providerForm);
+            const { mode, secret, ...values } = Object.fromEntries(new FormData(form));
+            try {
+              await updateCommProvider(provider.channel, { mode, enabled: mode !== 'disabled', secret, config: { ...provider.config, ...values } });
+              onToast?.(t('provider.saved', 'Provider connection saved.'));
+              await refresh();
+            } catch (error) { onToast?.(error.message, true); }
+          };
+        });
         providersList.querySelectorAll('[data-prov-toggle]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             try {
@@ -909,23 +999,57 @@ export function mountAdminExtras(root, { onToast }) {
 
       if (policy && policyForm) {
         policyForm.elements.assignmentRule.value = policy.assignmentRule || 'territory_and_specialization';
-        policyForm.elements.criticalMinutes.value = policy.escalationRules?.criticalMinutes || 60;
-        policyForm.elements.highMinutes.value = policy.escalationRules?.highMinutes || 240;
-        policyForm.elements.escalateToRole.value = policy.escalationRules?.escalateToRole || 'supervisor';
+        policyForm.elements.slaClock.value = policy.slaClock;
+        policyForm.elements.escalateToRole.value = policy.escalationRules.escalateToRole;
+        policyForm.elements.escalationEnabled.checked = policy.escalationRules.enabled;
+        policyForm.elements.slaBreach.checked = policy.escalationRules.slaBreach;
+        for (const key of priorities) {
+          policyForm.elements['sla_' + key].value = policy.prioritySlaMinutes[key];
+          policyForm.elements[key + 'Minutes'].value = policy.escalationRules[key + 'Minutes'];
+        }
+        for (const control of policyForm.querySelectorAll('[name=approval]')) {
+          control.checked = policy.requireSupervisorApprovalFor.includes(control.value);
+        }
+        for (const control of policyForm.querySelectorAll('[name=calendarDay]')) {
+          control.checked = policy.workingCalendar.days.includes(Number(control.value));
+        }
+        policyForm.elements.calendarStart.value = policy.workingCalendar.start;
+        policyForm.elements.calendarEnd.value = policy.workingCalendar.end;
+        policyForm.elements.closedDates.value = policy.workingCalendar.closedDates.join('\n');
       }
 
       if (tplList) {
+        const categorySelect = tplForm.elements.categoryId;
+        const selected = categorySelect.value;
+        categorySelect.replaceChildren(new Option(t('workflow.anyCategory', 'Any category (manual)'), ''));
+        for (const category of cats || []) {
+          categorySelect.add(new Option(ru ? category.nameRu : category.nameEn, category.id));
+        }
+        categorySelect.value = selected;
         tplList.innerHTML = (templates || []).length
           ? templates.map((tp) => `
               <div class="pm-row" style="padding:6px 10px">
                 <div>
                   <strong>${esc(tp.name)}</strong> <span class="badge">${esc(tp.serviceDomain)}</span> <span class="badge">${esc(tp.defaultPriority)}</span>
-                  <small>${(tp.defaultChecklist || []).length} checklist step(s)</small>
+                  <small>${esc(tp.automatic ? t('workflow.automaticShort', 'Automatic') : t('workflow.manualShort', 'Manual'))} · ${tp.defaultChecklist.length}</small>
                 </div>
+                <button type="button" class="button button--secondary button--sm" data-tpl-edit="${esc(tp.id)}">${ru ? 'Изменить' : 'Edit'}</button>
                 <button type="button" class="button button--ghost button--sm" data-tpl-del="${esc(tp.id)}">${ru ? 'Удалить' : 'Delete'}</button>
               </div>
             `).join('')
           : `<p class="muted-copy" style="font-size:12px">${esc(ru ? 'Шаблонов нарядов пока нет.' : 'No custom work-order templates yet.')}</p>`;
+        tplList.querySelectorAll('[data-tpl-edit]').forEach((button) => {
+          button.onclick = () => {
+            const template = templates.find((entry) => entry.id === button.dataset.tplEdit);
+            for (const key of ['id', 'name', 'categoryId', 'serviceDomain', 'workType', 'defaultPriority', 'escalationMinutes']) {
+              tplForm.elements[key].value = template[key];
+            }
+            for (const key of ['automatic', 'approvalRequired', 'active']) tplForm.elements[key].checked = template[key];
+            for (const key of ['requiredSkills', 'requiredEquipment', 'requiredMaterials']) tplForm.elements[key].value = template[key].join('\n');
+            tplForm.elements.checklist.value = template.defaultChecklist.join('\n');
+            tplForm.elements.name.focus();
+          };
+        });
         tplList.querySelectorAll('[data-tpl-del]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             try {
@@ -954,6 +1078,7 @@ export function mountAdminExtras(root, { onToast }) {
           <td class="mono">${c.slaMinutes} ${ru ? 'мин' : 'min'} (${(c.slaMinutes / 60).toFixed(1)}h)</td>
           <td>
             <div class="inline-actions">
+              <button type="button" class="button button--secondary button--sm" data-cat-edit="${esc(c.id)}">${ru ? 'Изменить' : 'Edit'}</button>
               <button type="button" class="button button--ghost button--sm" data-cat-bump="${esc(c.id)}" data-cat-sla="${c.slaMinutes}">${ru ? '+60м' : '+60m'}</button>
               <button type="button" class="button button--ghost button--sm" data-cat-del="${esc(c.id)}">${ru ? 'Удалить' : 'Delete'}</button>
             </div>
@@ -961,6 +1086,16 @@ export function mountAdminExtras(root, { onToast }) {
         </tr>
       `).join('');
 
+      catBody.querySelectorAll('[data-cat-edit]').forEach((button) => {
+        button.onclick = () => {
+          const category = cats.find((entry) => entry.id === button.dataset.catEdit);
+          for (const key of ['id', 'nameEn', 'nameRu', 'serviceDomain', 'defaultPriority', 'slaMinutes']) {
+            catForm.elements[key].value = category[key];
+          }
+          catForm.elements.defaultChecklist.value = category.defaultChecklist.join('\n');
+          catForm.elements.nameEn.focus();
+        };
+      });
       catBody.querySelectorAll('[data-cat-bump]').forEach((btn) => {
         btn.addEventListener('click', async () => {
           try {
@@ -1054,10 +1189,11 @@ export function mountAdminExtras(root, { onToast }) {
         nameEn: String(fd.get('nameEn')).trim(),
         nameRu: String(fd.get('nameRu')).trim(),
         defaultPriority: String(fd.get('defaultPriority')),
-        slaMinutes: Number(fd.get('slaMinutes')) || 240
-      });
-      catForm.reset();
-      onToast?.('Category & SLA rule added.');
+        slaMinutes: Number(fd.get('slaMinutes')) || 240,
+        defaultChecklist: lines(fd.get('defaultChecklist'))
+      }, fd.get('id'));
+      resetEditor(catForm);
+      onToast?.(t('workflow.categorySaved', 'Category & SLA rule saved.'));
       await refresh();
     } catch (e) { onToast?.(e.message, true); }
   });

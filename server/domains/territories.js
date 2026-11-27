@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const validate = require('../validation');
-const { normalizeWorkflowPolicy, validTimezoneOrDefault } = require('../lib/context');
+const { textList, listFromJson } = require('../lib/workflow');
+const { normalizeWorkflowPolicy, normalizeWorkingCalendar, validTimezoneOrDefault } = require('../lib/context');
 
 const TERRITORY_TYPES = new Set(['branch', 'department', 'dispatch_center', 'city', 'service_territory']);
 const WORK_TYPES = new Set(['emergency', 'routine', 'inspection', 'corrective', 'preventive', 'planned_repair', 'replacement', 'follow_up']);
@@ -45,6 +46,9 @@ function serializeTemplate(row) {
     defaultPriority: row.default_priority,
     defaultChecklist,
     requiredEquipment,
+    requiredSkills: listFromJson(row.required_skills_json),
+    requiredMaterials: listFromJson(row.required_materials_json),
+    automatic: Boolean(row.automatic),
     approvalRequired: Boolean(row.approval_required),
     escalationMinutes: Number(row.escalation_minutes || 0),
     active: Boolean(row.active),
@@ -54,7 +58,7 @@ function serializeTemplate(row) {
 }
 
 function registerTerritoryAndWorkflowRoutes(app, ctx) {
-  const { db, authenticate, requireAdmin, writeAudit } = ctx;
+  const { db, authenticate, requireStaff, requireAdmin, writeAudit } = ctx;
 
   // --- Multi-city / multi-territory organization subdivisions ---
   app.get('/api/territories', authenticate, (req, res) => {
@@ -172,7 +176,7 @@ function registerTerritoryAndWorkflowRoutes(app, ctx) {
   });
 
   // --- Configurable Work-Order Templates & Controlled Workflow Policies ---
-  app.get('/api/workflow-templates', authenticate, (req, res) => {
+  app.get('/api/workflow-templates', authenticate, requireStaff, (req, res) => {
     const includeInactive = req.user.role === 'admin' && req.query.all === 'true';
     const rows = db.prepare(`
       SELECT * FROM work_order_templates
@@ -182,81 +186,63 @@ function registerTerritoryAndWorkflowRoutes(app, ctx) {
     res.json(rows.map(serializeTemplate));
   });
 
-  app.post('/api/admin/workflow-templates', authenticate, requireAdmin, (req, res, next) => {
+  function writeTemplate(req, res, next) {
     try {
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const orgId = req.user.organization_id;
+      const existing = req.params.id && db.prepare('SELECT * FROM work_order_templates WHERE id = ? AND organization_id = ?')
+        .get(req.params.id, orgId);
+      if (req.params.id && !existing) return res.status(404).json({ error: 'Workflow template not found.' });
+      const current = existing ? serializeTemplate(existing) : {};
+      const body = { ...current, ...req.body };
       const name = validate.text(body.name, 'Template name', 2, 120);
       const serviceDomain = ['water_supply', 'sewer', 'general'].includes(body.serviceDomain) ? body.serviceDomain : 'water_supply';
       const workType = WORK_TYPES.has(body.workType) ? body.workType : 'emergency';
-      const defaultPriority = ['low', 'normal', 'high', 'critical'].includes(body.defaultPriority) ? body.defaultPriority : 'normal';
+      const priority = ['low', 'normal', 'high', 'critical'].includes(body.defaultPriority) ? body.defaultPriority : 'normal';
       const categoryId = validate.optionalText(body.categoryId, 80) || null;
-      if (categoryId) {
-        const cat = db.prepare('SELECT id FROM organization_categories WHERE id = ? AND organization_id = ?')
-          .get(categoryId, req.user.organization_id);
-        if (!cat) return res.status(400).json({ error: 'Category does not belong to this organization.' });
+      const active = Number(body.active !== false);
+      const automatic = Number(body.automatic === true);
+      if (!categoryId && automatic && active) throw new Error('An automatic template requires a service category.');
+      if (categoryId && !db.prepare('SELECT 1 FROM organization_categories WHERE organization_id = ? AND id = ?').get(orgId, categoryId)) {
+        throw new Error('Template category must belong to this organization.');
       }
-      const checklist = Array.isArray(body.defaultChecklist)
-        ? body.defaultChecklist.map((s) => validate.optionalText(s, 180)).filter(Boolean).slice(0, 25)
-        : [];
-      const equipment = Array.isArray(body.requiredEquipment)
-        ? body.requiredEquipment.map((s) => validate.optionalText(s, 80)).filter(Boolean).slice(0, 20)
-        : [];
-      const approvalRequired = Number(Boolean(body.approvalRequired));
-      const escalationMinutes = Math.max(0, Math.min(43200, Number(body.escalationMinutes || 0) || 0));
-      const id = randomUUID();
+      const escalation = Number(body.escalationMinutes ?? 0);
+      if (!Number.isInteger(escalation) || escalation < 0 || escalation > 43200) {
+        throw new Error('Escalation minutes must be a whole number from 0 to 43200.');
+      }
+      const id = existing?.id || randomUUID();
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO work_order_templates (
           id, organization_id, name, category_id, service_domain, work_type, default_priority,
-          default_checklist_json, required_equipment_json, approval_required, escalation_minutes,
-          active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(
-        id, req.user.organization_id, name, categoryId, serviceDomain, workType, defaultPriority,
-        JSON.stringify(checklist), JSON.stringify(equipment), approvalRequired, escalationMinutes, now, now
-      );
-      writeAudit('workflow_template', id, req.user.id, 'created', { name, workType, defaultPriority });
-      res.status(201).json(serializeTemplate(db.prepare('SELECT * FROM work_order_templates WHERE id = ?').get(id)));
+          default_checklist_json, required_equipment_json, required_skills_json, required_materials_json,
+          automatic, approval_required, escalation_minutes, active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name, category_id = excluded.category_id, service_domain = excluded.service_domain,
+          work_type = excluded.work_type, default_priority = excluded.default_priority,
+          default_checklist_json = excluded.default_checklist_json, required_equipment_json = excluded.required_equipment_json,
+          required_skills_json = excluded.required_skills_json, required_materials_json = excluded.required_materials_json,
+          automatic = excluded.automatic, approval_required = excluded.approval_required,
+          escalation_minutes = excluded.escalation_minutes, active = excluded.active, updated_at = excluded.updated_at
+        WHERE work_order_templates.organization_id = excluded.organization_id
+      `).run(id, orgId, name, categoryId, serviceDomain, workType, priority, JSON.stringify(textList(body.defaultChecklist)),
+        JSON.stringify(textList(body.requiredEquipment, 20, 80)), JSON.stringify(textList(body.requiredSkills, 20, 80)),
+        JSON.stringify(textList(body.requiredMaterials, 20, 100)), automatic, Number(body.approvalRequired === true),
+        escalation, active, existing?.created_at || now, now);
+      writeAudit('workflow_template', id, req.user.id, existing ? 'updated' : 'created', { name, automatic: Boolean(automatic), active: Boolean(active) });
+      res.status(existing ? 200 : 201).json(serializeTemplate(db.prepare(
+        'SELECT * FROM work_order_templates WHERE id = ? AND organization_id = ?'
+      ).get(id, orgId)));
     } catch (error) {
+      if (String(error.code).includes('SQLITE_CONSTRAINT_UNIQUE')) {
+        return res.status(409).json({ error: 'This category already has an active automatic template.' });
+      }
       next(error);
     }
-  });
+  }
 
-  app.patch('/api/admin/workflow-templates/:id', authenticate, requireAdmin, (req, res, next) => {
-    try {
-      const existing = db.prepare('SELECT * FROM work_order_templates WHERE id = ? AND organization_id = ?')
-        .get(req.params.id, req.user.organization_id);
-      if (!existing) return res.status(404).json({ error: 'Workflow template not found.' });
-      const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const name = body.name !== undefined ? validate.text(body.name, 'Template name', 2, 120) : existing.name;
-      const serviceDomain = ['water_supply', 'sewer', 'general'].includes(body.serviceDomain) ? body.serviceDomain : existing.service_domain;
-      const workType = WORK_TYPES.has(body.workType) ? body.workType : existing.work_type;
-      const defaultPriority = ['low', 'normal', 'high', 'critical'].includes(body.defaultPriority) ? body.defaultPriority : existing.default_priority;
-      const checklistJson = body.defaultChecklist !== undefined
-        ? JSON.stringify((Array.isArray(body.defaultChecklist) ? body.defaultChecklist : []).map((s) => validate.optionalText(s, 180)).filter(Boolean).slice(0, 25))
-        : existing.default_checklist_json;
-      const equipmentJson = body.requiredEquipment !== undefined
-        ? JSON.stringify((Array.isArray(body.requiredEquipment) ? body.requiredEquipment : []).map((s) => validate.optionalText(s, 80)).filter(Boolean).slice(0, 20))
-        : existing.required_equipment_json;
-      const approvalRequired = body.approvalRequired !== undefined ? Number(Boolean(body.approvalRequired)) : existing.approval_required;
-      const escalationMinutes = body.escalationMinutes !== undefined
-        ? Math.max(0, Math.min(43200, Number(body.escalationMinutes || 0) || 0))
-        : existing.escalation_minutes;
-      const active = body.active !== undefined ? Number(Boolean(body.active)) : existing.active;
-      const now = new Date().toISOString();
-      db.prepare(`
-        UPDATE work_order_templates
-        SET name = ?, service_domain = ?, work_type = ?, default_priority = ?,
-          default_checklist_json = ?, required_equipment_json = ?, approval_required = ?,
-          escalation_minutes = ?, active = ?, updated_at = ?
-        WHERE id = ? AND organization_id = ?
-      `).run(name, serviceDomain, workType, defaultPriority, checklistJson, equipmentJson, approvalRequired, escalationMinutes, active, now, existing.id, req.user.organization_id);
-      writeAudit('workflow_template', existing.id, req.user.id, 'updated', { name, active: Boolean(active) });
-      res.json(serializeTemplate(db.prepare('SELECT * FROM work_order_templates WHERE id = ?').get(existing.id)));
-    } catch (error) {
-      next(error);
-    }
-  });
+  app.post('/api/admin/workflow-templates', authenticate, requireAdmin, writeTemplate);
+  app.patch('/api/admin/workflow-templates/:id', authenticate, requireAdmin, writeTemplate);
 
   app.delete('/api/admin/workflow-templates/:id', authenticate, requireAdmin, (req, res) => {
     const existing = db.prepare('SELECT id, name FROM work_order_templates WHERE id = ? AND organization_id = ?')
@@ -267,16 +253,16 @@ function registerTerritoryAndWorkflowRoutes(app, ctx) {
     res.sendStatus(204);
   });
 
-  app.get('/api/admin/workflow-policy', authenticate, (req, res) => {
+  app.get('/api/admin/workflow-policy', authenticate, requireStaff, (req, res) => {
     const row = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?')
       .get(req.user.organization_id);
     const parsed = row?.config_json ? JSON.parse(row.config_json) : {};
-    res.json(normalizeWorkflowPolicy(parsed.workflowPolicy));
+    res.json({ ...normalizeWorkflowPolicy(parsed.workflowPolicy), workingCalendar: normalizeWorkingCalendar(parsed.workingCalendar) });
   });
 
   app.put('/api/admin/workflow-policy', authenticate, requireAdmin, (req, res, next) => {
     try {
-      const policy = normalizeWorkflowPolicy(req.body || {});
+      const body = req.body || {};
       const existing = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?')
         .get(req.user.organization_id);
       const parsed = existing?.config_json ? JSON.parse(existing.config_json) : {
@@ -288,7 +274,15 @@ function registerTerritoryAndWorkflowRoutes(app, ctx) {
         timezone: 'UTC',
         defaultLanguage: 'en'
       };
+      const previous = parsed.workflowPolicy || {};
+      const policy = normalizeWorkflowPolicy({
+        ...previous, ...body,
+        escalationRules: { ...previous.escalationRules, ...body.escalationRules },
+        prioritySlaMinutes: { ...previous.prioritySlaMinutes, ...body.prioritySlaMinutes }
+      });
+      const workingCalendar = normalizeWorkingCalendar(body.workingCalendar ?? parsed.workingCalendar);
       parsed.workflowPolicy = policy;
+      parsed.workingCalendar = workingCalendar;
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO organization_settings (organization_id, config_json, updated_by, updated_at)
@@ -297,7 +291,7 @@ function registerTerritoryAndWorkflowRoutes(app, ctx) {
           updated_by = excluded.updated_by, updated_at = excluded.updated_at
       `).run(req.user.organization_id, JSON.stringify(parsed), req.user.id, now);
       writeAudit('workflow_policy', req.user.organization_id, req.user.id, 'updated', policy);
-      res.json(policy);
+      res.json({ ...policy, workingCalendar });
     } catch (error) {
       next(error);
     }

@@ -1,3 +1,5 @@
+import { appConfig } from './config.js';
+
 const LANG_STORAGE_KEY = 'aquaops.lang.v1';
 
 const DICT = {
@@ -183,6 +185,99 @@ const DICT = {
     'workType.follow_up': 'Follow-up'
   },
   ru: {
+    'gis.addressNearCoordinates': 'Найти адрес по координатам',
+    'gis.noCatalogMatch': 'В каталоге нет совпадений. Адрес можно ввести вручную.',
+    'provider.configure': 'Настроить подключение',
+    'provider.mode': 'Режим',
+    'provider.secret': 'Общий секрет',
+    'provider.address': 'Адрес входящей почты',
+    'provider.hotline': 'Телефон горячей линии',
+    'provider.system': 'Внешняя система',
+    'provider.save': 'Сохранить подключение',
+    'provider.saved': 'Подключение сохранено.',
+    'provider.retry': 'Повторить отправку',
+    'provider.healthy': 'Работает',
+    'provider.available': 'Доступно',
+    'provider.setup_required': 'Требуется настройка',
+    'provider.awaiting_activity': 'Ожидает подключения',
+    'provider.disabled': 'Отключено',
+    'provider.degraded': 'Сбой',
+    'provider.mode.disabled': 'Отключено',
+    'provider.mode.manual': 'Вручную',
+    'provider.mode.webhook': 'Входящие через webhook',
+    'provider.mode.smtp_relay': 'Почтовый шлюз',
+    'provider.mode.api': 'API',
+    'provider.mode.relay': 'Двусторонний шлюз',
+    'region.terms': 'Терминология организации',
+    'region.workOrderLabel': 'Наряды',
+    'region.crewLabel': 'Полевые бригады',
+    'region.districtLabel': 'Территория',
+    'region.waterServiceLabel': 'Водоснабжение',
+    'region.sewerServiceLabel': 'Водоотведение',
+    'workflow.queue': 'Очередь контроля',
+    'workflow.close': 'Закрыть',
+    'workflow.awaiting': 'Ожидают проверки руководителя',
+    'workflow.escalations': 'Эскалации',
+    'workflow.history': 'Показать подтверждённые',
+    'workflow.reviewNotes': 'Примечания к проверке',
+    'workflow.approve': 'Одобрить и закрыть',
+    'workflow.rework': 'Вернуть на доработку',
+    'workflow.noReview': 'Нет нарядов, ожидающих проверки.',
+    'workflow.unacknowledged': 'Не подтверждено',
+    'workflow.breach': 'Срок SLA нарушен',
+    'workflow.thresholdReached': 'Достигнут порог эскалации',
+    'workflow.note': 'Примечание к подтверждению',
+    'workflow.acknowledge': 'Подтвердить',
+    'workflow.noEscalations': 'Нет эскалаций.',
+    'workflow.slaClock': 'Порядок расчёта срока',
+    'workflow.elapsed': 'Календарное время',
+    'workflow.working': 'Рабочий календарь',
+    'workflow.escalateTo': 'Кому направить эскалацию',
+    'workflow.supervisor': 'Руководитель',
+    'workflow.escalationsEnabled': 'Автоматическая эскалация',
+    'workflow.onBreach': 'Эскалация при нарушении срока SLA',
+    'workflow.priority': 'Приоритет',
+    'workflow.slaMinutes': 'Базовый срок SLA, мин',
+    'workflow.threshold': 'Эскалация через, мин (0 — отключено)',
+    'workflow.approval': 'Одобрение руководителя',
+    'workflow.approvalByType': 'Дополнительное одобрение по типу работ',
+    'workflow.calendar': 'Рабочий календарь',
+    'workflow.day0': 'Вс',
+    'workflow.day1': 'Пн',
+    'workflow.day2': 'Вт',
+    'workflow.day3': 'Ср',
+    'workflow.day4': 'Чт',
+    'workflow.day5': 'Пт',
+    'workflow.day6': 'Сб',
+    'workflow.calendarStart': 'Начало работы',
+    'workflow.calendarEnd': 'Окончание работы',
+    'workflow.closures': 'Нерабочие даты (ГГГГ-ММ-ДД, по одной на строку)',
+    'workflow.savePolicy': 'Сохранить правила',
+    'workflow.templateName': 'Название шаблона',
+    'workflow.category': 'Категория работ',
+    'workflow.service': 'Служба',
+    'workflow.workType': 'Тип работ',
+    'workflow.escalationOverride': 'Срок эскалации шаблона, мин (0 — по общим правилам)',
+    'workflow.automatic': 'Применять автоматически для этой категории',
+    'workflow.templateEnabled': 'Шаблон активен',
+    'workflow.checklistLines': 'Пункты чек-листа (по одному на строку)',
+    'workflow.skillLines': 'Обязательные навыки (по одному на строку)',
+    'workflow.materialLines': 'Плановые материалы (по одному на строку)',
+    'workflow.equipmentLines': 'Обязательное оборудование (по одному на строку)',
+    'workflow.saveTemplate': 'Сохранить шаблон',
+    'workflow.newTemplate': 'Новый шаблон',
+    'workflow.saveCategory': 'Сохранить категорию',
+    'workflow.newCategory': 'Новая категория',
+    'workflow.apply': 'Применить шаблон',
+    'workflow.crewSkills': 'Навыки бригады (через запятую)',
+    'workflow.autoSelection': 'Применить настройки категории',
+    'workflow.applied': 'Шаблон работ применён.',
+    'workflow.policySaved': 'Правила работ и эскалаций сохранены.',
+    'workflow.templateSaved': 'Шаблон наряда сохранён.',
+    'workflow.anyCategory': 'Любая категория (вручную)',
+    'workflow.automaticShort': 'Автоматически',
+    'workflow.manualShort': 'Вручную',
+    'workflow.categorySaved': 'Категория и срок SLA сохранены.',
     // Brand & Shell
     'brand.subtitle': 'Управление водоканалом',
     'nav.group.dispatch': 'Диспетчерская',
@@ -366,6 +461,7 @@ const DICT = {
 };
 
 const listeners = new Set();
+const originalContent = new WeakMap();
 let orgDefaultLang = 'en';
 let userPreferredLang = null;
 
@@ -422,16 +518,22 @@ export function t(key, fallback = '') {
 }
 
 export function localizeDom(root = document) {
-  root.querySelectorAll('[data-i18n]').forEach((el) => {
-    const val = t(el.dataset.i18n, el.textContent);
-    if (val) el.textContent = val;
-  });
-  root.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
-    el.setAttribute('placeholder', t(el.dataset.i18nPlaceholder, el.getAttribute('placeholder') || ''));
-  });
-  root.querySelectorAll('[data-i18n-title]').forEach((el) => {
-    el.setAttribute('title', t(el.dataset.i18nTitle, el.getAttribute('title') || ''));
-  });
+  const fallback = (element, key, value) => {
+    if (!originalContent.has(element)) originalContent.set(element, {});
+    const values = originalContent.get(element);
+    values[key] ??= value;
+    return values[key];
+  };
+  for (const el of root.querySelectorAll('[data-i18n]')) {
+    const original = fallback(el, 'text', el.textContent);
+    el.textContent = appConfig.terminology[el.dataset.orgTerm] || t(el.dataset.i18n, original);
+  }
+  for (const attr of ['placeholder', 'title']) {
+    for (const el of root.querySelectorAll(`[data-i18n-${attr}]`)) {
+      const original = fallback(el, attr, el.getAttribute(attr) || '');
+      el.setAttribute(attr, t(el.getAttribute(`data-i18n-${attr}`), original));
+    }
+  }
 }
 
 export function localeTag(lang = getLang()) {
@@ -478,6 +580,8 @@ export function localizedPriority(priority) {
 }
 
 export function localizedDomain(domain) {
+  if (domain === 'water_supply' && appConfig.terminology.waterServiceLabel) return appConfig.terminology.waterServiceLabel;
+  if (domain === 'sewer' && appConfig.terminology.sewerServiceLabel) return appConfig.terminology.sewerServiceLabel;
   return t(`domain.${domain || 'water_supply'}`, domain || 'water_supply');
 }
 
