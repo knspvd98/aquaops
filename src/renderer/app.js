@@ -5,6 +5,7 @@ import { iconSvg } from './icons.js';
 import { mountWorkflowQueue, workflowQueueMarkup } from './workflow-queue.js';
 import {
   formatCurrencyAmount,
+  formatNumber,
   formatOrgDateTime,
   getLang,
   localizeDom,
@@ -559,56 +560,56 @@ function mountShell() {
       </form>
     </dialog>
 
-    <dialog class="modal" id="work-order-dialog">
+    <dialog class="modal" id="work-order-dialog" aria-labelledby="work-order-form-title">
       <form method="dialog" id="work-order-form">
         <input type="hidden" name="id" /><input type="hidden" name="reference" />
-        <header><div><span class="eyebrow">Operations queue</span><h2 id="work-order-form-title">New work order</h2></div><button type="button" class="icon-button" data-close="work-order-dialog" aria-label="Close">×</button></header>
-        <div id="intake-draft" class="draft-banner" hidden><span id="intake-draft-status" role="status">Draft saved securely.</span> <button type="button" class="text-button" id="discard-intake">Discard draft</button></div>
+        <header><div><span class="eyebrow" data-i18n="workOrder.editor.queue">Operations queue</span><h2 id="work-order-form-title">New work order</h2></div><button type="button" class="icon-button" data-close="work-order-dialog" data-i18n-aria-label="workOrder.editor.close" aria-label="Close">×</button></header>
+        <div id="intake-draft" class="draft-banner" hidden><span id="intake-draft-status" role="status" data-i18n="workOrder.editor.draftSaved">Draft saved securely.</span> <button type="button" class="text-button" id="discard-intake" data-i18n="workOrder.editor.discardDraft">Discard draft</button></div>
         <div id="work-order-conflict" class="conflict-banner" hidden>
-          <strong>Concurrent edit detected</strong>
-          <span id="work-order-conflict-detail"></span>
+          <strong data-i18n="workOrder.editor.conflictTitle">Concurrent edit detected</strong>
+          <span id="work-order-conflict-detail" role="alert"></span>
           <div class="conflict-banner__actions">
-            <button type="button" class="button button--primary button--sm" id="wo-conflict-apply">Apply my edits to latest revision</button>
-            <button type="button" class="button button--ghost button--sm" id="wo-conflict-reload">Discard & load latest</button>
+            <button type="button" class="button button--primary button--sm" id="wo-conflict-apply" data-i18n="workOrder.editor.applyConflict">Apply my edits to latest revision</button>
+            <button type="button" class="button button--ghost button--sm" id="wo-conflict-reload" data-i18n="workOrder.editor.loadLatest">Discard & load latest</button>
           </div>
         </div>
         <div id="intake-history-hint" class="draft-banner" style="background:var(--warning-soft);border-color:var(--warning-border);color:var(--warning)" hidden></div>
         <div class="form-grid">
-          <label class="field field--wide"><span>Address or affected area</span><input name="address" required maxlength="240" placeholder="Street address, intersection, or service area" /></label>
-          <label class="field"><span>Service domain</span><select name="serviceDomain"><option value="water_supply">Water Supply (ХВС)</option><option value="sewer">Sewer (Водоотведение)</option><option value="general">General</option></select></label>
-          <label class="field"><span>Work type</span><select name="workType"><option value="emergency">Emergency (АВР)</option><option value="routine">Routine</option><option value="inspection">Inspection</option><option value="corrective">Corrective</option><option value="preventive">Preventive (ППР)</option><option value="planned_repair">Planned repair</option><option value="replacement">Replacement</option><option value="follow_up">Follow-up</option></select></label>
-          <label class="field"><span>Category</span><select name="category"></select></label>
+          <label class="field field--wide"><span data-i18n="workOrder.editor.address">Address or affected area</span><input name="address" required maxlength="240" data-i18n-placeholder="workOrder.editor.addressPlaceholder" placeholder="Street address, intersection, or service area" /></label>
+          <label class="field"><span data-i18n="workOrder.editor.service">Service domain</span><select name="serviceDomain"><option value="water_supply" data-i18n="workOrder.editor.water" data-org-term="waterServiceLabel">Water Supply (ХВС)</option><option value="sewer" data-i18n="workOrder.editor.sewer" data-org-term="sewerServiceLabel">Sewer (Водоотведение)</option><option value="general" data-i18n="workOrder.editor.general">General</option></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.type">Work type</span><select name="workType"><option value="emergency" data-i18n="workOrder.editor.emergency">Emergency (АВР)</option><option value="routine" data-i18n="workType.routine">Routine</option><option value="inspection" data-i18n="workType.inspection">Inspection</option><option value="corrective" data-i18n="workType.corrective">Corrective</option><option value="preventive" data-i18n="workOrder.editor.preventive">Preventive (ППР)</option><option value="planned_repair" data-i18n="workType.planned_repair">Planned repair</option><option value="replacement" data-i18n="workType.replacement">Replacement</option><option value="follow_up" data-i18n="workType.follow_up">Follow-up</option></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.category">Category</span><select name="category"></select></label>
           <div class="field field--wide" id="work-order-template-section">
-            <label><span data-i18n="workflow.templateName">Template</span> <select name="templateId"></select></label>
+            <label><span data-i18n="workOrder.editor.template">Template</span> <select name="templateId"></select></label>
             <button type="button" class="button button--secondary button--sm" id="apply-work-order-template" data-i18n="workflow.apply">Apply template</button>
             <small id="work-order-template-details"></small>
           </div>
-          <label class="field"><span>Priority</span><select name="priority"></select></label>
-          <label class="field"><span>Status</span><select name="status"></select></label>
-          <label class="field"><span>Assigned crew</span><select name="assignedCrewId"><option value="">Unassigned</option></select></label>
-          <label class="field"><span>Responsible dispatcher</span><select name="assignedDispatcherId"><option value="">Unassigned</option></select></label>
-          <label class="field"><span>Related network asset</span><select name="assetId"><option value="">No linked asset</option></select></label>
-          <label class="field field--wide"><span>Description</span><textarea name="description" required minlength="5" maxlength="2000" rows="3" placeholder="Describe the issue and any immediate risks"></textarea></label>
-          <label class="field"><span>Reporter name</span><input name="reporterName" maxlength="120" /></label>
-          <label class="field"><span>Reporter phone</span><input name="reporterPhone" maxlength="40" /></label>
-          <label class="field"><span>Hold / block reason</span><select name="holdReason"><option value="">Not on hold</option><option value="awaiting_parts">Awaiting parts</option><option value="awaiting_equipment">Awaiting equipment</option><option value="awaiting_excavation_permit">Awaiting excavation permit</option><option value="access_denied">Access denied</option><option value="awaiting_shutoff">Awaiting valve shutoff</option><option value="weather">Weather</option><option value="other">Other</option></select></label>
-          <label class="field"><span>Equipment required</span><input name="equipmentRequired" maxlength="500" placeholder="Excavator, pump, clamp DN250" /></label>
-          <label class="field"><span>Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" /></label>
-          <label class="field"><span>Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" /></label>
-          <label class="field field--wide"><span>Materials used</span><input name="materialsUsed" maxlength="1000" placeholder="Pipes, clamps, valves, fittings used in repair" /></label>
-          <label class="field field--wide"><span>Field observations & resolution notes</span><textarea name="resolutionNotes" rows="2" maxlength="2000" placeholder="Findings, pressure check, and completion summary"></textarea></label>
+          <label class="field"><span data-i18n="workOrder.editor.priority">Priority</span><select name="priority"></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.status">Status</span><select name="status"></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.assignedCrew">Assigned crew</span><select name="assignedCrewId"><option value="" data-i18n="workOrder.editor.unassigned">Unassigned</option></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.dispatcher">Responsible dispatcher</span><select name="assignedDispatcherId"><option value="" data-i18n="workOrder.editor.unassigned">Unassigned</option></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.asset">Related network asset</span><select name="assetId"><option value="" data-i18n="workOrder.editor.noAsset">No linked asset</option></select></label>
+          <label class="field field--wide"><span data-i18n="workOrder.editor.description">Description</span><textarea name="description" required minlength="5" maxlength="2000" rows="3" data-i18n-placeholder="workOrder.editor.descriptionPlaceholder" placeholder="Describe the issue and any immediate risks"></textarea></label>
+          <label class="field"><span data-i18n="workOrder.editor.reporter">Reporter name</span><input name="reporterName" maxlength="120" /></label>
+          <label class="field"><span data-i18n="workOrder.editor.phone">Reporter phone</span><input name="reporterPhone" maxlength="40" /></label>
+          <label class="field"><span data-i18n="workOrder.editor.holdReason">Hold / block reason</span><select name="holdReason"><option value="" data-i18n="workOrder.editor.notOnHold">Not on hold</option><option value="awaiting_parts" data-i18n="workOrder.editor.awaitingParts">Awaiting parts</option><option value="awaiting_equipment" data-i18n="workOrder.editor.awaitingEquipment">Awaiting equipment</option><option value="awaiting_excavation_permit" data-i18n="workOrder.editor.awaitingPermit">Awaiting excavation permit</option><option value="access_denied" data-i18n="workOrder.editor.accessDenied">Access denied</option><option value="awaiting_shutoff" data-i18n="workOrder.editor.awaitingShutoff">Awaiting valve shutoff</option><option value="weather" data-i18n="workOrder.editor.weather">Weather</option><option value="other" data-i18n="workOrder.editor.otherHold">Other</option></select></label>
+          <label class="field"><span data-i18n="workOrder.editor.equipment">Equipment required</span><input name="equipmentRequired" maxlength="500" data-i18n-placeholder="workOrder.editor.equipmentPlaceholder" placeholder="Excavator, pump, clamp DN250" /></label>
+          <label class="field"><span data-i18n="workOrder.editor.latitude">Latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" /></label>
+          <label class="field"><span data-i18n="workOrder.editor.longitude">Longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" /></label>
+          <label class="field field--wide"><span data-i18n="workOrder.editor.materials">Materials used</span><input name="materialsUsed" maxlength="1000" data-i18n-placeholder="workOrder.editor.materialsPlaceholder" placeholder="Pipes, clamps, valves, fittings used in repair" /></label>
+          <label class="field field--wide"><span data-i18n="workOrder.editor.observations">Field observations & resolution notes</span><textarea name="resolutionNotes" rows="2" maxlength="2000" data-i18n-placeholder="workOrder.editor.observationsPlaceholder" placeholder="Findings, pressure check, and completion summary"></textarea></label>
         </div>
         <section class="case-attachments" id="work-order-attachments" hidden>
-          <div class="case-communication__header"><div><h3>Evidence and documents</h3><p>JPEG, PNG, WebP, or PDF · maximum 8 MB</p></div><label class="attachment-upload">Add file<input id="attachment-input" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" /></label></div>
+          <div class="case-communication__header"><div><h3 data-i18n="workOrder.editor.evidence">Evidence and documents</h3><p data-i18n="workOrder.editor.evidenceFormats">JPEG, PNG, WebP, or PDF · maximum 8 MB</p></div><label class="attachment-upload"><span data-i18n="workOrder.editor.addFile">Add file</span><input id="attachment-input" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" /></label></div>
           <div class="attachment-list" id="attachment-list"></div>
         </section>
         <section class="case-communication" id="work-order-communication" hidden>
-          <div class="case-communication__header"><div><h3>Report conversation</h3><p>Shared messages are visible to the client and assigned crew.</p></div><span id="case-message-count"></span></div>
+          <div class="case-communication__header"><div><h3 data-i18n="workOrder.editor.conversation">Report conversation</h3><p data-i18n="workOrder.editor.conversationHelp">Shared messages are visible to the client and assigned crew.</p></div><span id="case-message-count"></span></div>
           <div class="case-messages" id="case-messages"></div>
-          <div class="case-composer"><textarea id="case-message-input" rows="2" maxlength="2000" placeholder="Send an operational update"></textarea><select id="case-message-visibility"><option value="shared">Client and crew</option><option value="internal">Staff and crew only</option></select><button type="button" class="button button--secondary" id="send-case-message">Send</button></div>
+          <div class="case-composer"><textarea id="case-message-input" aria-label="Message" data-i18n-aria-label="comm.message" rows="2" maxlength="2000" data-i18n-placeholder="workOrder.editor.messagePlaceholder" placeholder="Send an operational update"></textarea><select id="case-message-visibility" aria-label="Message visibility" data-i18n-aria-label="comm.visibility"><option value="shared" data-i18n="workOrder.editor.messageShared">Client and crew</option><option value="internal" data-i18n="workOrder.editor.messageInternal">Staff and crew only</option></select><button type="button" class="button button--secondary" id="send-case-message" data-i18n="workOrder.editor.send">Send</button></div>
         </section>
         <div class="assignment-recommendation" id="assignment-recommendation" hidden></div>
-        <footer><p class="form-note">Coordinates are optional. Use the service-area center for quick placement.</p><button type="button" class="button button--ghost" id="use-city-center">Use map center</button><button type="button" class="button button--secondary" id="auto-route" hidden>Auto-route dispatcher</button><button type="button" class="button button--secondary" id="auto-assign" hidden>Auto-assign crew</button><button type="submit" class="button button--primary">Save work order</button></footer>
+        <footer><p class="form-note" data-i18n="workOrder.editor.coordinatesHelp">Coordinates are optional. Use the service-area center for quick placement.</p><button type="button" class="button button--ghost" id="use-city-center" data-i18n="workOrder.editor.useMapCenter">Use map center</button><button type="button" class="button button--secondary" id="auto-route" data-i18n="workOrder.editor.autoRoute" hidden>Auto-route dispatcher</button><button type="button" class="button button--secondary" id="auto-assign" data-i18n="workOrder.editor.autoAssign" hidden>Auto-assign crew</button><button type="submit" class="button button--primary" data-i18n="workOrder.editor.save">Save work order</button></footer>
       </form>
     </dialog>
 
@@ -934,7 +935,7 @@ function renderDashboardBriefings() {
   );
 
   const dueAssets = state.assets.filter((item) => item.nextServiceAt && new Date(item.nextServiceAt) <= new Date());
-  const atRisk = state.assets.filter((item) => ['poor', 'critical'].includes(t('asset.condition.' + item.condition, item.condition)));
+  const atRisk = state.assets.filter((item) => ['poor', 'critical'].includes(item.condition));
   document.querySelector('#dashboard-assets').replaceChildren(
     briefRow('Condition exceptions', 'Poor or critical infrastructure records', String(atRisk.length), atRisk.length ? 'danger' : 'success'),
     briefRow('Maintenance due', 'Service date reached or overdue', String(dueAssets.length), dueAssets.length ? 'warning' : 'success')
@@ -1344,7 +1345,7 @@ function renderAssets() {
     const identity = element('td');
     identity.append(element('strong', 'table-reference', item.code), element('small', '', item.name));
     const condition = element('td');
-    condition.append(element('span', `asset-condition asset-condition--${item.condition}`, item.condition));
+    condition.append(element('span', `asset-condition asset-condition--${item.condition}`, t('asset.condition.' + item.condition, item.condition)));
     const status = element('td');
     status.append(element('span', `asset-status asset-status--${item.status}`, t('asset.status.' + item.status, ASSET_STATUS_LABELS[item.status] || item.status)));
     row.append(
@@ -1607,7 +1608,10 @@ function renderCrews() {
 function renderMessageThread(container, messages) {
   if (!messages.length) {
     const empty = element('div', 'chat-placeholder');
-    empty.append(element('strong', '', 'No messages yet'), element('p', '', 'Send the first update to start this report conversation.'));
+    empty.append(
+      element('strong', '', workOrderText('noMessages')),
+      element('p', '', workOrderText('firstMessage'))
+    );
     container.replaceChildren(empty);
     return;
   }
@@ -1616,9 +1620,10 @@ function renderMessageThread(container, messages) {
     const own = message.author.id === currentUserId || (state.session?.mode === 'demo' && message.author.role === 'dispatcher');
     const wrapper = element('div', `chat-message${own ? ' chat-message--own' : ''}${message.visibility === 'internal' ? ' chat-message--internal' : ''}`);
     const header = element('div', 'chat-message__meta');
+    const sentAgo = formatRelativeTime(message.createdAt, Date.now(), getLang());
     header.append(
       element('strong', '', message.author.displayName),
-      element('span', '', `${message.visibility === 'internal' ? 'Internal · ' : ''}${formatRelativeTime(message.createdAt)}`)
+      element('span', '', message.visibility === 'internal' ? `${workOrderText('internal')} · ${sentAgo}` : sentAgo)
     );
     wrapper.append(header, element('p', '', message.body));
     return wrapper;
@@ -2261,6 +2266,10 @@ function populateSelect(select, values, labels = {}, localePrefix = '') {
   }));
 }
 
+function workOrderText(key, values = {}) {
+  return t(`workOrder.editor.${key}`).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
+}
+
 async function clearIntakeDraft() {
   await draftManager.clear('work-order');
   const notice = document.querySelector('#intake-draft');
@@ -2294,8 +2303,14 @@ function scheduleIntakeHistoryCheck() {
         assetId: form.elements.assetId.value
       });
       const parts = [];
-      if (result.items?.length) parts.push(`${result.items.length} previous work order${result.items.length === 1 ? '' : 's'} at this address`);
-      if (result.candidates?.length) parts.push(`Active incident candidate: ${result.candidates[0].reference} (${result.candidates[0].reasons.join(', ')})`);
+      if (result.items?.length) {
+        const key = result.items.length === 1 ? 'previousOrder' : 'previousOrders';
+        parts.push(workOrderText(key, { count: formatNumber(result.items.length) }));
+      }
+      if (result.candidates?.length) {
+        const candidate = result.candidates[0];
+        parts.push(workOrderText('relatedIncident', { reference: candidate.reference, reasons: candidate.reasons.join(', ') }));
+      }
       if (parts.length) {
         hint.textContent = parts.join(' · ');
         hint.hidden = false;
@@ -2409,7 +2424,9 @@ async function openWorkOrderDialog(item = null) {
   form.elements.resolutionNotes.value = value.resolutionNotes || '';
   const draftNotice = document.querySelector('#intake-draft');
   draftNotice.hidden = true;
-  document.querySelector('#work-order-form-title').textContent = item ? `${value.reference} · rev ${item.revision || 1}` : 'New work order';
+  document.querySelector('#work-order-form-title').textContent = item
+    ? `${value.reference} · ${workOrderText('revision', { revision: item.revision || 1 })}`
+    : t('topbar.newWo');
   document.querySelector('#work-order-communication').hidden = !item;
   document.querySelector('#work-order-attachments').hidden = !item;
   document.querySelector('#attachment-input').value = '';
@@ -2431,10 +2448,14 @@ async function openWorkOrderDialog(item = null) {
       }
       showTemplate();
       document.querySelector('#intake-draft-status').textContent = restored.source === 'server'
-        ? `Restored synced draft (${new Date(restored.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}).`
+        ? workOrderText('restoredSyncedDraft', {
+          time: new Intl.DateTimeFormat(getLang(), {
+            timeZone: appConfig.timezone, hour: '2-digit', minute: '2-digit'
+          }).format(new Date(restored.updatedAt))
+        })
         : restored.source === 'desktop-local'
-          ? `Restored ${restored.encrypted ? 'encrypted ' : ''}local desktop draft.`
-          : 'Restored saved local draft.';
+          ? workOrderText(restored.encrypted ? 'restoredEncryptedDraft' : 'restoredDesktopDraft')
+          : workOrderText('restoredLocalDraft');
       draftNotice.hidden = false;
       scheduleIntakeHistoryCheck();
     }
@@ -2447,18 +2468,20 @@ async function openWorkOrderDialog(item = null) {
 }
 
 function attachmentSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes < 1024) return workOrderText('bytes', { size: formatNumber(bytes) });
+  if (bytes < 1024 * 1024) return workOrderText('kilobytes', { size: formatNumber(Math.round(bytes / 1024)) });
+  const size = new Intl.NumberFormat(getLang(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    .format(bytes / 1024 / 1024);
+  return workOrderText('megabytes', { size });
 }
 
 async function loadCaseAttachments(workOrderId) {
   const container = document.querySelector('#attachment-list');
-  container.replaceChildren(element('div', 'conversation-empty', 'Loading attachments…'));
+  container.replaceChildren(element('div', 'conversation-empty', workOrderText('loadingAttachments')));
   try {
     const attachments = await getWorkOrderAttachments(workOrderId);
     if (!attachments.length) {
-      container.replaceChildren(element('div', 'conversation-empty', 'No evidence files attached.'));
+      container.replaceChildren(element('div', 'conversation-empty', workOrderText('noAttachments')));
       return;
     }
     container.replaceChildren(...attachments.map((attachment) => {
@@ -2466,20 +2489,20 @@ async function loadCaseAttachments(workOrderId) {
       const details = element('div');
       details.append(
         element('strong', '', attachment.name),
-        element('span', '', `${attachmentSize(attachment.size)} · ${attachment.author.displayName} · ${formatRelativeTime(attachment.createdAt)}`)
+        element('span', '', `${attachmentSize(attachment.size)} · ${attachment.author.displayName} · ${formatRelativeTime(attachment.createdAt, Date.now(), getLang())}`)
       );
       const actions = element('div', 'inline-actions');
-      const openButton = element('button', 'text-button', 'Download');
+      const openButton = element('button', 'text-button', workOrderText('download'));
       openButton.type = 'button';
       openButton.addEventListener('click', () => openWorkOrderAttachment(attachment).catch((error) => toast(error.message, 'error')));
-      const deleteButton = element('button', 'text-button text-button--danger', 'Delete');
+      const deleteButton = element('button', 'text-button text-button--danger', workOrderText('deleteFile'));
       deleteButton.type = 'button';
       deleteButton.addEventListener('click', async () => {
-        if (!window.confirm(`Delete ${attachment.name}? This cannot be undone.`)) return;
+        if (!window.confirm(workOrderText('confirmDeleteFile', { name: attachment.name }))) return;
         try {
           await deleteWorkOrderAttachment(attachment.id);
           await loadCaseAttachments(workOrderId);
-          toast('Attachment deleted.');
+          toast(workOrderText('fileDeleted'));
         } catch (error) {
           toast(error.message, 'error');
         }
@@ -2502,7 +2525,7 @@ async function uploadCurrentAttachment(event) {
     await uploadWorkOrderAttachment(workOrderId, file);
     event.target.value = '';
     await loadCaseAttachments(workOrderId);
-    toast('Attachment added.');
+    toast(workOrderText('fileAdded'));
   } catch (error) {
     toast(error.message, 'error');
   } finally {
@@ -2512,12 +2535,13 @@ async function uploadCurrentAttachment(event) {
 
 async function loadCaseCommunication(workOrderId) {
   const container = document.querySelector('#case-messages');
-  container.replaceChildren(element('div', 'chat-placeholder', 'Loading conversation…'));
+  container.replaceChildren(element('div', 'chat-placeholder', workOrderText('loadingConversation')));
   try {
     await markWorkOrderMessagesRead(workOrderId);
     const messages = await getWorkOrderMessages(workOrderId);
     renderMessageThread(container, messages);
-    document.querySelector('#case-message-count').textContent = `${messages.length} message${messages.length === 1 ? '' : 's'}`;
+    const key = messages.length === 1 ? 'messageCountOne' : 'messageCount';
+    document.querySelector('#case-message-count').textContent = workOrderText(key, { count: formatNumber(messages.length) });
   } catch (error) {
     container.replaceChildren(element('div', 'conversation-empty', error.message));
   }
@@ -2533,16 +2557,22 @@ async function loadCaseAssignmentSuggestion(workOrderId) {
     const recommendations = [];
     if (dispatcherResult.recommended) {
       const item = dispatcherResult.recommended;
-      recommendations.push(`Dispatcher: ${item.user.displayName} (${item.activeAssignments} active)`);
+      recommendations.push(workOrderText('dispatcherSuggestion', {
+        name: item.user.displayName, count: formatNumber(item.activeAssignments)
+      }));
     }
     if (crewResult.recommended) {
       const item = crewResult.recommended;
-      const distance = item.distanceKm === null ? 'location unavailable' : `${item.distanceKm} km away`;
-      recommendations.push(`Crew: ${item.crew.name} (${item.activeAssignments} active, ${distance})`);
+      const distance = item.distanceKm === null
+        ? workOrderText('locationUnavailable')
+        : workOrderText('distanceAway', { distance: formatQuantity(item.distanceKm * 1000, 'distance', appConfig.measurementSystem, getLang()) });
+      recommendations.push(workOrderText('crewSuggestion', {
+        name: item.crew.name, count: formatNumber(item.activeAssignments), distance
+      }));
     }
     container.textContent = recommendations.length
-      ? `Recommended routing · ${recommendations.join(' · ')}`
-      : 'No eligible dispatcher or field crew is currently available for automatic routing.';
+      ? `${workOrderText('routingSuggestion')} · ${recommendations.join(' · ')}`
+      : workOrderText('noRoutingSuggestion');
     container.hidden = false;
   } catch {
     container.hidden = true;
@@ -2583,7 +2613,12 @@ async function autoAssignCurrentWorkOrder() {
     form.elements.status.value = result.workOrder.status;
     form.dataset.expectedRevision = String(result.workOrder.revision || rev + 1);
     const recommendation = result.recommendation;
-    toast(`${recommendation.crew.name} assigned (${recommendation.activeAssignments} active, ${recommendation.distanceKm ?? 'unknown'} km).`);
+    toast(workOrderText('crewAssigned', {
+      name: recommendation.crew.name,
+      count: formatNumber(recommendation.activeAssignments),
+      distance: recommendation.distanceKm === null || recommendation.distanceKm === undefined
+        ? workOrderText('unknown') : formatQuantity(recommendation.distanceKm * 1000, 'distance', appConfig.measurementSystem, getLang())
+    }));
     await loadCaseAssignmentSuggestion(workOrderId);
   } catch (error) {
     toast(error.message, 'error');
@@ -2604,7 +2639,7 @@ async function autoRouteCurrentWorkOrder() {
     setWorkspace(await loadWorkspaceOnce());
     form.elements.assignedDispatcherId.value = result.workOrder.assignedDispatcherId;
     form.dataset.expectedRevision = String(result.workOrder.revision || rev + 1);
-    toast(`${result.recommendation.user.displayName} is now responsible for this report.`);
+    toast(workOrderText('dispatcherAssigned', { name: result.recommendation.user.displayName }));
     await loadCaseAssignmentSuggestion(workOrderId);
   } catch (error) {
     toast(error.message, 'error');
@@ -2893,15 +2928,22 @@ async function submitWorkOrder(event, overrideRevision = null) {
     document.querySelector('#work-order-conflict').hidden = true;
     document.querySelector('#work-order-dialog').close();
     setWorkspace(await loadWorkspaceOnce());
-    toast(data.id ? 'Work order updated.' : 'Work order created.');
+    toast(workOrderText(data.id ? 'updated' : 'created'));
   } catch (error) {
     if (error.status === 409 && error.current) {
       state.pendingWorkOrderConflict = error.current;
-      document.querySelector('#work-order-conflict-detail').textContent =
-        `Server now has status "${STATUS_LABELS[error.current.status] || error.current.status}", priority "${PRIORITY_LABELS[error.current.priority] || error.current.priority}", crew "${crewName(error.current.assignedCrewId)}" (rev ${error.current.revision}). Your typed changes are preserved in this form.`;
+      const { status, priority, revision, assignedCrewId } = error.current;
+      document.querySelector('#work-order-conflict-detail').textContent = workOrderText('conflictDetails', {
+        status: t(`status.${status}`, STATUS_LABELS[status] || status),
+        priority: t(`priority.${priority}`, PRIORITY_LABELS[priority] || priority),
+        crew: state.crews.find((crew) => crew.id === assignedCrewId)?.name || workOrderText('unassigned'),
+        revision
+      });
       document.querySelector('#work-order-conflict').hidden = false;
+      toast(getLang() === 'ru' ? workOrderText('conflictTitle') : error.message, 'error');
+    } else {
+      toast(error.message, 'error');
     }
-    toast(error.message, 'error');
   }
 }
 
@@ -3575,7 +3617,9 @@ function applySession(session) {
   state.dispatchers.forEach((dispatcher) => {
     const option = document.createElement('option');
     option.value = dispatcher.id;
-    option.textContent = `${dispatcher.displayName} · ${dispatcher.activeAssignments} active`;
+    option.textContent = workOrderText('dispatcherOption', {
+      name: dispatcher.displayName, count: formatNumber(dispatcher.activeAssignments)
+    });
     dispatcherSelect.append(option);
   });
   if (state.dispatchers.some((dispatcher) => dispatcher.id === selectedDispatcherId)) dispatcherSelect.value = selectedDispatcherId;

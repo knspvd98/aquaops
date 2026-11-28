@@ -21,6 +21,14 @@ const DEMO_PASSWORD = process.env.AQUAOPS_CLEARWATER_PASSWORD || 'ClearwaterOps2
 
 function seedClearwaterDemo(dbPath) {
   const db = openDatabase(dbPath);
+  try {
+    return db.transaction(() => populateClearwater(db)).immediate();
+  } finally {
+    db.close();
+  }
+}
+
+function populateClearwater(db) {
   const now = new Date();
   const iso = (offsetMin = 0) => new Date(now.getTime() + offsetMin * 60_000).toISOString();
   const orgId = 'org-clearwater-demo';
@@ -209,7 +217,6 @@ function seedClearwaterDemo(dbPath) {
     importedFeatures = geoRes.imported;
   }
 
-  db.close();
   return { ...result, importedAddresses, importedFeatures };
 }
 
