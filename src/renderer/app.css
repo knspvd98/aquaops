@@ -2060,3 +2060,46 @@ td small { display: block; color: var(--muted); font-size: 11px; }
 @media (max-width: 650px) {
   .shift-briefing { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Shift briefing, assignment bench and searchable history */
+.shift-overview-heading, .archive-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; margin-bottom: 14px; }
+.shift-overview-heading h2 { margin: 0; font-size: 23px; }
+.shift-overview-heading p { margin: 5px 0 0; color: var(--muted-strong); }
+.shift-overview-heading time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.overview-columns { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(245px, .85fr); align-items: start; gap: 18px; }
+.overview-records, .overview-support { background: var(--surface); min-width: 0; }
+.overview-records .compact-row { grid-template-columns: 3px minmax(78px, 1fr) minmax(76px, 1fr) auto auto; }
+.overview-support .metrics, .crew-dispatch-summary { display: flex; gap: 6px 20px; flex-wrap: wrap; align-items: baseline; margin: 0; }
+.overview-support .metrics { padding: 15px; border-bottom: 1px solid var(--border); }
+.overview-support .metric-card, .crew-dispatch-summary .summary-tile { display: flex; flex-direction: column; padding: 0; min-height: 0; border: 0; box-shadow: none; background: transparent; }
+.overview-support .metric-card p { margin: 0; font-size: 11px; }
+.overview-support .metric-card strong { font-size: 20px; }
+.brief-empty { padding: 12px 16px; color: var(--muted-strong); }
+.crew-dispatch-summary { margin: 4px 0 14px; }
+.crew-dispatch-summary .summary-tile { flex-direction: row; align-items: baseline; gap: 6px; }
+.crew-dispatch-summary .summary-tile strong { font-size: 14px; }
+.crew-operations { display: grid; grid-template-columns: minmax(270px, .85fr) minmax(0, 1.55fr); align-items: start; gap: 12px; }
+.crew-operations .dispatch-queue-row { flex-wrap: wrap; }
+.crew-preview { cursor: pointer; border: 0; padding: 0; background: none; text-align: start; color: inherit; }
+.crew-preview:hover strong { text-decoration: underline; }
+.crew-map-panel { margin-top: 12px; }
+.crew-map-panel > summary, .directory-totals > summary, .subscriber-details > summary, .subscriber-meter > summary { cursor: pointer; font-weight: 600; padding: 11px 0; }
+.crew-map-panel > summary { padding-inline: 16px; }
+.directory-totals { margin-bottom: 8px; color: var(--muted-strong); }
+.directory-totals .account-directory-summary { margin: 6px 0; }
+.subscriber-address { margin-top: 4px; font-size: 14px; }
+.subscriber-details, .subscriber-meter { border-top: 1px solid var(--border); }
+.archive-toolbar .search { flex: 0 1 330px; }
+.gis-toolstrip { flex: 0 0 auto; padding: 8px 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.gis-toolstrip .gis-tools { flex-direction: row; flex-wrap: wrap; }
+.gis-toolstrip .gis-tool-output { margin: 5px 0 0; border: 0; background: transparent; padding: 0; }
+.gis-sidebar details summary, .comm-provider-controls summary { cursor: pointer; font-weight: 600; }
+.gis-sidebar details[open] summary { margin-bottom: 10px; }
+.comm-provider-controls { padding: 8px 10px; border-top: 1px solid var(--border); color: var(--muted-strong); font-size: 12px; }
+.comm-provider-controls .inline-actions { margin-top: 6px; }
+@media (max-width: 1040px) {
+  .overview-columns, .crew-operations { grid-template-columns: minmax(0, 1fr); }
+}
+.preference-page { max-width: 780px; background: var(--surface); }
+.preference-page > article { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; box-shadow: none; }
+.preference-page .preference-options label { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }

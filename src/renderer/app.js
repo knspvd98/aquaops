@@ -250,25 +250,21 @@ function mountShell() {
           <section class="view is-active" data-section="desk">${deskMarkup}</section>
           <section class="view" data-section="incidents">${incidentWorkspaceMarkup}</section>
           <section class="view" data-section="dashboard">
-            <div class="operations-banner">
-              <div><strong>Operations summary</strong><span id="hero-summary">Your operation is loading.</span></div>
-              <time id="hero-time"></time>
-            </div>
-            <div class="metrics" id="metrics"></div>
-            <div class="dashboard-grid">
-              <article class="panel panel--large">
-                <div class="panel__header"><div><h3>Work order queue</h3><p>Most recently updated reports</p></div><button class="text-button" data-go="workOrders">View all</button></div>
+            <header class="shift-overview-heading"><div><h2 data-i18n="staff.shiftBrief">Shift briefing</h2><p id="hero-summary"></p></div><time id="hero-time"></time></header>
+            <div class="overview-columns">
+              <section class="overview-records">
+                <div class="panel__header"><h3 data-i18n="staff.reviewFirst">Open work by priority</h3><button class="text-button" data-go="workOrders" data-i18n="staff.openRegister">Open register</button></div>
                 <div id="recent-work-orders" class="compact-list"></div>
-              </article>
-              <article class="panel">
-                <div class="panel__header"><div><h3>Field response</h3><p>Current crew availability</p></div><span class="mini-status" id="crew-availability"></span></div>
+                <div class="panel__header"><h3 data-i18n="staff.interruptions">Service interruptions</h3><button class="text-button" data-go="outages" data-i18n="staff.openOutages">Open outages</button></div>
+                <div id="dashboard-outages" class="brief-list"></div>
+              </section>
+              <aside class="overview-support">
+                <div class="metrics" id="metrics"></div>
+                <div class="panel__header"><h3 data-i18n="staff.fieldTeams">Field teams</h3><button class="text-button" data-go="crews" id="crew-availability"></button></div>
                 <div id="crew-summary" class="crew-summary"></div>
-              </article>
-            </div>
-            <div class="dashboard-secondary-grid">
-              <article class="panel dashboard-brief"><div class="panel__header"><div><h3>Service interruptions</h3><p>Current customer impact</p></div><button class="text-button" data-go="outages">Open outages</button></div><div id="dashboard-outages" class="brief-list"></div></article>
-              <article class="panel dashboard-brief"><div class="panel__header"><div><h3>Customer communications</h3><p>Items waiting for a staff response</p></div><button class="text-button" data-go="messages">Open inbox</button></div><div id="dashboard-communications" class="brief-list"></div></article>
-              <article class="panel dashboard-brief"><div class="panel__header"><div><h3>Network maintenance</h3><p>Asset condition and upcoming service</p></div><button class="text-button" data-go="assets">Open registry</button></div><div id="dashboard-assets" class="brief-list"></div></article>
+                <div class="panel__header"><h3 data-i18n="staff.communications">Communications</h3><button class="text-button" data-go="messages" data-i18n="staff.openInbox">Open inbox</button></div><div id="dashboard-communications" class="brief-list"></div>
+                <div class="panel__header"><h3 data-i18n="staff.maintenance">Maintenance</h3><button class="text-button" data-go="assets" data-i18n="staff.openRegistry">Open assets</button></div><div id="dashboard-assets" class="brief-list"></div>
+              </aside>
             </div>
           </section>
 
@@ -314,15 +310,18 @@ function mountShell() {
           </section>
 
           <section class="view" data-section="customers">
-            <div class="account-directory-summary" id="account-directory-summary" aria-live="polite"></div>
+
             <div class="toolbar account-directory-toolbar">
               <label class="search"><span aria-hidden="true">⌕</span><input id="customer-search" type="search" autocomplete="off" placeholder="Account number, customer, address, phone, or meter" /></label>
               <label class="filter"><span>Status</span><select id="customer-status"><option value="all">All statuses</option><option value="active">Active</option><option value="past_due">Past due</option><option value="disconnected">Disconnected</option><option value="closed">Closed</option></select></label>
               <label class="filter"><span>Attention</span><select id="customer-attention"><option value="all">Any</option><option value="balance">Outstanding balance</option><option value="open_reports">Open reports</option><option value="missing_meter">Missing meter</option></select></label>
             </div>
+            <details class="directory-totals"><summary data-i18n="staff.directoryTotals">Directory totals and billing coverage</summary>
+              <div class="account-directory-summary" id="account-directory-summary" aria-live="polite"></div>
+            </details>
             <div class="account-directory-layout">
               <article class="panel account-results-panel" id="account-results-panel">
-                <div class="table-heading"><strong id="customer-result-count">Loading accounts…</strong><span>Server-side search · 25 results per page</span></div>
+                <div class="table-heading"><strong id="customer-result-count">Loading accounts…</strong></div>
                 <div class="service-account-results" id="service-account-results" role="list"></div>
                 <div class="empty-state" id="customers-empty"><strong>No service accounts found</strong><p>Try the start of an account number, customer name, address, or meter serial.</p></div>
                 <footer class="account-pagination"><span id="account-page-label">Page 1</span><div><button class="button button--secondary" id="account-previous" type="button">Previous</button><button class="button button--secondary" id="account-next" type="button">Next</button></div></footer>
@@ -387,23 +386,23 @@ function mountShell() {
 
           <section class="view" data-section="crews">
             <div class="crew-dispatch-summary" id="crew-dispatch-summary" aria-live="polite"></div>
-            <div class="crew-dispatch-layout">
-              <article class="panel crew-map-panel">
-                <div class="panel__header"><div><h3>Live crew map</h3><p id="crew-map-caption">Latest opt-in field positions and active jobs</p></div><span class="mini-status" id="crew-location-count"></span></div>
-                <div class="crew-dispatch-map" id="crew-dispatch-map"></div>
-                <div class="crew-map-legend"><span><i class="crew-map-key crew-map-key--crew"></i>Field crew</span><span><i class="crew-map-key crew-map-key--job"></i>Awaiting dispatch</span><span><i class="crew-map-key crew-map-key--route"></i>Dispatch preview</span></div>
-              </article>
+            <div class="crew-operations">
               <aside class="panel crew-control-panel">
                 <div class="panel__header"><div><h3>Field teams</h3><p>Select a crew before dispatching work</p></div><button class="text-button" id="new-crew" type="button" hidden>Add crew</button></div>
                 <div class="crew-control-list" id="crew-control-list"></div>
                 <section class="crew-active-work" id="crew-active-work"></section>
               </aside>
-            </div>
-            <article class="panel dispatch-queue-panel">
+              <article class="panel dispatch-queue-panel">
               <div class="panel__header"><div><h3>Awaiting field assignment</h3><p>Preview a job on the map, then dispatch the selected crew</p></div><span class="mini-status" id="dispatch-queue-count"></span></div>
               <div class="dispatch-queue" id="dispatch-queue"></div>
               <div class="empty-state" id="dispatch-queue-empty"><strong>No work is waiting for a crew</strong><p>New and triaged reports without an assignment appear here.</p></div>
             </article>
+            </div>
+            <details class="panel crew-map-panel" id="crew-position-panel"><summary data-i18n="staff.positions">Crew positions and dispatch map</summary>
+                <div class="panel__header"><div><h3>Live crew map</h3><p id="crew-map-caption">Latest opt-in field positions and active jobs</p></div><span class="mini-status" id="crew-location-count"></span></div>
+                <div class="crew-dispatch-map" id="crew-dispatch-map"></div>
+                <div class="crew-map-legend"><span><i class="crew-map-key crew-map-key--crew"></i>Field crew</span><span><i class="crew-map-key crew-map-key--job"></i>Awaiting dispatch</span><span><i class="crew-map-key crew-map-key--route"></i>Dispatch preview</span></div>
+              </details>
           </section>
 
           <section class="view" data-section="analytics">
@@ -472,27 +471,24 @@ function mountShell() {
           </section>
 
           <section class="view" data-section="archive">
-            <div class="archive-grid">
-              <article class="panel table-panel"><div class="table-heading"><strong id="archive-work-order-count">Completed work orders</strong><span>Full operational record</span></div><div class="table-scroll"><table><thead><tr><th>Reference</th><th>Issue</th><th>Location</th><th>Crew</th><th>Completed</th></tr></thead><tbody id="archive-work-orders"></tbody></table></div></article>
-              <article class="panel table-panel"><div class="table-heading"><strong id="archive-outage-count">Resolved outages</strong><span>Customer interruption history</span></div><div class="table-scroll"><table><thead><tr><th>Incident</th><th>Affected area</th><th>Customers</th><th>Started</th><th>Resolved</th></tr></thead><tbody id="archive-outages"></tbody></table></div></article>
-            </div>
+            <div class="archive-toolbar"><div class="workspace-tabs" id="archive-tabs" role="tablist" data-i18n-aria-label="staff.archive" aria-label="Archive">
+              <button type="button" role="tab" id="archive-orders-tab" aria-controls="archive-orders-panel" aria-selected="true" data-i18n="staff.completedOrders">Completed work orders</button>
+              <button type="button" role="tab" id="archive-outages-tab" aria-controls="archive-outages-panel" aria-selected="false" data-i18n="staff.resolvedOutages">Resolved outages</button>
+            </div><label class="search"><input type="search" id="archive-search" data-i18n-aria-label="staff.searchArchive" data-i18n-placeholder="staff.searchArchive" placeholder="Search archived records" /></label></div>
+              <article role="tabpanel" id="archive-orders-panel" aria-labelledby="archive-orders-tab" class="panel table-panel"><div class="table-heading"><strong id="archive-work-order-count">Completed work orders</strong></div><div class="table-scroll"><table><thead><tr><th>Reference</th><th>Issue</th><th>Location</th><th>Crew</th><th>Completed</th></tr></thead><tbody id="archive-work-orders"></tbody></table></div></article>
+              <article role="tabpanel" id="archive-outages-panel" aria-labelledby="archive-outages-tab" class="panel table-panel" hidden><div class="table-heading"><strong id="archive-outage-count">Resolved outages</strong></div><div class="table-scroll"><table><thead><tr><th>Incident</th><th>Affected area</th><th>Customers</th><th>Started</th><th>Resolved</th></tr></thead><tbody id="archive-outages"></tbody></table></div></article>
           </section>
 
           <section class="view" data-section="settings">
-            <div class="preferences-layout">
+            <div class="workspace-tabs" id="preference-tabs" role="tablist" aria-label="Preferences" data-i18n-aria-label="staff.preferences">
+              <button type="button" role="tab" id="prefs-account-tab" aria-selected="true" aria-controls="prefs-account" data-i18n="staff.account">Account and language</button>
+              <button type="button" role="tab" id="prefs-alerts-tab" aria-selected="false" aria-controls="prefs-alerts" data-i18n="staff.notifications">Notifications</button>
+            </div>
+            <div role="tabpanel" id="prefs-account" aria-labelledby="prefs-account-tab" class="preference-page">
               <article class="panel preference-section">
                 <div class="preference-section__header"><div><h3>Account</h3><p>Your signed-in identity and this workstation’s connection.</p></div><span class="setting-state" id="storage-state">Demo data active</span></div>
                 <dl class="account-details"><div><dt>Name</dt><dd id="settings-account-name">Demo Dispatcher</dd></div><div><dt>Role</dt><dd id="settings-account-role">Dispatcher</dd></div><div><dt>Workspace</dt><dd id="settings-account-workspace">Local demo</dd></div></dl>
                 <div class="inline-actions"><button class="button button--secondary" id="connect-button">Sign in to shared workspace</button><button class="button button--ghost" id="reset-demo-button">Reset demo data</button><button class="button button--secondary" type="button" data-workspace-connection data-i18n="connection.settings" hidden>Workspace connection</button></div>
-              </article>
-              <article class="panel preference-section">
-                <div class="preference-section__header"><div><h3>Notifications</h3><p>Choose which operational updates appear in your account.</p></div></div>
-                <form id="notification-preferences-form" class="preference-options">
-                  <label><span><strong>Outage alerts</strong><small>New and changed customer interruptions</small></span><input name="outageAlerts" type="checkbox" checked /></label>
-                  <label><span><strong>Report updates</strong><small>Assignments, status changes, and completion</small></span><input name="reportUpdates" type="checkbox" checked /></label>
-                  <label><span><strong>Message alerts</strong><small>Client, dispatcher, and support replies</small></span><input name="messageAlerts" type="checkbox" checked /></label>
-                  <div class="preference-save"><span id="notification-preferences-state">Sign in to synchronize preferences.</span><button class="button button--secondary" type="submit">Save preferences</button></div>
-                </form>
               </article>
               <article class="panel preference-section">
                 <div class="preference-section__header"><div><h3>Interface language · Язык интерфейса</h3><p>Override your workstation display language without changing the organization’s regional settings.</p></div></div>
@@ -502,7 +498,18 @@ function mountShell() {
                 </div>
               </article>
               <article class="panel preference-section">
-                <div class="preference-section__header"><div><h3>Desktop security & GPS policy</h3><p>Dispatchers operate at fixed desks (no dispatcher GPS tracking). Field crews share shift-scoped opt-in GPS only. Isolated Electron renderer & OS-encrypted drafts active.</p></div><span class="setting-state setting-state--good">Baseline enabled</span></div>
+                <div class="preference-section__header"><div><h3>Desktop security & GPS policy</h3><p>Dispatchers operate at fixed desks (no dispatcher GPS tracking). Field crews share shift-scoped opt-in GPS only. Isolated Electron renderer & OS-encrypted drafts active.</p></div></div>
+              </article>
+            </div>
+            <div role="tabpanel" id="prefs-alerts" aria-labelledby="prefs-alerts-tab" class="preference-page" hidden>
+              <article class="panel preference-section">
+                <div class="preference-section__header"><div><h3>Notifications</h3><p>Choose which operational updates appear in your account.</p></div></div>
+                <form id="notification-preferences-form" class="preference-options">
+                  <label><span><strong>Outage alerts</strong><small>New and changed customer interruptions</small></span><input name="outageAlerts" type="checkbox" checked /></label>
+                  <label><span><strong>Report updates</strong><small>Assignments, status changes, and completion</small></span><input name="reportUpdates" type="checkbox" checked /></label>
+                  <label><span><strong>Message alerts</strong><small>Client, dispatcher, and support replies</small></span><input name="messageAlerts" type="checkbox" checked /></label>
+                  <div class="preference-save"><span id="notification-preferences-state">Sign in to synchronize preferences.</span><button class="button button--secondary" type="submit">Save preferences</button></div>
+                </form>
               </article>
             </div>
           </section>
@@ -968,8 +975,9 @@ function renderMetrics() {
 
 function renderRecentWorkOrders() {
   const container = document.querySelector('#recent-work-orders');
-  const items = [...state.workOrders]
-    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
+  const priority = { critical: 0, high: 1, normal: 2, low: 3 };
+  const items = state.workOrders.filter((order) => !['resolved', 'closed'].includes(order.status))
+    .sort((a, b) => (priority[a.priority] ?? 4) - (priority[b.priority] ?? 4) || new Date(b.updatedAt) - new Date(a.updatedAt))
     .slice(0, 8);
   container.replaceChildren(...items.map((item) => {
     const button = element('button', 'compact-row');
@@ -979,10 +987,11 @@ function renderRecentWorkOrders() {
     summary.append(element('strong', '', item.reference), element('small', '', item.address));
     const issue = element('span', 'compact-row__issue');
     issue.append(element('strong', '', item.category), element('small', '', formatRelativeTime(item.updatedAt)));
-    button.append(marker, summary, issue, statusPill(item.status));
+    button.append(marker, summary, issue, priorityPill(item.priority), statusPill(item.status));
     button.addEventListener('click', () => openWorkOrderDialog(item));
     return button;
   }));
+  if (!items.length) container.append(element('p', 'brief-empty', t('staff.noOpen')));
 }
 
 function renderCrewSummary() {
@@ -1350,7 +1359,14 @@ function renderServiceAccountDetail() {
   });
   if (reportItems.length) reports.append(...reportItems);
   else reports.append(element('p', 'account-no-reports', ru ? 'К этому лицевому счёту пока не привязано заявок.' : 'No reports are linked to this service account.'));
-  panel.replaceChildren(header, facts, meterSection, outagesSec, reports, billing);
+  const details = element('details', 'subscriber-details');
+  details.open = panel.dataset.accountId === account.id && Boolean(panel.querySelector('.subscriber-details')?.open);
+  details.append(element('summary', '', t('staff.accountDetails')), facts, billing);
+  const meter = element('details', 'subscriber-meter');
+  meter.open = panel.dataset.accountId === account.id && Boolean(panel.querySelector('.subscriber-meter')?.open);
+  meter.append(element('summary', '', t('staff.meterRecord')), meterSection);
+  panel.dataset.accountId = account.id;
+  panel.replaceChildren(header, element('p', 'subscriber-address', [account.serviceAddress, account.district].filter(Boolean).join(' · ')), outagesSec, reports, meter, details);
 }
 
 function renderCustomers() {
@@ -1788,6 +1804,7 @@ function distanceBetweenLocations(first, second) {
 function selectCrewForDispatch(crewId, { focus = false } = {}) {
   state.selectedCrewId = crewId;
   renderCrews();
+  if (focus) document.querySelector('#crew-position-panel').open = true;
   if (focus && !focusCrewOnDispatchMap(crewId, state.locations)) {
     toast('This crew is not sharing a current position.', 'error');
   }
@@ -1895,11 +1912,6 @@ function renderCrews() {
     );
     top.append(titleBox, statusBox);
 
-    const bar = element('div', `crew-workload-bar${activeJobs.length >= 4 ? ' is-heavy' : ''}`);
-    const fill = document.createElement('i');
-    fill.style.width = `${Math.min(100, activeJobs.length * 25)}%`;
-    bar.append(fill);
-
     const meta = element('div', 'crew-card__meta');
     meta.append(
       element('span', '', `${crew.vehicle || 'No vehicle'} · ${crew.members || 0} staff · ${crew.lead || 'No lead'}`),
@@ -1919,7 +1931,7 @@ function renderCrews() {
       actions.append(edit);
     }
 
-    card.append(top, bar, meta);
+    card.append(top, meta);
     conflicts.forEach((c) => card.append(element('div', 'crew-conflict-tag', `Conflict: ${c}`)));
     card.append(actions);
     return card;
@@ -1948,8 +1960,9 @@ function renderCrews() {
   const queue = document.querySelector('#dispatch-queue');
   queue.replaceChildren(...unassigned.map((workOrder) => {
     const row = element('article', 'dispatch-queue-row');
-    const identity = element('div');
-    identity.style.cursor = 'pointer';
+    const identity = element('button', 'crew-preview');
+    identity.type = 'button';
+    identity.title = t('staff.preview');
     identity.append(
       element('strong', 'mono', workOrder.reference),
       element('div', '', `${workOrder.category} · ${workOrder.address}`),
@@ -1957,14 +1970,17 @@ function renderCrews() {
     );
     identity.addEventListener('click', () => {
       state.dispatchPreviewWorkOrderId = workOrder.id;
+      const positions = document.querySelector('#crew-position-panel');
+      positions.open = true;
       renderCrews();
+      positions.scrollIntoView({ block: 'nearest' });
     });
     const selectedLocation = selectedCrew ? latestCrewLocation(selectedCrew.id)?.location : null;
     const distance = distanceBetweenLocations(selectedLocation, workOrder.location);
     const context = element('div', 'inline-actions');
     context.append(
       priorityPill(workOrder.priority),
-      element('span', 'report-log-feedback', distance === null ? 'No GPS distance' : `${distance.toFixed(1)} km away`)
+      element('span', 'report-log-feedback', distance === null ? 'No GPS distance' : formatQuantity(distance * 1000, 'distance', appConfig.measurementSystem, getLang()))
     );
     const actions = element('div', 'inline-actions');
     const automatic = element('button', 'button button--secondary button--sm', 'Auto-dispatch');
@@ -2430,8 +2446,10 @@ async function loadAnalytics() {
 }
 
 function renderArchive() {
+  const query = document.querySelector('#archive-search').value.trim().toLocaleLowerCase();
+  const matches = (...values) => values.join(' ').toLocaleLowerCase().includes(query);
   const workOrders = state.workOrders
-    .filter((item) => ['resolved', 'closed'].includes(item.status))
+    .filter((item) => ['resolved', 'closed'].includes(item.status) && matches(item.reference, item.category, item.address, crewName(item.assignedCrewId)))
     .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
   const workOrderBody = document.querySelector('#archive-work-orders');
   workOrderBody.replaceChildren(...workOrders.map((item) => {
@@ -2443,10 +2461,15 @@ function renderArchive() {
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openWorkOrderDialog(item); });
     return row;
   }));
-  document.querySelector('#archive-work-order-count').textContent = `${workOrders.length} completed work order${workOrders.length === 1 ? '' : 's'}`;
+  document.querySelector('#archive-work-order-count').textContent = registerLabel('workCount', formatNumber(workOrders.length));
+  if (!workOrders.length) {
+    const cell = workOrderBody.insertRow().insertCell();
+    cell.colSpan = 5;
+    cell.textContent = t(query ? 'staff.noMatch' : 'staff.archiveEmpty');
+  }
 
   const outages = state.outages
-    .filter((item) => item.status === 'resolved')
+    .filter((item) => item.status === 'resolved' && matches(item.title, item.address, item.district))
     .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
   const outageBody = document.querySelector('#archive-outages');
   outageBody.replaceChildren(...outages.map((item) => {
@@ -2458,7 +2481,12 @@ function renderArchive() {
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openOutageDialog(item); });
     return row;
   }));
-  document.querySelector('#archive-outage-count').textContent = `${outages.length} resolved outage${outages.length === 1 ? '' : 's'}`;
+  document.querySelector('#archive-outage-count').textContent = registerLabel('outageCount', formatNumber(outages.length));
+  if (!outages.length) {
+    const cell = outageBody.insertRow().insertCell();
+    cell.colSpan = 5;
+    cell.textContent = t(query ? 'staff.noMatch' : 'staff.archiveEmpty');
+  }
 }
 
 function showTemporaryPassword(password) {
@@ -4251,8 +4279,14 @@ async function start() {
       if (item) openWorkOrderDialog(item);
     }
   });
+  document.querySelector('#crew-position-panel').addEventListener('toggle', (event) => {
+    if (event.currentTarget.open) resizeCrewDispatchMap();
+  });
   mountWorkspaceTabs(document.querySelector('#admin-task-nav'));
   mountWorkspaceTabs(document.querySelector('#analytics-tabs'));
+  mountWorkspaceTabs(document.querySelector('#archive-tabs'));
+  mountWorkspaceTabs(document.querySelector('#preference-tabs'));
+  document.querySelector('#archive-search').addEventListener('input', renderArchive);
   mountWorkspaceTabs(document.querySelector('#asset-workspace-tabs'), {
     change: (tab) => { if (tab.id === 'asset-tab-maintenance') pmController?.refresh(); }
   });
@@ -4265,6 +4299,9 @@ async function start() {
   onLangChange(() => {
     document.querySelector('#view-title').textContent = t(viewMeta[state.activeView]);
     renderAnalytics();
+    renderArchive();
+    renderCustomers();
+    renderRecentWorkOrders();
     incidentController?.localize();
     deskController?.localize();
   });

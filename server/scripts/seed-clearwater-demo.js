@@ -149,16 +149,32 @@ function populateClearwater(db) {
         '{"diameterIn":12,"material":"ductile_iron","pressurePsi":68}', 'Synthetic Clearwater Basin asset.', ?, ?, ?)
     `).run('ast-cw-wm-12', orgId, terrNorthbay, canonicalAddressKey('1420 Harbor Way'), adminId, iso(-10000), iso(0));
 
+    const accountInsert = db.prepare(`
+      INSERT OR IGNORE INTO service_accounts (
+        id, organization_id, account_number, customer_name, customer_type, status, service_address,
+        canonical_address_key, district, contact_user_id, billing_source, balance_cents,
+        meter_serial, meter_reading, last_read_at, service_types_json, created_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, 'demo_synthetic', ?, ?, ?, ?, '["cold_water","sewer"]', ?, ?, ?)
+    `);
+    for (const [id, number, name, type, address, district, contact, balance, meter, volume] of [
+      ['acc-cw-harbor', 'CW-100142', 'Claire Bennett', 'household', '1420 Harbor Way', 'Northbay Harbor', resId, 2465, 'NB-48201', 182.4],
+      ['acc-cw-marina', 'CW-100144', 'Harbor Marina Office', 'business', '1422 Harbor Way', 'Northbay Harbor', null, 18920, 'NB-48206', 558.7],
+      ['acc-cw-pinecrest', 'CW-200815', 'Pinecrest Community Hall', 'government', '815 Pinecrest Avenue', 'Pinecrest Valley', null, 0, 'PC-13002', 258.1]
+    ]) {
+      accountInsert.run(id, orgId, number, name, type, address, canonicalAddressKey(address), district, contact, balance,
+        meter, volume, iso(-4320), adminId, iso(-10000), iso(-4320));
+    }
+
     // Work order & active outage
     db.prepare(`
       INSERT OR IGNORE INTO work_orders (
         id, reference, category, service_domain, work_type, description, address, canonical_address_key, district, territory_id,
         reporter_name, reporter_phone, priority, status, assigned_crew_id, assigned_dispatcher_id, asset_id,
-        source, latitude, longitude, due_at, created_by, created_at, updated_at, organization_id, revision
+        source, latitude, longitude, due_at, created_by, created_at, updated_at, organization_id, revision, service_account_id
       ) VALUES (?, 'WO-CW-2026-0001', 'Leak', 'water_supply', 'emergency',
         '12-inch main joint leak near 1420 Harbor Way; valve isolation underway.',
         '1420 Harbor Way', ?, 'Northbay Harbor', ?, 'Claire Bennett', '+1 541 555-0142',
-        'critical', 'on_site', ?, ?, 'ast-cw-wm-12', 'phone', 44.6352, -123.1461, ?, ?, ?, ?, ?, 1)
+        'critical', 'on_site', ?, ?, 'ast-cw-wm-12', 'phone', 44.6352, -123.1461, ?, ?, ?, ?, ?, 1, 'acc-cw-harbor')
     `).run('wo-cw-1', canonicalAddressKey('1420 Harbor Way'), terrNorthbay, crew1, dispId, iso(60), dispId, iso(-45), iso(-10), orgId);
 
     db.prepare(`
@@ -183,6 +199,26 @@ function populateClearwater(db) {
       'out-cw-harbor', searchKey('1422 Harbor Way'), canonicalAddressKey('1422 Harbor Way'),
       'out-cw-harbor', searchKey('1424 Harbor Way'), canonicalAddressKey('1424 Harbor Way'), iso(-12)
     );
+
+    const threadId = 'thr-cw-harbor-enquiry';
+    db.prepare(`
+      INSERT OR IGNORE INTO comm_threads (
+        id, organization_id, channel, external_chat_id, participant_name, participant_address,
+        linked_outage_id, assigned_staff_id, status, unread_count, last_message_at, created_at, updated_at
+      ) VALUES (?, ?, 'phone', 'cw-phone-harbor', 'Claire Bennett', '1420 Harbor Way',
+        'out-cw-harbor', ?, 'open', 1, ?, ?, ?)
+    `).run(threadId, orgId, dispId, iso(-6), iso(-12), iso(-6));
+    const messageInsert = db.prepare(`
+      INSERT OR IGNORE INTO comm_messages (
+        id, organization_id, thread_id, sender_type, sender_id, sender_name, body, visibility, delivery_status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    messageInsert.run('msg-cw-water', orgId, threadId, 'resident', resId, 'Claire Bennett',
+      'The tap at 1420 Harbor Way is dry. Where can we collect drinking water?', 'external', 'received', iso(-12));
+    messageInsert.run('msg-cw-isolation', orgId, threadId, 'staff', dispId, 'Operations desk',
+      'Northbay crew is on site. Confirm pressure before announcing restoration.', 'internal', 'sent', iso(-9));
+    messageInsert.run('msg-cw-trailer', orgId, threadId, 'staff', dispId, 'Operations desk',
+      'The drinking water trailer is at the Northbay Marina lot. We will update the outage notice when service returns.', 'external', 'sent', iso(-6));
 
     return { organizationId: orgId, slug: orgSlug, adminEmail: 'admin@clearwater.demo' };
   })();

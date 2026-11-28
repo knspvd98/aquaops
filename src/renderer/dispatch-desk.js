@@ -641,7 +641,9 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       L.control.zoom({ position: 'bottomright' }).addTo(map);
       L.tileLayer(appConfig.map.tileUrl, { maxZoom: 19, attribution: escapeHtml(appConfig.map.tileAttribution) }).addTo(map);
       map.attributionControl.setPrefix(false);
-      const mapSize = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+      const mapSize = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width && entry.contentRect.height) map.invalidateSize({ animate: false });
+      });
       mapSize.observe(find('map'));
       outageLayer = L.layerGroup().addTo(map);
       assetLayer = L.layerGroup().addTo(map);
@@ -649,7 +651,9 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       crewLayer = L.layerGroup().addTo(map);
       map.on('zoomend', () => renderMapLayers(latestQueue));
     }
-    requestAnimationFrame(() => map.invalidateSize());
+    requestAnimationFrame(() => {
+      if (find('map').clientWidth) map.invalidateSize({ animate: false });
+    });
 
     const spatialKey = JSON.stringify([
       selected,

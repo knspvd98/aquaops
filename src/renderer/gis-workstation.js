@@ -31,26 +31,13 @@ export const gisWorkstationMarkup = `
         </div>
       </div>
 
-      <div class="gis-sidebar__section">
-        <h4 id="gis-tools-title">Spatial Tools</h4>
-        <div class="gis-tools">
-          <button type="button" class="button button--secondary button--sm" id="gis-tool-polygon" data-i18n="gis.tool.polygon">Draw shutoff polygon</button>
-          <button type="button" class="button button--secondary button--sm" id="gis-tool-measure" data-i18n="gis.tool.measure">Measure distance</button>
-          <button type="button" class="button button--ghost button--sm" id="gis-tool-clear" data-i18n="gis.tool.clear">Clear sketch</button>
-        </div>
-        <div class="gis-tool-output" id="gis-tool-output">Click "Draw shutoff polygon" and tap 3+ points on the map to select affected addresses.</div>
-        <div class="gis-selection-actions" id="gis-selection-actions" hidden>
-          <button type="button" class="button button--primary button--sm" id="gis-create-outage-from-poly" data-i18n="gis.tool.createOutage">Create outage from selection</button>
-        </div>
-      </div>
-
-      <div class="gis-sidebar__section">
-        <h4 id="gis-views-title">Territories & Saved Views</h4>
+      <details class="gis-sidebar__section">
+        <summary data-i18n="staff.mapViews">Territories and saved views</summary>
         <div class="gis-saved-views" id="gis-saved-views"></div>
-      </div>
+      </details>
 
       <div class="gis-sidebar__section">
-        <h4 id="gis-district-title">District Filter</h4>
+        <label for="gis-district-select" data-i18n="staff.district">Service district</label>
         <select id="gis-district-select" style="width:100%">
           <option value="">All service districts</option>
         </select>
@@ -66,6 +53,18 @@ export const gisWorkstationMarkup = `
         <strong id="gis-status-line">Operational GIS · Ready</strong>
         <span class="mono" id="gis-cursor-coords">0.00000, 0.00000</span>
       </div>
+      <div class="gis-toolstrip">
+        <div class="gis-tools" role="group" aria-label="Map tools" data-i18n-aria-label="staff.spatialTools">
+          <button type="button" class="button button--secondary button--sm" id="gis-tool-polygon" data-i18n="gis.tool.polygon">Draw shutoff polygon</button>
+          <button type="button" class="button button--secondary button--sm" id="gis-tool-measure" data-i18n="gis.tool.measure">Measure distance</button>
+          <button type="button" class="button button--ghost button--sm" id="gis-tool-clear" data-i18n="gis.tool.clear">Clear sketch</button>
+        </div>
+        <div class="gis-tool-output" id="gis-tool-output">Click "Draw shutoff polygon" and tap 3+ points on the map to select affected addresses.</div>
+        <div class="gis-selection-actions" id="gis-selection-actions" hidden>
+          <button type="button" class="button button--primary button--sm" id="gis-create-outage-from-poly" data-i18n="gis.tool.createOutage">Create outage from selection</button>
+        </div>
+      </div>
+
       <div class="gis-map" id="gis-workstation-map"></div>
     </div>
   </div>

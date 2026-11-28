@@ -2,6 +2,12 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { appConfig } from './config.js';
 
+function tileAttribution() {
+  const label = document.createElement('span');
+  label.textContent = appConfig.map.tileAttribution;
+  return label.innerHTML;
+}
+
 let map;
 let networkLayer;
 let workOrderLayer;
@@ -83,7 +89,7 @@ export function initializeOperationsMap(element, onStatus) {
   L.control.zoom({ position: 'bottomright' }).addTo(map);
   L.tileLayer(appConfig.map.tileUrl, {
     maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    attribution: tileAttribution()
   }).addTo(map);
 
   networkLayer = L.geoJSON(null, {
@@ -208,7 +214,7 @@ export function initializeCrewDispatchMap(element) {
   L.control.zoom({ position: 'bottomright' }).addTo(crewDispatchMap);
   L.tileLayer(appConfig.map.tileUrl, {
     maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    attribution: tileAttribution()
   }).addTo(crewDispatchMap);
   crewDispatchJobLayer = L.layerGroup().addTo(crewDispatchMap);
   crewDispatchRouteLayer = L.layerGroup().addTo(crewDispatchMap);

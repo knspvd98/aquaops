@@ -21,17 +21,6 @@ import {
 export const commCenterMarkup = `
   <div class="comm-shell" id="comm-shell">
     <aside class="panel comm-sidebar">
-      <div class="comm-sidebar__top">
-        <div style="min-width:0">
-          <h3 data-i18n="nav.messages">Comm center</h3>
-          <div class="comm-tg-pill" id="comm-tg-status">Telegram: …</div>
-          <div class="comm-tg-health" id="comm-tg-health"></div>
-        </div>
-        <div class="inline-actions" style="flex-shrink:0">
-          <button type="button" class="button button--secondary button--sm" id="comm-tg-sync" data-i18n="comm.syncTelegram">Sync Telegram</button>
-          <button type="button" class="button button--ghost button--sm" id="comm-tg-flush" hidden data-i18n="comm.flushOutbox">Retry outbox</button>
-        </div>
-      </div>
       <div class="comm-search-wrap">
         <input id="comm-search" type="search" data-i18n-placeholder="comm.searchPlaceholder" placeholder="Search resident, address, message…" data-i18n-aria-label="comm.searchLabel" aria-label="Search conversations" />
         <div class="comm-filters">
@@ -54,6 +43,17 @@ export const commCenterMarkup = `
         </div>
       </div>
       <div class="comm-thread-list" id="comm-thread-list"></div>
+      <details class="comm-provider-controls" id="comm-connection"><summary data-i18n="staff.providerControls">Telegram connection</summary>
+        <div style="min-width:0">
+          <div class="comm-tg-pill" id="comm-tg-status">Telegram: …</div>
+          <div class="comm-tg-health" id="comm-tg-health"></div>
+        </div>
+        <div class="inline-actions" style="flex-shrink:0">
+          <button type="button" class="button button--secondary button--sm" id="comm-tg-sync" data-i18n="comm.syncTelegram">Sync Telegram</button>
+          <button type="button" class="button button--ghost button--sm" id="comm-tg-flush" hidden data-i18n="comm.flushOutbox">Retry outbox</button>
+        </div>
+      </details>
+
     </aside>
 
     <section class="panel comm-main">
@@ -273,6 +273,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
     if (telegramInfo.retryingOutbound > 0) parts.push(ru ? `Повтор: ${telegramInfo.retryingOutbound}` : `Retrying: ${telegramInfo.retryingOutbound}`);
     if (telegramInfo.failedOutbound > 0) parts.push(ru ? `Ошибки: ${telegramInfo.failedOutbound}` : `Failed: ${telegramInfo.failedOutbound}`);
     tgHealthEl.textContent = parts.join(' · ');
+    if (health === 'degraded' || telegramInfo.retryingOutbound > 0 || telegramInfo.failedOutbound > 0) section.querySelector('#comm-connection').open = true;
 
     tgSyncBtn.hidden = mode === 'webhook';
     tgFlushBtn.hidden = !(telegramInfo.pendingOutbound > 0 || telegramInfo.retryingOutbound > 0);

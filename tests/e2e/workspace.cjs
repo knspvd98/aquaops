@@ -62,7 +62,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
       await form.locator('[name=measurementSystem]').selectOption(units);
       await form.locator('[name=addressFormat]').selectOption(addressFormat);
       await form.getByRole('button', { name: 'Create workspace' }).click();
-      await page.getByText('No open work orders.', { exact: true }).waitFor();
+      await page.locator('[data-section=desk]').getByText('No open work orders.', { exact: true }).waitFor();
       assert.equal(await page.locator('#profile-name').textContent(), details.displayName);
       assert.equal(await page.locator('.desk-row').count(), 0);
     }
@@ -133,6 +133,11 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await emailProvider.click();
     await emailProvider.getByText('Enable', { exact: true }).waitFor();
 
+    await page.locator('[data-view=archive]').click();
+    await page.locator('#archive-orders-tab').press('ArrowRight');
+    assert.equal(await page.locator('#archive-outages-tab').getAttribute('aria-selected'), 'true');
+    await page.locator('#archive-search').fill('unmatched record');
+    await page.locator('#archive-outages-panel').getByText('No records match this search.').waitFor();
     await page.locator('[data-view=crews]').click();
     await page.locator('[data-section=crews]').getByText('Alpine Crew', { exact: true }).first().waitFor();
     await page.locator('#new-crew').click();
