@@ -1,5 +1,31 @@
 # AquaOps release readiness
 
+29 November 2026 · Desktop/API product revision `ba51ad5` · Last native code change `4a5121b` · [Product CI](https://github.com/knspvd98/aquaops/actions/runs/46183843210) · [PR #7](https://github.com/knspvd98/aquaops/pull/7)
+
+The ARM64 macOS candidate is available for operator evaluation. The package is unsigned and has not been notarized. Its English walkthrough uses Clearwater, with separate Rudny captures showing the original geographic names and Russian incident interface.
+
+| Current evidence | Result |
+| --- | --- |
+| Packaged desktop | Opened 15 primary workspaces at all four requested sizes. Checked outer horizontal overflow and renderer exceptions. Opened the highest-priority order from the briefing, previewed a crew assignment, located a subscriber’s meter history, navigated archive results with the keyboard and inspected the provider connection controls. |
+| Dispatch through restoration | Inspected a live address without losing the map, checked linked incident records and handover, restored one additional building, verified the SQLite timestamp and reopened the interruption in GIS. The comparison archive includes the seeded partially restored state. |
+| Maintenance, reporting and administration | Opened the PM agenda and all nine administration categories. Opened a daily report count, inspected its source records and switched between five reporting topics. The package used a temporary, populated API database. |
+| Installation, tenants and recovery | Started an empty local organization with NZD and Pacific/Auckland. Verified persistent login after restart, separate Clearwater evaluation data, a saved remote profile and shutdown of the local worker. The automated suite restored a populated backup and checked organization access boundaries. |
+| Mobile | On iOS 18.3, real test accounts submitted a resident report and a separate outage enquiry. A crew accepted an assignment, started the route, arrived on site and checked the required task. The checked item and session survived restart. The crew submitted materials and an observation through Expo Go. The API required supervisory review. A separate supervisor approved the same reference WO-20261128-D3DE9EF9 in the packaged desktop app. The stored order was closed, approved and retained the submitted fields. |
+| Integrations | The automated suite ran the Telegram provider simulator. Local SMTP and HTTP receivers verified inbound intake, deduplication, a temporary SMTP failure with retry and authenticated CRM delivery. Organization-owned production accounts remain external acceptance. |
+| Engineering | ESLint, 45 automated tests, three browser E2E scenarios and the production build passed locally. Expo Doctor passed 18 checks and both iOS and Android bundles exported for the delivered native sources. GitHub Actions passed desktop/API, mobile and Compose on the product revision. |
+
+The comparison matrix describes each screen, role, interaction and outstanding acceptance. Controlled demonstrations establish the behavior of the tested build. Dispatcher training, time-on-task, fatigue across a shift, high-volume performance and operator sign-off still need evaluation. [Design acceptance](DESIGN_ACCEPTANCE.md)
+
+### Open release items
+
+- Complete the remaining Russian strings in older forms, validation, reporting and native accessibility labels. Test DST boundaries and units with additional organization calendars and exports.
+- Run a full accessibility audit, including VoiceOver, Dynamic Type, magnification and keyboard-only map editing. Exercise physical camera capture, hardware GPS, offline photo storage and push delivery on signed iOS and Android builds.
+- Repeat the entire fleet and shift workflow with actual operators on a staging deployment. Verify external Telegram, email and CRM using approved organization credentials, and validate signing, notarization and Windows execution before distribution.
+
+## Earlier acceptance on the previous package
+
+The following scenarios were recorded on the identified earlier revision. They provide history for the deployment, restore and mobile conflict paths.
+
 28 November 2026 · AquaOps 2.0.0 · Product revision `4c8fb2a`. [PR #7](https://github.com/knspvd98/aquaops/pull/7) · [CI for the packaged revision](https://github.com/knspvd98/aquaops/actions/runs/46152543498)
 
 The tested macOS ARM64 package can start a private local utility, open an independent Clearwater evaluation database or connect to a shared AquaOps API. The browser dispatcher and API can run together through Compose on one host. These configurations are suitable for pilot evaluation within the limits below.

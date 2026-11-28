@@ -22,6 +22,18 @@ A dispatch shift starts with questions about a place. What has been reported, is
 - Show the organization's local time, currency and units where supported. Keep imported addresses and free-form operational descriptions in their source language. Missing or synthetic billing values carry their own descriptions.
 - Provide a visible keyboard focus treatment for desktop controls. Keep field checklist, observation and completion actions reachable on mobile while the record scrolls.
 
+## Implemented workspace patterns
+
+| Decision | Composition and interaction |
+| --- | --- |
+| Can dispatch resolve this call with the existing interruption? | Keep queue, map and inspector side by side. Address search replaces the selected record in the inspector. Dismiss the result to return to the same queue. Secondary shell tools sit under Workspace. |
+| Which buildings are still without service? | The incident opens on its situation. Impact, map, outstanding addresses and allowed transition precede narrative. Linked records and activity have separate tabs. An editor opens on request. |
+| Which crew should take the next job? | The crew roster faces work awaiting assignment. Job preview opens the map. The work-order register preserves the selected row and gives direct access to dispatch, the full order and related records. |
+| What changed before this shift? | The briefing orders active work by priority. The shift workspace separates workload and handover history. Staff open an editor to record the handover or replace the shift. |
+| Which records explain the number? | Choose Demand, Response and SLA, Restoration, Crews and maintenance, or Service geography. Compare period counts and use the daily table or metric action to inspect source records. The chart and the table share the reporting scope. [Grafana Explore](https://grafana.com/docs/grafana/latest/visualizations/explore/get-started-with-explore/) |
+| What is the resident or field worker here to do? | Residents see current service, outage guidance and a report action. Crews see location, acceptance, required checks and a pinned work action. Field notes occupy a separate disclosure. Details and chat open within the role’s navigation. [Apple sheets](https://developer.apple.com/design/human-interface-guidelines/sheets) · [Apple tab bars](https://developer.apple.com/design/human-interface-guidelines/tab-bars) |
+| Where does an operator change something? | Personal settings separate account and language from alerts. Administration opens one category at a time. In GIS, drawing and measurement sit with the map. Subscriber lookup gives address impact and report history precedence over meter entry and billing. |
+
 ## Review in the application
 
 | Workspace | What to inspect |

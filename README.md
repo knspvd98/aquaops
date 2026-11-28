@@ -4,9 +4,9 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 
 **Rudny, Kazakhstan** is included as a comprehensive reference demonstration environment (`server/scripts/seed-rudny-demo.js`), alongside a second fictional multi-city utility demo (**Clearwater Basin Water Authority**, `server/scripts/seed-clearwater-demo.js`) for testing two different regional configurations on the same server.
 
-![AquaOps Dispatch Desk — Rudny 360° address lookup, active outage alert, queue filters, clustered map, and contextual CMMS inspector](docs/assets/dispatch-desk.png)
+![Clearwater dispatch desk with the selected address, open work queue and service map](docs/assets/dispatch-desk.png)
 
-*Screenshots show synthetic Rudny operational scenarios seeded over the bundled OpenStreetMap Rudny address catalog (`server/gis/rudny-catalog.json`, © OpenStreetMap contributors, ODbL 1.0). No real customer PII or private utility telemetry is included.*
+The screenshots follow a synthetic service interruption in Clearwater. A dispatcher checks a caller’s address, a coordinator restores individual buildings, and a supervisor reviews the crew’s completion evidence. The Rudny example retains its imported geographic names. [Design acceptance and screenshot comparisons](docs/DESIGN_ACCEPTANCE.md) · [Release verification](docs/RELEASE_READINESS.md)
 
 ## Core operational capabilities
 
@@ -14,13 +14,13 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 - **360° address lookup** finds live outages, ETA, water-tanker notices, active work orders, incidents, nearby assets, and service accounts — with a 1-click **Log enquiry on outage (no duplicate WO)** action so dispatchers do not flood crews with duplicate tickets during known shutdowns.
 - **Water Supply (ХВС) & Sewer (Водоотведение) queues**: separate operational filtering, configurable category/SLA rules (`organization_categories`), automatic SLA `dueAt` calculation, multi-signal duplicate/related-incident detection, and global `Cmd/Ctrl+K` command search.
 - **Full CMMS Work Order model**: work types (`emergency_repair`, `planned_repair`, `preventive`, `inspection`, `valve_operation`, `replacement`), responsible master, planned/actual timestamps, hold reasons, equipment required, field observations, checklists, supervisory Approve/Rework review, 1-click follow-up task creation, and bulk crew dispatch.
-- **Bilingual RU / EN interface**: instant topbar language switcher with authentic Kazakhstan vodokanal АДС terminology.
+- **Bilingual RU / EN interface**: English is the default. The workspace menu switches the interface language. Organization terminology and imported place names retain their own configuration. Russian coverage and outstanding gaps are recorded in the release report.
 
-![AquaOps Dispatch Desk in Russian (АДС Рудный)](docs/assets/dispatch-desk-ru.png)
+![Russian incident command screen with original Rudny addresses](docs/assets/incident-rudny-ru.png)
 
 ### 2. Operational GIS Workstation
 
-![AquaOps GIS Workstation — 3,121 Rudny OpenStreetMap buildings, 85 microdistricts, shutoff polygon selection, and distance measurement](docs/assets/gis-workstation.png)
+![Clearwater GIS with operational layers and tools for distance and outage boundaries](docs/assets/gis-workstation.png)
 
 - Import your own CSV or GeoJSON data in Administration. Preview validation results before importing, and record the source and license for each dataset.
 - Optional Rudny OpenStreetMap building catalog (`server/gis/rudny-catalog.json`: **3,121 real buildings across 85+ microdistricts and 160 streets**, ODbL 1.0 attribution).
@@ -28,7 +28,7 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 
 ### 3. Omnichannel Communication Center & Telegram Bot Adapter
 
-![AquaOps Communication Center — 3-column omnichannel inbox with Telegram Bot adapter, internal dispatcher notes, and 1-click outage linking](docs/assets/comm-center.png)
+![Clearwater conversation about drinking water, with a private operational note and the linked interruption](docs/assets/comm-center.png)
 
 - Built-in Telegram Bot API adapter (`server/domains/telegram.js`) supporting `disabled`, `demo`, `polling`, and secret-verified `webhook` modes with `external_update_id` deduplication.
 - 3-column omnichannel console unifying Telegram, mobile, and phone threads with customer-facing replies and separately composed, staff-only notes, plus 1-click **Create Request** and **Link to Outage & Send ETA**.
@@ -53,11 +53,13 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 - **Operational Intelligence**: live database metrics with explicit formula/exclusion definitions (`metricDefinitions`), `previousPeriod` deltas, communication response stats, interactive click-to-drill-down record drawers (`/api/analytics/drilldown`), and filtered CSV/JSON exports.
 - **Administration Console**: manage users, roles, field crews (shift-scoped opt-in GPS only — dispatcher GPS sharing removed), Rudny OSM catalog import, Telegram Bot configuration, Water/Sewer categories & SLA rules, Audit Log explorer, and host-managed SQLite backups. Single-organization installations can enable an administrator download.
 
-![AquaOps Administration Console — Rudny GIS import, Telegram config, SLA rules, audit logs, and live SQLite backup](docs/assets/admin-console.png)
+![Clearwater administration with organization and region selected](docs/assets/admin-console.png)
 
 ### 6. Resident & Field-Crew Mobile App (`mobile/`)
 - **Resident experience** uses organization-specific outages with active-outage pre-report warning and 1-click **Log enquiry on this outage (avoid duplicate)**, Water & Sewer report categories, offline report queue, photo uploads, and direct messaging.
 - **Field-crew experience**: `All` / `Urgent / High` / `In Progress` job filters, ordered status workflow, checklists, CMMS fields (`fieldObservations`, `holdReason`, `followUpRequired`), materials/resolution capture, opt-in shift-scoped GPS sharing, per-user isolated offline queues, and durable HTTP `409` conflict reconciliation UI (`SyncQueueModal`).
+
+![Clearwater resident service status and crew job details in the iOS simulator](docs/assets/design-review/native-roles.jpg)
 
 ## Architecture
 
