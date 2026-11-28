@@ -153,21 +153,21 @@ const draftManager = createDraftManager({
 });
 
 const viewMeta = {
-  desk: ['view.desk.title', 'view.desk.sub'],
-  incidents: ['view.incidents.title', 'view.incidents.sub'],
-  dashboard: ['view.dashboard.title', 'view.dashboard.sub'],
-  workOrders: ['view.workOrders.title', 'view.workOrders.sub'],
-  messages: ['view.messages.title', 'view.messages.sub'],
-  customers: ['view.customers.title', 'view.customers.sub'],
-  outages: ['view.outages.title', 'view.outages.sub'],
-  shifts: ['view.shifts.title', 'view.shifts.sub'],
-  network: ['view.network.title', 'view.network.sub'],
-  assets: ['view.assets.title', 'view.assets.sub'],
-  crews: ['view.crews.title', 'view.crews.sub'],
-  analytics: ['view.analytics.title', 'view.analytics.sub'],
-  archive: ['view.archive.title', 'view.archive.sub'],
-  settings: ['view.settings.title', 'view.settings.sub'],
-  admin: ['view.admin.title', 'view.admin.sub']
+  desk: 'view.desk.title',
+  incidents: 'view.incidents.title',
+  dashboard: 'view.dashboard.title',
+  workOrders: 'view.workOrders.title',
+  messages: 'view.messages.title',
+  customers: 'view.customers.title',
+  outages: 'view.outages.title',
+  shifts: 'view.shifts.title',
+  network: 'view.network.title',
+  assets: 'view.assets.title',
+  crews: 'view.crews.title',
+  analytics: 'view.analytics.title',
+  archive: 'view.archive.title',
+  settings: 'view.settings.title',
+  admin: 'view.admin.title'
 };
 
 function mountShell() {
@@ -184,10 +184,10 @@ function mountShell() {
         <nav class="navigation" aria-label="Main navigation">
           <span class="nav-group" data-i18n="nav.group.dispatch">Dispatch & АДС</span>
           <button class="nav-item is-active" data-view="desk" title="Dispatch desk"><span class="nav-icon">${iconSvg('desk')}</span><span class="nav-label" data-i18n="nav.desk">Dispatch desk</span></button>
-          <button class="nav-item" data-view="incidents" title="Incidents"><span class="nav-icon">${iconSvg('incidents')}</span><span class="nav-label" data-i18n="nav.incidents">Incidents</span><b id="nav-incident-count" aria-label="Active incidents">0</b></button>
+          <button class="nav-item" data-view="incidents" title="Incidents"><span class="nav-icon">${iconSvg('incidents')}</span><span class="nav-label" data-i18n="nav.incidents">Incidents</span><b id="nav-incident-count" aria-label="Active incidents" hidden></b></button>
           <button class="nav-item" data-view="dashboard" title="Overview"><span class="nav-icon">${iconSvg('dashboard')}</span><span class="nav-label" data-i18n="nav.dashboard">Overview</span></button>
-          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label" data-i18n="nav.workOrders" data-org-term="workOrderLabel">Work orders</span><b id="nav-open-count" aria-label="Open work orders">0</b></button>
-          <button class="nav-item" data-view="messages" title="Comm center"><span class="nav-icon">${iconSvg('messages')}</span><span class="nav-label" data-i18n="nav.messages">Comm center</span><b id="nav-message-count" aria-label="Unread messages">0</b></button>
+          <button class="nav-item" data-view="workOrders" title="Work orders"><span class="nav-icon">${iconSvg('workOrders')}</span><span class="nav-label" data-i18n="nav.workOrders" data-org-term="workOrderLabel">Work orders</span><b id="nav-open-count" aria-label="Open work orders" hidden></b></button>
+          <button class="nav-item" data-view="messages" title="Comm center"><span class="nav-icon">${iconSvg('messages')}</span><span class="nav-label" data-i18n="nav.messages">Comm center</span><b id="nav-message-count" aria-label="Unread messages" hidden></b></button>
           <button class="nav-item" data-view="customers" title="Subscribers"><span class="nav-icon">${iconSvg('customers')}</span><span class="nav-label" data-i18n="nav.customers">Subscribers</span></button>
           <button class="nav-item" data-view="outages" title="Outages"><span class="nav-icon">${iconSvg('outages')}</span><span class="nav-label" data-i18n="nav.outages">Outages</span></button>
           <button class="nav-item" data-view="shifts" title="Shifts & handover"><span class="nav-icon">${iconSvg('shifts')}</span><span class="nav-label" data-i18n="nav.shifts">Shifts & handover</span></button>
@@ -202,7 +202,7 @@ function mountShell() {
           <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" title="Administration" hidden><span class="nav-icon">${iconSvg('admin')}</span><span class="nav-label" data-i18n="nav.admin">Administration</span></button>
         </nav>
         <div class="sidebar__footer">
-          <div class="sync-card"><i></i><div><strong id="connection-label">Demo workspace</strong><small id="connection-detail">Stored on this device</small></div></div>
+          <div class="sync-card"><i aria-hidden="true"></i><strong id="connection-label"></strong></div>
           <button class="profile-button" id="profile-button">
             <span class="avatar" id="profile-avatar">АС</span>
             <span><strong id="profile-name">Айгуль Смагулова</strong><small id="profile-role">Dispatcher</small></span>
@@ -212,18 +212,17 @@ function mountShell() {
 
       <div class="workspace">
         <header class="topbar">
-          <div class="topbar__context"><span class="topbar__org" id="workspace-context">AquaOps Utility</span><div><h1 id="view-title">Dispatch desk</h1><p id="view-subtitle"></p></div></div>
+          <div class="topbar__context"><h1 id="view-title">Dispatch desk</h1><p class="topbar__org" id="workspace-context"></p></div>
           <div class="command-search" id="command-search">
             <div class="command-search__input-wrap">
               ${iconSvg('search', 14)}
-              <input id="global-search-input" type="search" data-i18n-placeholder="topbar.searchPlaceholder" placeholder="Search orders, addresses, incidents, outages, assets…" aria-label="Global workspace search" autocomplete="off" />
+              <input id="global-search-input" type="search" data-i18n-placeholder="topbar.searchPlaceholder" placeholder="Search workspace…" aria-label="Global workspace search" autocomplete="off" />
               <kbd>⌘K</kbd>
             </div>
             <div class="command-search__results" id="global-search-results" hidden></div>
           </div>
           <div class="topbar__actions">
             <button type="button" class="shift-pill" id="topbar-shift-pill" title="Open shifts & handover">${iconSvg('shifts', 13)}<span id="topbar-shift-label">Shift active</span></button>
-            <span class="city-chip">${iconSvg('location', 13)}<span id="city-label"></span></span>
             <div class="lang-toggle" role="group" aria-label="Language">
               <button type="button" data-lang-btn="en" class="is-active">EN</button>
               <button type="button" data-lang-btn="ru">RU</button>
@@ -839,11 +838,14 @@ function renderMetrics() {
     card.append(element('small', '', label), element('strong', '', String(value)), element('p', '', detail));
     return card;
   }));
-  document.querySelector('#nav-open-count').textContent = String(open.length);
+  const openOrdersBadge = document.querySelector('#nav-open-count');
+  openOrdersBadge.textContent = String(open.length);
+  openOrdersBadge.hidden = open.length === 0;
   const activeIncidents = (state.incidents || []).filter((i) => !['closed', 'cancelled'].includes(i.status)).length;
   const incBadge = document.querySelector('#nav-incident-count');
   if (incBadge) {
     incBadge.textContent = String(activeIncidents);
+    incBadge.hidden = activeIncidents === 0;
     incBadge.classList.toggle('is-alert', activeIncidents > 0);
   }
   document.querySelector('#hero-summary').textContent = critical
@@ -2106,8 +2108,7 @@ function showView(view) {
     else item.removeAttribute('aria-current');
   });
   document.querySelectorAll('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.section === view));
-  document.querySelector('#view-title').textContent = t(viewMeta[view][0]);
-  document.querySelector('#view-subtitle').textContent = t(viewMeta[view][1]);
+  document.querySelector('#view-title').textContent = t(viewMeta[view]);
   if (view === 'settings') loadNotificationSettings();
   if (view === 'desk') {
     deskController?.update({
@@ -3333,8 +3334,7 @@ function setupControls() {
     btn.addEventListener('click', () => {
       const next = setLang(btn.dataset.langBtn);
       document.querySelectorAll('[data-lang-btn]').forEach((b) => b.classList.toggle('is-active', b.dataset.langBtn === next));
-      document.querySelector('#view-title').textContent = t(viewMeta[state.activeView][0]);
-      document.querySelector('#view-subtitle').textContent = t(viewMeta[state.activeView][1]);
+      document.querySelector('#view-title').textContent = t(viewMeta[state.activeView]);
       if (state.session) applySession(state.session);
       renderCustomers();
       renderOutages();
@@ -3389,11 +3389,8 @@ function setupControls() {
 }
 
 function configureStaticContent() {
-  const shortCity = appConfig.city.name || 'Service Territory';
   const fullCity = [appConfig.city.name, appConfig.city.region, appConfig.city.country].filter(Boolean).join(', ');
-  const cityNode = document.querySelector('#city-label');
-  cityNode.textContent = shortCity;
-  cityNode.parentElement.title = fullCity;
+  document.querySelector('#workspace-context').title = fullCity;
   document.querySelector('#gis-source-name').textContent = appConfig.map.networkSourceName;
   document.querySelector('#gis-source-description').textContent = appConfig.map.networkUrl
     ? 'The configured external utility GIS layer is loaded by map bounds. Replace it at any time in Organization Settings.'
@@ -3454,13 +3451,14 @@ function applySession(session) {
   document.querySelector('#profile-avatar').textContent = initials;
   document.querySelector('#profile-role').textContent = session.profile?.role || 'dispatcher';
   const ru = getLang() === 'ru';
-  document.querySelector('#connection-label').textContent = connected ? (ru ? 'API подключён' : 'API connected') : (ru ? 'Демо-среда' : 'Demo Workspace');
-  document.querySelector('#connection-detail').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic demonstration environment');
+  const connectionLabel = document.querySelector('#connection-label');
+  connectionLabel.textContent = connected ? t('topbar.connected', 'Connected') : t('topbar.demoWorkspace', 'Demo workspace');
+  connectionLabel.parentElement.classList.toggle('is-connected', connected);
   document.querySelector('#storage-state').textContent = connected ? (ru ? 'SQLite API подключён' : 'SQLite API connected') : 'Synthetic demo workspace active';
   document.querySelector('#connect-button').textContent = connected ? t('topbar.signOut') : (ru ? 'Войти в рабочую систему' : 'Sign in to shared workspace');
   document.querySelector('#connect-button').disabled = false;
   document.querySelector('#auth-action').textContent = connected ? t('topbar.signOut') : t('topbar.signIn');
-  document.querySelector('#profile-button').title = ru ? 'Открыть настройки' : 'Open preferences';
+  document.querySelector('#profile-button').title = name;
   document.querySelector('#settings-account-name').textContent = name;
   document.querySelector('#settings-account-role').textContent = session.profile?.role || 'dispatcher';
   document.querySelector('#settings-account-workspace').textContent = session.organization?.name || (connected ? appConfig.apiUrl : 'Synthetic demo workspace');
@@ -3582,7 +3580,10 @@ async function start() {
     getCurrentUser: () => state.session?.user || null,
     onShiftUpdated: (shift) => {
       const label = document.querySelector('#topbar-shift-label');
-      if (label) label.textContent = shift?.shiftName ? shift.shiftName.slice(0, 26) : t('topbar.shiftNone');
+      if (label) {
+        label.textContent = shift?.shiftName || t('topbar.shiftNone');
+        label.parentElement.classList.toggle('is-active', Boolean(shift?.shiftName));
+      }
     }
   });
   gisController = mountGisWorkstation(document.querySelector('[data-section="network"]'), {
@@ -3621,8 +3622,7 @@ async function start() {
   setOrgDefaultLang(appConfig.defaultLanguage);
   localizeDom(document);
   onLangChange(() => {
-    document.querySelector('#view-title').textContent = t(viewMeta[state.activeView][0]);
-    document.querySelector('#view-subtitle').textContent = t(viewMeta[state.activeView][1]);
+    document.querySelector('#view-title').textContent = t(viewMeta[state.activeView]);
   });
   for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
     attachAddressPicker(document.getElementById(id));

@@ -1,4 +1,5 @@
 import L from 'leaflet';
+import { formatQuantity } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
 import { mountReportLog, reportLogMarkup } from './report-log.js';
 import {
@@ -7,7 +8,7 @@ import {
   STATUS_LABELS,
   formatRelativeTime
 } from './domain.js';
-import { getLang } from './i18n.js';
+import { formatOrgDateTime, getLang, localizedDomain, localizedStatus, localizedWorkType, t } from './i18n.js';
 import {
   addWorkOrderChecklistItem,
   createFollowUpWorkOrder,
@@ -54,17 +55,17 @@ export const deskMarkup = `
     <section class="desk-map-pane" aria-label="Operational service map">
       <div class="desk-addr360-bar">
         <form id="desk-addr360-form" class="desk-addr360-form">
-          <input id="desk-addr360-input" type="search" data-i18n-placeholder="desk.addressLookupPlaceholder" placeholder="360° address lookup (street & building number)…" aria-label="360 degree address lookup" />
+          <input id="desk-addr360-input" type="search" data-i18n-placeholder="desk.addressLookupPlaceholder" placeholder="Street and building number" aria-label="Find a service address" />
           <button type="submit" class="button button--secondary button--sm" data-i18n="desk.addressLookupBtn">Inspect address</button>
         </form>
         <div id="desk-addr360-card" class="desk-addr360-card" hidden></div>
       </div>
       <div class="desk-map-bar">
         <div class="desk-map-layers" aria-label="Map layers">
-          <label><input type="checkbox" data-desk-layer="workOrders" checked />Orders</label>
-          <label><input type="checkbox" data-desk-layer="outages" checked />Outages</label>
-          <label><input type="checkbox" data-desk-layer="crews" checked />Crews</label>
-          <label><input type="checkbox" data-desk-layer="assets" />Assets</label>
+          <label><input type="checkbox" data-desk-layer="workOrders" checked /><span data-i18n="desk.mapOrders">Orders</span></label>
+          <label><input type="checkbox" data-desk-layer="outages" checked /><span data-i18n="nav.outages">Outages</span></label>
+          <label><input type="checkbox" data-desk-layer="crews" checked /><span data-i18n="desk.mapCrews">Crews</span></label>
+          <label><input type="checkbox" data-desk-layer="assets" /><span data-i18n="desk.mapAssets">Assets</span></label>
         </div>
         <div class="inline-actions">
           <select id="desk-district-filter" class="desk-map-district" aria-label="Filter map by district">
@@ -92,7 +93,7 @@ export const deskMarkup = `
         </div>
 
         <p id="desk-description"></p>
-        <div class="desk-cmms-tags" id="desk-cmms-tags"></div>
+        <div class="desk-work-context" id="desk-work-context"></div>
 
         <div class="desk-assignment">
           <div>
@@ -373,7 +374,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
           const item = el('div', undefined, 'timeline-item');
           item.append(
             el('strong', `${ev.action.replaceAll('_', ' ')} · ${ev.actor?.displayName || 'System'}`),
-            el('small', new Date(ev.createdAt).toLocaleString())
+            el('small', formatOrgDateTime(ev.createdAt, appConfig.timezone))
           );
           return item;
         }));
@@ -649,29 +650,26 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       return;
     }
 
-    find('ref').textContent = `${item.reference} · rev ${item.revision || 1}`;
-    find('status').textContent = `${STATUS_LABELS[item.status] || item.status} · ${formatRelativeTime(item.updatedAt)}`;
+    find('ref').textContent = item.reference;
+    find('ref').title = `${t('desk.revision', 'Revision')} ${item.revision || 1}`;
+    find('status').textContent = `${localizedStatus(item.status)} · ${formatRelativeTime(item.updatedAt, Date.now(), getLang())}`;
     find('title').textContent = item.category;
     find('address').textContent = [item.address, item.district].filter(Boolean).join(' · ');
     find('coords').textContent = item.location
-      ? `${item.location.lat.toFixed(5)}, ${item.location.lng.toFixed(5)} · Verified GIS point`
-      : 'Coordinates pending — open full record to geocode';
+      ? `${item.location.lat.toFixed(5)}, ${item.location.lng.toFixed(5)}`
+      : t('desk.coordinatesPending', 'Coordinates pending');
     find('description').textContent = item.description;
-    find('open-incident').textContent = item.incidentId ? 'Open linked incident' : 'Coordinate incident';
+    find('open-incident').textContent = item.incidentId ? t('desk.linkedIncident', 'Open linked incident') : t('desk.coordinateIncident', 'Coordinate incident');
 
-    const cmmsTags = find('cmms-tags');
-    if (cmmsTags) {
-      const tags = [
-        `<span class="mini-tag ${item.serviceDomain === 'sewer' ? 'mini-tag--warn' : 'mini-tag--info'}">${item.serviceDomain === 'sewer' ? (getLang() === 'ru' ? 'Водоотведение' : 'Wastewater') : (getLang() === 'ru' ? 'Водоснабжение' : 'Water supply')}</span>`,
-        `<span class="mini-tag">${escapeHtml((item.workType || 'emergency').replaceAll('_', ' '))}</span>`,
-        `<span class="mini-tag">via ${escapeHtml(item.source || 'phone')}</span>`
-      ];
-      if (item.holdReason) tags.push(`<span class="mini-tag mini-tag--danger">HOLD: ${escapeHtml(item.holdReason.replaceAll('_', ' '))}</span>`);
-      if (item.followUpRequired) tags.push(`<span class="mini-tag mini-tag--warn">Follow-up flagged</span>`);
-      if (item.supervisorReviewStatus && item.supervisorReviewStatus !== 'not_required') {
-        tags.push(`<span class="mini-tag mini-tag--info">Review: ${escapeHtml(item.supervisorReviewStatus)}</span>`);
-      }
-      cmmsTags.innerHTML = tags.join('');
+    const source = item.source || 'phone';
+    const workContext = [localizedDomain(item.serviceDomain || 'water_supply'), localizedWorkType(item.workType || 'emergency'),
+      t('desk.source.' + source, source.replaceAll('_', ' '))];
+    const context = find('work-context');
+    context.replaceChildren(el('p', workContext.join(' · ')));
+    if (item.holdReason) context.append(el('p', t('desk.hold.' + item.holdReason, item.holdReason.replaceAll('_', ' ')), 'desk-work-context__attention'));
+    if (item.followUpRequired) context.append(el('p', t('desk.followUpFlagged', 'Follow-up required')));
+    if (item.supervisorReviewStatus && item.supervisorReviewStatus !== 'not_required') {
+      context.append(el('p', t('desk.review.' + item.supervisorReviewStatus, item.supervisorReviewStatus.replaceAll('_', ' '))));
     }
     const reviewBar = find('review-bar');
     if (reviewBar) {
@@ -787,6 +785,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       const histWoCount = ctx.historical?.totalWorkOrders ?? ctx.historical?.workOrders?.length ?? 0;
       const districtOutCount = ctx.districtWideEvents?.outages?.length || 0;
       const nearbyWoCount = ctx.nearbyOperational?.workOrders?.length || 0;
+      const restoreAt = activeOut?.revisedRestoreAt || activeOut?.estimatedRestoreAt;
 
       addr360Card.innerHTML = `
         <div class="addr360-head">
@@ -798,23 +797,23 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         </div>
         ${activeOut ? `
           <div class="addr360-outage-alert">
-            <strong>⚠ ${escapeHtml(ru ? 'Активное отключение' : 'Active Outage')}: ${escapeHtml(activeOut.title)}</strong>
-            <div>ETA: ${escapeHtml(activeOut.estimatedRestoreAt ? new Date(activeOut.estimatedRestoreAt).toLocaleString(ru ? 'ru-RU' : 'en-US') : (ru ? 'Уточняется' : 'TBD'))}${activeOut.waterTankerSchedule ? ` · ${escapeHtml(activeOut.waterTankerSchedule)}` : ''}</div>
-            <button type="button" class="button button--primary button--sm" id="addr360-log-enq">${escapeHtml(ru ? 'Зафиксировать обращение (без дубля наряда)' : 'Log enquiry on outage (no duplicate WO)')}</button>
+            <strong>${escapeHtml(activeOut.title)}</strong>
+            <div>${escapeHtml(ru ? 'Восстановление' : 'Restoration')} · ${escapeHtml(restoreAt ? formatOrgDateTime(restoreAt, appConfig.timezone) : (ru ? 'Уточняется' : 'Time pending'))}${activeOut.waterTankerSchedule ? ` · ${escapeHtml(activeOut.waterTankerSchedule)}` : ''}</div>
+            <button type="button" class="button button--secondary button--sm" id="addr360-log-enq">${escapeHtml(ru ? 'Записать обращение по отключению' : 'Log outage enquiry')}</button>
           </div>
         ` : restoredOut ? `
           <div class="addr360-restored">
             ✓ <strong>${escapeHtml(ru ? 'Водоснабжение по этому дому уже восстановлено' : 'Water service already restored at this building')}</strong>
-            <small>${escapeHtml(restoredOut.title)} · ${escapeHtml(restoredOut.buildingRestoredAt ? new Date(restoredOut.buildingRestoredAt).toLocaleString(ru ? 'ru-RU' : 'en-US') : '')}</small>
+            <small>${escapeHtml(restoredOut.title)}${restoredOut.buildingRestoredAt ? ` · ${escapeHtml(formatOrgDateTime(restoredOut.buildingRestoredAt, appConfig.timezone))}` : ''}</small>
           </div>
         ` : `<div class="addr360-ok">✓ ${escapeHtml(ru ? 'По этому зданию активных отключений нет.' : 'No active outage affecting this building.')}</div>`}
         <div class="addr360-meta">
-          <span>${escapeHtml(ru ? 'Активные наряды' : 'Active WOs')}: <b>${ctx.activeWorkOrders?.length || 0}</b></span>
-          <span>${escapeHtml(ru ? 'История дома' : 'Historical WOs')}: <b>${histWoCount}</b></span>
+          <span>${escapeHtml(ru ? 'Открытые наряды' : 'Open orders')}: <b>${ctx.activeWorkOrders?.length || 0}</b></span>
+          <span>${escapeHtml(ru ? 'История дома' : 'Past orders')}: <b>${histWoCount}</b></span>
           <span>${escapeHtml(ru ? 'Инциденты' : 'Incidents')}: <b>${ctx.incidents?.length || 0}</b></span>
           <span>${escapeHtml(ru ? 'Объекты рядом' : 'Assets')}: <b>${ctx.nearbyAssets?.length || 0}</b></span>
           <span>${escapeHtml(ru ? 'Абоненты' : 'Accounts')}: <b>${ctx.serviceAccounts?.length || 0}</b></span>
-          ${nearbyWoCount ? `<span>${escapeHtml(ru ? 'Рядом ≤150м' : 'Nearby ≤150m')}: <b>${nearbyWoCount}</b></span>` : ''}
+          ${nearbyWoCount ? `<span>${escapeHtml(ru ? 'Рядом' : 'Nearby')} ≤${escapeHtml(formatQuantity(150, 'distance', appConfig.measurementSystem, getLang()))}: <b>${nearbyWoCount}</b></span>` : ''}
           ${districtOutCount ? `<span>${escapeHtml(ru ? 'По району' : 'District-wide')}: <b>${districtOutCount}</b></span>` : ''}
         </div>
         <div class="inline-actions" style="margin-top:8px">
