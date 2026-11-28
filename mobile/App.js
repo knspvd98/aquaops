@@ -398,19 +398,19 @@ function OrderStatus({ status }) {
   );
 }
 
-function OutageCard({ item, timeZone }) {
+function OutageCard({ item, timeZone, lead = false }) {
   const isPlanned = item.outageType === 'planned';
   const progress = item.restorationProgress;
   const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
   return (
-    <View style={[styles.noticeCard, !isPlanned && item.status === 'active' && styles.noticeCardUrgent]}>
+    <View style={[styles.noticeCard, lead && styles.serviceNotice, !isPlanned && item.status === 'active' && styles.noticeCardUrgent]}>
       <View style={styles.noticeTop}>
         <Text style={[styles.noticeType, !isPlanned && item.status === 'active' && { color: colors.critical }]}>
           {item.status === 'cancelled' ? tr("Cancelled") : item.status === 'resolved' ? tr("Resolved") : isPlanned ? tr("Planned outage") : tr("Emergency outage")}
         </Text>
         <Text style={styles.noticeImpact}>{item.impactedCustomers} {tr("customers")}</Text>
       </View>
-      <Text style={styles.noticeTitle}>{item.title}</Text>
+      <Text style={[styles.noticeTitle, lead && styles.serviceNoticeTitle]}>{item.title}</Text>
       <Text style={styles.noticeText}>{item.address}</Text>
       {progress && progress.total > 0 && (
         <View style={styles.progressRow}>
@@ -435,64 +435,47 @@ function OutageCard({ item, timeZone }) {
   );
 }
 
-function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
-  const hasChecklist = crew && item.checklistTotal > 0;
-  const hasMeta = item.priority === 'critical' || item.attachmentCount > 0 || hasChecklist;
-  const summary = (
-    <>
-      <View style={styles.orderCardTop}>
-        <Text style={styles.reference}>{item.reference}</Text>
-        <OrderStatus status={item.status} />
-      </View>
+function ResidentReportRow({ item, onMessage }) {
+  return (
+    <View style={styles.orderCard}>
       <Text style={styles.orderCategory}>{tr(item.category)}</Text>
       <Text style={styles.orderAddress}>{item.address}</Text>
       <Text numberOfLines={2} style={styles.orderDescription}>{item.description}</Text>
-      {hasMeta && <View style={styles.orderMeta}>
-        {item.priority === 'critical' && <Text style={styles.criticalText}>{tr("Critical")}</Text>}
+      <View style={styles.recordFacts}>
+        {!!item.reference && <Text style={styles.reference}>{item.reference}</Text>}
+        <OrderStatus status={item.status} />
         {item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{tr("Attachments")} {item.attachmentCount}</Text>}
-        {hasChecklist && (
-          <Text style={styles.attachmentCount}>{tr("Checklist")} {item.checklistCompleted || 0}/{item.checklistTotal}</Text>
-        )}
-      </View>}
-    </>
-  );
-  return (
-    <View style={styles.orderCard}>
-      {crew ? (
-        <Pressable accessibilityRole="button" onPress={() => onOpenJob?.(item)} style={styles.orderSummary}>{summary}</Pressable>
-      ) : <View style={styles.orderSummary}>{summary}</View>}
-      {crew && (item.reporterName || item.reporterPhone) && (
-        <View style={styles.jobMeta}>
-          {!!item.reporterName && <Text style={styles.jobMetaText}>{item.reporterName}</Text>}
-          {!!item.reporterPhone && <Text style={styles.jobMetaText}>{item.reporterPhone}</Text>}
-        </View>
-      )}
-      {crew && (
-        <View style={styles.jobActions}>
-          {item.location && (
-            <Pressable onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`)}>
-              <Text style={styles.linkAction}>{tr("Navigate ↗")}</Text>
-            </Pressable>
-          )}
-          <Pressable onPress={() => onOpenJob?.(item)}>
-            <Text style={styles.linkAction}>{tr("Job details")}</Text>
-          </Pressable>
-          {onMessage && <Pressable onPress={() => onMessage(item)}><Text style={styles.linkAction}>{tr("Chat")}</Text></Pressable>}
-          {onStatus && ['assigned', 'en_route', 'on_site'].includes(item.status) && (
-            <PrimaryButton
-              title={item.status === 'assigned' ? tr("Start route") : item.status === 'en_route' ? tr("Arrive") : tr("Complete")}
-              onPress={() => onStatus(item)}
-              style={styles.smallAction}
-            />
-          )}
-        </View>
-      )}
-      {!crew && onMessage && (
-        <Pressable style={styles.messageLink} onPress={() => onMessage(item)}>
+      </View>
+      {onMessage && item.status !== 'pending_sync' && (
+        <Pressable accessibilityRole="button" style={styles.messageLink} onPress={() => onMessage(item)}>
           <Text style={styles.messageLinkText}>{tr("Message dispatch")}</Text>
         </Pressable>
       )}
     </View>
+  );
+}
+
+const isUrgentJob = (item) => ['high', 'critical'].includes(item.priority);
+const nextJobLabel = (item) => ({
+  assigned: item.crewAcceptedAt ? 'Start route' : 'Review assignment',
+  en_route: 'Arrive on site',
+  on_site: 'Continue on-site work'
+})[item.status] || 'Open work order';
+
+function CrewAssignment({ item, lead, onOpen }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onOpen} style={[styles.assignmentRow, lead && styles.assignmentLead]}>
+      <View style={styles.recordFacts}>
+        <OrderStatus status={item.status} />
+        <Text style={styles.reference}>{item.reference}</Text>
+        {isUrgentJob(item) && <Text style={item.priority === 'critical' ? styles.criticalText : styles.highPriorityText}>{tr(item.priority === 'critical' ? 'Critical' : 'High priority')}</Text>}
+      </View>
+      <Text style={[styles.orderCategory, lead && styles.assignmentTitle]}>{item.address || tr(item.category)}</Text>
+      {!!item.address && <Text style={lead ? styles.orderAddress : styles.orderDescription}>{tr(item.category)}</Text>}
+      {lead && !!item.description && <Text style={styles.orderDescription} numberOfLines={3}>{item.description}</Text>}
+      {item.checklistTotal > 0 && <Text style={styles.attachmentCount}>{tr("Checklist")} {item.checklistCompleted || 0}/{item.checklistTotal}</Text>}
+      <Text style={styles.linkAction}>{tr(nextJobLabel(item))} ›</Text>
+    </Pressable>
   );
 }
 
@@ -504,7 +487,10 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
   const [holdReason, setHoldReason] = useState(item?.holdReason || '');
   const [followUpRequired, setFollowUpRequired] = useState(Boolean(item?.followUpRequired));
   const [conflictRecord, setConflictRecord] = useState(null);
-  const [conflictIntendedStatus, setConflictIntendedStatus] = useState(null);
+  const [retryIntent, setRetryIntent] = useState(null);
+  const [completionOpen, setCompletionOpen] = useState(item?.status === 'on_site');
+  const [requirementsOpen, setRequirementsOpen] = useState(false);
+  const [checklistUnavailable, setChecklistUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -515,7 +501,11 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     setHoldReason(item.holdReason || '');
     setFollowUpRequired(Boolean(item.followUpRequired));
     setConflictRecord(null);
-    setConflictIntendedStatus(null);
+    setRetryIntent(null);
+    setCompletionOpen(item.status === 'on_site');
+    setRequirementsOpen(false);
+    setChecklistUnavailable(false);
+    setChecklist([]);
     if (demo) {
       setChecklist([
         { id: 'd1', label: 'Перекрыть задвижки в камерах ВК-14 и ВК-16', completed: true },
@@ -525,18 +515,25 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
       ]);
       return;
     }
-    getWorkOrderChecklist(item.id).then(setChecklist).catch(() => setChecklist([]));
+    let active = true;
+    getWorkOrderChecklist(item.id)
+      .then((rows) => { if (active) setChecklist(rows); })
+      .catch(() => { if (active) setChecklistUnavailable(true); });
+    return () => { active = false; };
   }, [demo, item?.id]);
 
   if (!item) return null;
   const nextStatus = { assigned: 'en_route', en_route: 'on_site', on_site: 'resolved' }[item.status];
-  const nextLabel = { en_route: 'Confirm & Start Route', on_site: 'Arrive On Site', resolved: 'Complete Work Order' }[nextStatus];
+  const nextLabel = { en_route: 'Start route', on_site: 'Arrive on site', resolved: 'Complete Work Order' }[nextStatus];
   const canAccept = !demo && item.status === 'assigned' && !item.crewAcceptedAt;
+  const hasRequirements = Boolean(item.requiredSkills?.length || item.requiredMaterials?.length || item.equipmentRequired);
+  const completedChecks = checklist.filter(({ completed }) => completed).length;
 
   async function toggleCheck(checkItem) {
     const nextCompleted = !checkItem.completed;
     setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: nextCompleted } : c));
     if (demo) return;
+    setBusy(true);
     try {
       await toggleWorkOrderChecklist(item.id, checkItem.id, nextCompleted, item.revision ?? 1);
       await onUpdated?.();
@@ -567,6 +564,8 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
         setChecklist((cur) => cur.map((c) => c.id === checkItem.id ? { ...c, completed: checkItem.completed } : c));
         Alert.alert(tr("Update failed"), error.message);
       }
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -617,7 +616,7 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     };
     setBusy(true);
     setConflictRecord(null);
-    setConflictIntendedStatus(null);
+    setRetryIntent(null);
     try {
       if (demo) {
         onUpdated({ ...item, ...payload, revision: (item.revision || 1) + 1 });
@@ -631,7 +630,7 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
       if (error.status === 409 && error.current) {
         // Preserve user's field notes, materials, and exact intended status (never silently advance status)
         setConflictRecord(error.current);
-        setConflictIntendedStatus(targetStatus === item.status ? error.current.status : targetStatus);
+        setRetryIntent({ status: targetStatus === item.status ? error.current.status : targetStatus, acceptAssignment });
       } else if (isNetworkFailure(error)) {
         try {
           const summary = await queueOfflineCrewUpdate({
@@ -662,12 +661,18 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
         </View>
         <KeyboardAvoidingView style={styles.jobWorkspace} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <ScrollView contentContainerStyle={styles.reportForm} keyboardShouldPersistTaps="handled">
-            <View style={styles.orderCardTop}>
-              <Text style={styles.orderCategory}>{tr(item.category)}</Text>
-              <OrderStatus status={item.status} />
+            <View style={styles.jobBrief}>
+              <View style={styles.recordFacts}>
+                <OrderStatus status={item.status} />
+                {isUrgentJob(item) && <Text style={item.priority === 'critical' ? styles.criticalText : styles.highPriorityText}>{tr(item.priority === 'critical' ? 'Critical' : 'High priority')}</Text>}
+              </View>
+              <Text accessibilityRole="header" style={styles.jobAddress}>{item.address || tr(item.category)}</Text>
+              {!!item.address && <Text style={styles.orderCategory}>{tr(item.category)}</Text>}
+              <Text style={styles.orderDescription}>{item.description}</Text>
+              {Boolean(item.reporterName || item.reporterPhone) && (
+                <Text style={styles.attachmentCount}>{[item.reporterName, item.reporterPhone].filter(Boolean).join(' · ')}</Text>
+              )}
             </View>
-            <Text style={styles.orderAddress}>{item.address}</Text>
-            <Text style={styles.orderDescription}>{item.description}</Text>
 
             {item.location && (
               <PrimaryButton
@@ -681,13 +686,15 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
               <View style={styles.conflictBox}>
                 <Text style={styles.conflictTitle}>{tr("Concurrent update detected")}</Text>
                 <Text style={styles.conflictBody}>
-                  Dispatch updated this work order to "{statusLabels[conflictRecord.status] || conflictRecord.status}" (rev {conflictRecord.revision}). Your typed notes and materials are preserved below.
+                  {tr("Latest dispatch status")} · {tr(statusLabels[conflictRecord.status] || conflictRecord.status)} ({tr("Revision")} {conflictRecord.revision}). {tr("Your notes and materials are still here.")}
                 </Text>
-                <PrimaryButton
-                  title={tr("Apply my changes on latest revision")}
-                  onPress={() => submitUpdate(conflictIntendedStatus || conflictRecord.status, conflictRecord.revision)}
-                  disabled={busy}
-                />
+                {retryIntent && (
+                  <PrimaryButton
+                    title={tr("Apply my changes on latest revision")}
+                    onPress={() => submitUpdate(retryIntent.status, conflictRecord.revision, retryIntent.acceptAssignment)}
+                    disabled={busy}
+                  />
+                )}
               </View>
             )}
 
@@ -695,24 +702,34 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
               {item.supervisorReviewStatus === 'pending' ? tr("Awaiting supervisor review") : tr("Supervisor approval is required to close this job.")}
             </Text>}
             {!!item.crewAcceptedAt && <Text style={styles.pageCopy}>{tr("Assignment accepted")}</Text>}
-            {canAccept && (
-              <PrimaryButton title={tr("Accept assignment")} tone="ghost" onPress={() => submitUpdate(item.status, null, true)} disabled={busy} style={styles.reportAction} />
-            )}
-            {(item.requiredSkills?.length || item.requiredMaterials?.length || item.equipmentRequired) ? (
-              <View style={styles.noticeCard}>
-                <Text style={styles.sectionTitleText}>{tr("Job requirements")}</Text>
-                {!!item.requiredSkills?.length && <Text style={styles.pageCopy}>{tr("Skills:")} {item.requiredSkills.join(', ')}</Text>}
-                {!!item.requiredMaterials?.length && <Text style={styles.pageCopy}>{tr("Planned materials:")} {item.requiredMaterials.join(', ')}</Text>}
-                {!!item.equipmentRequired && <Text style={styles.pageCopy}>{item.equipmentRequired}</Text>}
+            {hasRequirements && (
+              <View style={styles.jobSection}>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: requirementsOpen }}
+                  onPress={() => setRequirementsOpen((open) => !open)} style={styles.jobSectionToggle}>
+                  <Text style={styles.sectionTitleText}>{tr("Job requirements")}</Text>
+                  <Text style={styles.linkAction}>{requirementsOpen ? '−' : '+'}</Text>
+                </Pressable>
+                {requirementsOpen && (
+                  <View style={styles.jobSectionBody}>
+                    {!!item.requiredSkills?.length && <Text style={styles.pageCopy}>{tr("Skills:")} {item.requiredSkills.join(', ')}</Text>}
+                    {!!item.requiredMaterials?.length && <Text style={styles.pageCopy}>{tr("Planned materials:")} {item.requiredMaterials.join(', ')}</Text>}
+                    {!!item.equipmentRequired && <Text style={styles.pageCopy}>{item.equipmentRequired}</Text>}
+                  </View>
+                )}
               </View>
-            ) : null}
-            <Text style={styles.sectionTitleText}>{tr("Field checklist")}</Text>
+            )}
+            <View style={styles.fieldChecklist}>
+            <View style={styles.jobSectionToggle}>
+              <Text accessibilityRole="header" style={styles.sectionTitleText}>{tr("Field checklist")}</Text>
+              {checklist.length > 0 && <Text style={styles.attachmentCount}>{completedChecks}/{checklist.length}</Text>}
+            </View>
             {checklist.length ? checklist.map((c) => (
               <Pressable
                 key={c.id}
                 onPress={() => toggleCheck(c)}
+                disabled={busy}
                 accessibilityRole="checkbox"
-                accessibilityState={{ checked: Boolean(c.completed) }}
+                accessibilityState={{ checked: Boolean(c.completed), disabled: busy }}
                 accessibilityLabel={c.label}
                 style={styles.checkRow}
               >
@@ -721,8 +738,18 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
                 </View>
                 <Text style={[styles.checkLabel, c.completed && styles.checkLabelDone]}>{c.label}</Text>
               </Pressable>
-            )) : <Text style={styles.pageCopy}>{tr("No checklist tasks assigned.")}</Text>}
+            )) : (
+              <Text style={styles.pageCopy}>{tr(checklistUnavailable ? "Checklist unavailable. Reconnect and reopen this work order." : "No checklist tasks assigned.")}</Text>
+            )}
+            </View>
 
+            <View style={styles.jobSection}>
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: completionOpen }}
+                onPress={() => setCompletionOpen((open) => !open)} style={styles.jobSectionToggle}>
+                <Text style={styles.sectionTitleText}>{tr("Field notes and completion")}</Text>
+                <Text style={styles.linkAction}>{completionOpen ? '−' : '+'}</Text>
+              </Pressable>
+              {completionOpen && <View style={styles.jobSectionBody}>
             <Field
               label={tr("Materials used")}
               value={materialsUsed}
@@ -767,17 +794,21 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
               textAlignVertical="top"
             />
 
-            <PrimaryButton title={tr("Attach Site Photo")} tone="ghost" onPress={addPhoto} disabled={busy} style={styles.reportAction} />
+              </View>}
+            </View>
+            <View style={styles.jobEvidence}>
+              <Text accessibilityRole="header" style={styles.sectionTitleText}>{tr("Site photos")}</Text>
+              {!!item.attachmentCount && <Text style={styles.attachmentCount}>{tr("Attachments")} {item.attachmentCount}</Text>}
+              <PrimaryButton title={tr("Attach Site Photo")} tone="ghost" onPress={addPhoto} disabled={busy} />
+            </View>
           </ScrollView>
           <View style={styles.jobFooter}>
             <PrimaryButton title={tr("Save notes")} tone={nextStatus ? 'ghost' : 'primary'} onPress={() => submitUpdate(item.status)} disabled={busy} />
-            {nextStatus && (
-              <PrimaryButton
-                title={tr(nextLabel)}
-                onPress={() => submitUpdate(nextStatus)}
-                disabled={busy}
-                style={styles.jobPrimaryAction}
-              />
+            {canAccept && (
+              <PrimaryButton title={tr("Accept assignment")} onPress={() => submitUpdate(item.status, null, true)} disabled={busy} style={styles.jobPrimaryAction} />
+            )}
+            {nextStatus && !canAccept && (
+              <PrimaryButton title={tr(nextLabel)} onPress={() => submitUpdate(nextStatus)} disabled={busy} style={styles.jobPrimaryAction} />
             )}
           </View>
         </KeyboardAvoidingView>
@@ -1160,67 +1191,81 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
 
 function ResidentHome({ orders, outages, timeZone, syncSummary, sessionExpired, onOpenQueue, onReauth, onReport, onMessage, onOpenOutages, onOpenReports, refreshing, onRefresh }) {
   const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
-  const activeOutages = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
+  const notices = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
+  const lead = notices.find((item) => item.status === 'active' && item.outageType === 'emergency') ||
+    notices.find((item) => item.status === 'active') || notices[0];
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <Text accessibilityRole="header" style={styles.pageTitle}>{tr("Service updates")}</Text>
       <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
-      <PrimaryButton title={tr("Report a water issue")} onPress={onReport} style={styles.reportAction} />
-      <View style={styles.homeLinks}>
+      <View style={styles.serviceOverview}>
+        {lead ? <OutageCard item={lead} timeZone={timeZone} lead /> : (
+          <View style={styles.serviceNotice}>
+            <Text accessibilityRole="header" style={styles.serviceNoticeTitle}>{tr("No current or scheduled notices")}</Text>
+            <Text style={styles.orderDescription}>{tr("Check this page for published service interruptions.")}</Text>
+          </View>
+        )}
         <Pressable accessibilityRole="button" style={styles.homeLink} onPress={onOpenOutages}>
-          <Text style={styles.linkAction}>{tr("Active / planned outages")}</Text>
-          <Text style={styles.homeCount}>{activeOutages.length}  ›</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" style={styles.homeLink} onPress={onOpenReports}>
-          <Text style={styles.linkAction}>{tr("Open reports")}</Text>
-          <Text style={styles.homeCount}>{active.length}  ›</Text>
+          <Text style={styles.linkAction}>{tr("View service notices")}</Text>
+          <Text style={styles.homeCount}>{notices.length}  ›</Text>
         </Pressable>
       </View>
-      {activeOutages[0] && <OutageCard item={activeOutages[0]} timeZone={timeZone} />}
-      <SectionTitle title={tr("Recent reports")} />
-      {orders.length
-        ? orders.slice(0, 3).map((item) => <OrderCard key={item.id} item={item} onMessage={onMessage} />)
-        : <EmptyState title={tr("No reports yet")} text={tr("Your submitted service reports will appear here.")} />}
+      <View style={styles.residentReportAction}>
+        <PrimaryButton title={tr("Report a water issue")} onPress={onReport} />
+      </View>
+      <View style={styles.residentReports}>
+        <Pressable accessibilityRole="button" style={styles.homeLink} onPress={onOpenReports}>
+          <Text accessibilityRole="header" style={styles.sectionTitleText}>{tr("My reports")}</Text>
+          <Text style={styles.homeCount}>{active.length} {tr("open reports")}  ›</Text>
+        </Pressable>
+        {orders[0] ? <ResidentReportRow item={orders[0]} onMessage={onMessage} />
+          : <Text style={styles.pageCopy}>{tr("Your submitted service reports will appear here.")}</Text>}
+      </View>
     </ScrollView>
   );
 }
 
-function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, onOpenJob, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
+function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, onOpenJob, onShareLocation, locationSharing, refreshing, onRefresh }) {
   const [filter, setFilter] = useState('all');
-  const visibleOrders = orders.filter((item) => {
-    if (filter === 'urgent') return item.priority === 'critical' || item.priority === 'high';
-    if (filter === 'in_progress') return item.status === 'en_route' || item.status === 'on_site';
+  const inProgress = (item) => ['on_site', 'en_route'].includes(item.status);
+  const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
+  const current = active.find((item) => item.status === 'on_site')
+    || active.find((item) => item.status === 'en_route') || active.find(isUrgentJob) || active[0];
+  const lead = filter === 'all' ? current : null;
+  const remaining = orders.filter((item) => {
+    if (item.id === lead?.id) return false;
+    if (filter === 'urgent') return isUrgentJob(item);
+    if (filter === 'in_progress') return inProgress(item);
     return true;
   });
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <View style={styles.shiftCard}>
-        <View>
-          <Text accessibilityRole="header" style={styles.pageTitle}>{tr("Assigned work orders")}</Text>
-        </View>
-        <Pressable style={styles.shiftLive} onPress={onShareLocation}>
+        <Text accessibilityRole="header" style={styles.pageTitle}>{tr("Assigned work orders")}</Text>
+        <Pressable accessibilityRole="switch" accessibilityState={{ checked: locationSharing }} accessibilityLabel={tr("Share field location")}
+          style={styles.shiftLive} onPress={onShareLocation}>
           <View style={[styles.liveDot, !locationSharing && { backgroundColor: colors.muted }]} />
           <Text style={styles.linkAction}>{tr(locationSharing ? 'GPS On' : 'GPS Off')}</Text>
         </Pressable>
       </View>
       <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
-        {[['all', 'All'], ['urgent', 'Urgent / High'], ['in_progress', 'In Progress']].map(([key, label]) => (
-          <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: filter === key }} onPress={() => setFilter(key)} style={[styles.jobFilter, filter === key && styles.jobFilterActive]}>
-            <Text style={[styles.jobFilterText, filter === key && styles.jobFilterTextActive]}>{tr(label)}{key === 'all' ? ` (${orders.length})` : ''}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-      {visibleOrders.length
-        ? visibleOrders.map((item) => <OrderCard key={item.id} item={item} crew onOpenJob={onOpenJob} onStatus={onStatus} onMessage={onMessage} />)
-        : <EmptyState title={tr("No matching jobs")} text={tr("Dispatch assignments will appear here automatically.")} />}
+      {lead && <CrewAssignment item={lead} lead onOpen={() => onOpenJob(lead)} />}
+      <View style={styles.crewQueue}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
+          {[['all', 'All'], ['urgent', 'Urgent / High'], ['in_progress', 'In Progress']].map(([key, label]) => (
+            <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: filter === key }} onPress={() => setFilter(key)} style={[styles.jobFilter, filter === key && styles.jobFilterActive]}>
+              <Text style={[styles.jobFilterText, filter === key && styles.jobFilterTextActive]}>{tr(label)}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+        {remaining.length > 0
+          ? remaining.map((item) => <CrewAssignment key={item.id} item={item} onOpen={() => onOpenJob(item)} />)
+          : !lead && <EmptyState title={tr("No matching jobs")} text={tr("Dispatch assignments will appear here automatically.")} />}
+      </View>
     </ScrollView>
   );
 }
 
-function SectionTitle({ title, action }) {
-  return <View style={styles.sectionTitle}><Text accessibilityRole="header" style={styles.sectionTitleText}>{title}</Text>{!!action && <Text style={styles.sectionAction}>{action}</Text>}</View>;
-}
 function EmptyState({ title, text }) {
   return <View style={styles.empty}><Text style={styles.emptyTitle}>{title}</Text><Text style={styles.emptyText}>{text}</Text></View>;
 }
@@ -1835,43 +1880,6 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
     }
   }
 
-  async function advance(item) {
-    const next = { assigned: 'en_route', en_route: 'on_site', on_site: 'resolved' }[item.status];
-    if (!next) return;
-    if (demo) {
-      setOrders((current) => current.map((order) => order.id === item.id ? { ...order, status: next, revision: (order.revision || 1) + 1 } : order));
-      return;
-    }
-    const payload = { status: next, expectedRevision: item.revision ?? 1 };
-    try {
-      await updateWorkOrder(item.id, payload);
-      await load();
-    } catch (error) {
-      if (error.status === 409 && error.current) {
-        Alert.alert(
-          tr("Work order updated by dispatch"),
-          `Current status is "${statusLabels[error.current.status] || error.current.status}". Reloading latest job state.`
-        );
-        await load();
-      } else if (isNetworkFailure(error)) {
-        try {
-          const summary = await queueOfflineCrewUpdate({
-            kind: 'work_order_patch',
-            workOrderId: item.id,
-            workOrderReference: item.reference,
-            payload
-          });
-          setSyncSummary(summary);
-          Alert.alert(tr("Queued offline"), tr("Status change saved locally and will sync when connection returns."));
-        } catch (queueErr) {
-          Alert.alert(tr("Queue limit reached"), queueErr.message);
-        }
-      } else {
-        Alert.alert(tr("Could not update status"), error.message);
-      }
-    }
-  }
-
   function confirmSignOut() {
     if (!demo && ((syncSummary?.totalCount || 0) > 0 || syncSummary?.storageCorrupted)) {
       Alert.alert(
@@ -1978,7 +1986,7 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
             <Text style={styles.pageTitle}>{tr("My reports")}</Text>
             <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={() => setQueueModalOpen(true)} onReauth={() => setReauthOpen(true)} />
-            {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title={tr("No reports yet")} text={tr("Tap Report on the Home tab to submit an issue.")} />}
+            {orders.length ? orders.map((item) => <ResidentReportRow key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title={tr("No reports yet")} text={tr("Tap Report on the Home tab to submit an issue.")} />}
           </ScrollView>
         )}
         {tab === 'outages' && (
@@ -1996,8 +2004,6 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
             onOpenQueue={() => setQueueModalOpen(true)}
             onReauth={() => setReauthOpen(true)}
             onOpenJob={(job) => setSelectedJobId(job.id)}
-            onStatus={advance}
-            onMessage={setMessageItem}
             onShareLocation={toggleLocationSharing}
             locationSharing={locationSharing}
             refreshing={refreshing}
@@ -2161,13 +2167,29 @@ const styles = StyleSheet.create({
   appHeader: { paddingHorizontal: 16, paddingVertical: 10, backgroundColor: colors.panel, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.resolved },
   screenContent: { padding: 16, gap: 14 },
+  serviceOverview: { backgroundColor: colors.panel, paddingHorizontal: 14, borderRadius: 8 },
+  serviceNotice: { gap: 7, paddingVertical: 15 },
+  serviceNoticeTitle: { fontSize: 20, fontWeight: '700', color: colors.text },
+  residentReportAction: { paddingVertical: 4 },
+  residentReports: { gap: 8 },
+  assignmentLead: { backgroundColor: colors.accentSoft, borderRadius: 8, paddingHorizontal: 14 },
+  assignmentTitle: { fontSize: 21, lineHeight: 27 },
+  assignmentRow: { minHeight: 56, gap: 5, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  crewQueue: { gap: 2 },
+  highPriorityText: { color: colors.warning, fontSize: 12, fontWeight: '700' },
+  jobBrief: { gap: 8, paddingBottom: 10 },
+  jobAddress: { fontSize: 24, lineHeight: 30, fontWeight: '700', color: colors.text },
+  jobSection: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  jobSectionToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 46 },
+  jobSectionBody: { gap: 12, paddingBottom: 10 },
+  fieldChecklist: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border, paddingBottom: 8 },
+  jobEvidence: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border, paddingVertical: 12, gap: 7, alignItems: 'flex-start' },
   reportAction: { alignSelf: 'flex-start' },
-  homeLinks: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   homeLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   homeCount: { color: colors.muted, fontSize: 13, fontVariant: ['tabular-nums'] },
   noticeCard: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, paddingVertical: 12, gap: 6 },
   noticeCardUrgent: { borderLeftWidth: 2, borderLeftColor: colors.critical, paddingLeft: 12 },
-  noticeTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  noticeTop: { gap: 6, flexWrap: 'wrap', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   noticeType: { fontSize: 12, fontWeight: '600', color: colors.muted },
   noticeImpact: { fontSize: 11, color: colors.muted },
   noticeTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
@@ -2177,11 +2199,8 @@ const styles = StyleSheet.create({
   progressTrack: { height: 6, borderRadius: 3, backgroundColor: colors.border, overflow: 'hidden' },
   progressFill: { height: 6, backgroundColor: colors.resolved },
   progressLabel: { fontSize: 11, color: colors.muted },
-  sectionTitle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 4 },
   sectionTitleText: { fontSize: 14, fontWeight: '700', color: colors.text },
-  sectionAction: { fontSize: 12, fontWeight: '600', color: colors.accent },
   orderCard: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, paddingVertical: 12, gap: 6 },
-  orderSummary: { gap: 5 },
   orderCardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   reference: { fontSize: 11, fontWeight: '600', color: colors.muted },
   statusChip: { alignItems: 'flex-end' },
@@ -2189,19 +2208,15 @@ const styles = StyleSheet.create({
   orderCategory: { fontSize: 16, fontWeight: '700', color: colors.text },
   orderAddress: { fontSize: 13, color: colors.text },
   orderDescription: { fontSize: 13, color: colors.muted, lineHeight: 18 },
-  orderMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  recordFacts: { alignItems: 'baseline', flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   criticalText: { fontSize: 12, color: colors.critical, fontWeight: '600' },
   attachmentCount: { fontSize: 12, color: colors.muted },
-  jobMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  jobMetaText: { fontSize: 12, color: colors.muted },
-  jobActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 14, paddingTop: 6 },
   linkAction: { color: colors.accent, fontSize: 13, fontWeight: '600' },
-  smallAction: { minHeight: 38, paddingHorizontal: 12, marginLeft: 'auto' },
-  messageLink: { minHeight: 36, alignItems: 'flex-start', justifyContent: 'center' },
+  messageLink: { minHeight: 44, alignItems: 'flex-start', justifyContent: 'center' },
   messageLinkText: { color: colors.accent, fontSize: 13, fontWeight: '600' },
   shiftCard: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 4 },
-  shiftLive: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40 },
-  jobFilter: { alignItems: 'center', minHeight: 40, justifyContent: 'center', paddingHorizontal: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  shiftLive: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+  jobFilter: { alignItems: 'center', minHeight: 44, justifyContent: 'center', paddingHorizontal: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
   jobFilterActive: { borderBottomColor: colors.accent },
   jobFilterText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
   jobFilterTextActive: { color: colors.accent },
