@@ -123,7 +123,6 @@ const colors = {
   background: '#F4F6F8',
   panel: '#FFFFFF',
   panelSoft: '#F8FAFB',
-  nav: '#172B36',
   border: '#DCE3E8',
   text: '#16232C',
   muted: '#647580',
@@ -134,7 +133,6 @@ const colors = {
   warning: '#A66321',
   warningSoft: '#FFFAEB',
   resolved: '#287D65',
-  resolvedSoft: '#ECFDF3',
   white: '#FFFFFF'
 };
 
@@ -168,16 +166,16 @@ function isNetworkFailure(error) {
   );
 }
 
-function Brand({ compact = false }) {
+function Brand({ compact = false, caption = tr("Water Utility Operations") }) {
   return (
     <View style={styles.brand}>
       <View style={[styles.logo, compact && styles.logoCompact]}>
         <View style={styles.logoDrop} />
         <View style={styles.logoDropSmall} />
       </View>
-      <View>
+      <View style={styles.brandCopy}>
         <Text style={styles.brandName}>AquaOps</Text>
-        <Text style={styles.brandCaption}>{tr("Water Utility Operations")}</Text>
+        <Text style={styles.brandCaption} numberOfLines={1} accessibilityLabel={caption}>{caption}</Text>
       </View>
     </View>
   );
@@ -187,6 +185,7 @@ function PrimaryButton({ title, onPress, disabled, tone = 'primary', style }) {
   return (
     <Pressable
       disabled={disabled}
+      accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
@@ -212,27 +211,20 @@ function Welcome({ onDemo, onConnect, onLanguage }) {
           <LanguageSwitch onLanguage={onLanguage} />
         </View>
         <View style={styles.welcomeServicePanel}>
-          <Text style={styles.welcomeEyebrow}>{tr("RESIDENT & FIELD OPERATIONS")}</Text>
-          <Text style={styles.welcomeTitle}>{tr("Water service coordination in one place.")}</Text>
-          <Text style={styles.welcomeCopy}>{tr("Report water service issues, track outage restoration progress, or execute field work orders with checklists and offline reliability.")} </Text>
-          <View style={styles.welcomeCapabilities}>
-            <Text style={styles.welcomeCapability}>{tr("• Report issues with GPS and photos")}</Text>
-            <Text style={styles.welcomeCapability}>{tr("• Live outage & restoration tracking")}</Text>
-            <Text style={styles.welcomeCapability}>{tr("• Field checklists, materials & offline sync")}</Text>
-          </View>
+          <Text accessibilityRole="header" style={styles.welcomeTitle}>{tr("Connect to your utility")}</Text>
+          <PrimaryButton title={tr("Sign in or create account")} onPress={onConnect} />
         </View>
-        <PrimaryButton title={tr("Sign in or create account")} onPress={onConnect} />
-        <View style={styles.demoRow}>
-          <Pressable style={styles.demoChoice} onPress={() => onDemo('resident')}>
-            <Text style={styles.demoChoiceTitle}>{tr("Resident mode")}</Text>
-            <Text style={styles.demoChoiceText}>{tr("Report & track service issues")}</Text>
+        <View style={styles.demoOptions}>
+          <Text style={styles.sectionTitleText}>{tr("On-device demo")}</Text>
+          <Pressable accessibilityRole="button" style={styles.demoChoice} onPress={() => onDemo('resident')}>
+            <Text style={styles.linkAction}>{tr("Resident mode")}</Text>
+            <Text style={styles.sectionAction}>›</Text>
           </Pressable>
-          <Pressable style={styles.demoChoice} onPress={() => onDemo('crew')}>
-            <Text style={styles.demoChoiceTitle}>{tr("Field crew mode")}</Text>
-            <Text style={styles.demoChoiceText}>{tr("Run jobs & field checklists")}</Text>
+          <Pressable accessibilityRole="button" style={styles.demoChoice} onPress={() => onDemo('crew')}>
+            <Text style={styles.linkAction}>{tr("Field crew mode")}</Text>
+            <Text style={styles.sectionAction}>›</Text>
           </Pressable>
         </View>
-        <Text style={styles.demoNote}>{tr("Demo data stays on this device. Sign in to connect to your utility workspace.")}</Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -274,7 +266,6 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
           <View style={styles.sheetHandle} />
           <View style={styles.sheetHeader}>
             <View>
-              <Text style={styles.eyebrow}>{tr("SHARED WORKSPACE")}</Text>
               <Text style={styles.sheetTitle}>{mode === 'login' ? tr("Sign in") : tr("Create resident account")}</Text>
             </View>
             <Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable>
@@ -330,9 +321,8 @@ function RequiredPasswordChange({ user, onComplete, onSignOut }) {
       <ScrollView contentContainerStyle={styles.passwordChangeScreen}>
         <Brand />
         <View style={styles.welcomeServicePanel}>
-          <Text style={styles.welcomeEyebrow}>{tr("ACCOUNT SECURITY")}</Text>
           <Text style={styles.sheetTitle}>{tr("Change temporary password")}</Text>
-          <Text style={styles.welcomeCopy}>{tr("Set a private password before accessing reports or operational messages.")}</Text>
+          <Text style={styles.pageCopy}>{tr("Set a private password before accessing reports or operational messages.")}</Text>
           <Field label={tr("Temporary password")} value={currentPassword} onChangeText={setCurrentPassword} secureTextEntry autoComplete="current-password" />
           <Field label={tr("New password")} value={newPassword} onChangeText={setNewPassword} secureTextEntry autoComplete="new-password" hint={tr("At least 12 characters")} />
           <Field label={tr("Confirm new password")} value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry autoComplete="new-password" />
@@ -357,7 +347,15 @@ function Field({ label, hint, ...inputProps }) {
   );
 }
 
-function StatusChip({ status }) {
+function ScreenModal({ children, ...props }) {
+  return (
+    <Modal {...props}>
+      <SafeAreaProvider>{children}</SafeAreaProvider>
+    </Modal>
+  );
+}
+
+function OrderStatus({ status }) {
   const tone = ['resolved', 'closed'].includes(status)
     ? colors.resolved
     : ['on_site', 'en_route'].includes(status)
@@ -366,8 +364,7 @@ function StatusChip({ status }) {
         ? colors.muted
         : colors.accent;
   return (
-    <View style={[styles.statusChip, { backgroundColor: `${tone}18` }]}>
-      <View style={[styles.statusDot, { backgroundColor: tone }]} />
+    <View style={styles.statusChip}>
       <Text style={[styles.statusText, { color: tone }]}>{tr(statusLabels[status] || status)}</Text>
     </View>
   );
@@ -378,10 +375,10 @@ function OutageCard({ item, timeZone }) {
   const progress = item.restorationProgress;
   const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
   return (
-    <View style={[styles.noticeCard, item.status === 'cancelled' && { opacity: 0.65 }]}>
+    <View style={[styles.noticeCard, !isPlanned && item.status === 'active' && styles.noticeCardUrgent]}>
       <View style={styles.noticeTop}>
-        <Text style={[styles.noticeEyebrow, isPlanned && { color: colors.accent }]}>
-          {item.status === 'cancelled' ? tr("CANCELLED") : isPlanned ? tr("PLANNED INTERRUPTION") : tr("EMERGENCY OUTAGE")}
+        <Text style={[styles.noticeType, !isPlanned && item.status === 'active' && { color: colors.critical }]}>
+          {item.status === 'cancelled' ? tr("Cancelled") : item.status === 'resolved' ? tr("Resolved") : isPlanned ? tr("Planned outage") : tr("Emergency outage")}
         </Text>
         <Text style={styles.noticeImpact}>{item.impactedCustomers} {tr("customers")}</Text>
       </View>
@@ -401,36 +398,45 @@ function OutageCard({ item, timeZone }) {
         {item.status === 'resolved'
           ? tr("Service restored")
           : item.status === 'cancelled'
-            ? (item.cancellationReason || 'Outage notice cancelled')
+            ? (item.cancellationReason || '')
             : eta
               ? `${tr(item.revisedRestoreAt ? 'Revised restoration:' : 'Estimated restoration:')} ${new Date(eta).toLocaleString(getMobileLanguage(), { timeZone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
-              : 'Restoration time pending'}
+              : tr("Restoration time pending")}
       </Text>
     </View>
   );
 }
 
 function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
-  const critical = item.priority === 'critical';
-  return (
-    <Pressable onPress={() => crew && onOpenJob?.(item)} style={[styles.orderCard, critical && styles.orderCardCritical]}>
+  const hasChecklist = crew && item.checklistTotal > 0;
+  const hasMeta = item.priority === 'critical' || item.attachmentCount > 0 || hasChecklist;
+  const summary = (
+    <>
       <View style={styles.orderCardTop}>
         <Text style={styles.reference}>{item.reference}</Text>
-        <StatusChip status={item.status} />
+        <OrderStatus status={item.status} />
       </View>
       <Text style={styles.orderCategory}>{tr(item.category)}</Text>
       <Text style={styles.orderAddress}>{item.address}</Text>
       <Text numberOfLines={2} style={styles.orderDescription}>{item.description}</Text>
-      <View style={styles.metaBadges}>
-        {item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{item.attachmentCount} {tr("file")}{item.attachmentCount === 1 ? '' : 's'}</Text>}
-        {crew && item.checklistTotal > 0 && (
+      {hasMeta && <View style={styles.orderMeta}>
+        {item.priority === 'critical' && <Text style={styles.criticalText}>{tr("Critical")}</Text>}
+        {item.attachmentCount > 0 && <Text style={styles.attachmentCount}>{tr("Attachments")} {item.attachmentCount}</Text>}
+        {hasChecklist && (
           <Text style={styles.attachmentCount}>{tr("Checklist")} {item.checklistCompleted || 0}/{item.checklistTotal}</Text>
         )}
-      </View>
-      {crew && (
+      </View>}
+    </>
+  );
+  return (
+    <View style={styles.orderCard}>
+      {crew ? (
+        <Pressable accessibilityRole="button" onPress={() => onOpenJob?.(item)} style={styles.orderSummary}>{summary}</Pressable>
+      ) : <View style={styles.orderSummary}>{summary}</View>}
+      {crew && (item.reporterName || item.reporterPhone) && (
         <View style={styles.jobMeta}>
-          <Text style={styles.jobMetaText}>{item.reporterName || 'Resident report'}</Text>
-          <Text style={styles.jobMetaText}>{item.reporterPhone || 'No phone'}</Text>
+          {!!item.reporterName && <Text style={styles.jobMetaText}>{item.reporterName}</Text>}
+          {!!item.reporterPhone && <Text style={styles.jobMetaText}>{item.reporterPhone}</Text>}
         </View>
       )}
       {crew && (
@@ -456,10 +462,9 @@ function OrderCard({ item, crew, onOpenJob, onStatus, onMessage }) {
       {!crew && onMessage && (
         <Pressable style={styles.messageLink} onPress={() => onMessage(item)}>
           <Text style={styles.messageLinkText}>{tr("Message dispatch")}</Text>
-          <Text style={styles.messageLinkArrow}>→</Text>
         </Pressable>
       )}
-    </Pressable>
+    </View>
   );
 }
 
@@ -498,6 +503,7 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
   if (!item) return null;
   const nextStatus = { assigned: 'en_route', en_route: 'on_site', on_site: 'resolved' }[item.status];
   const nextLabel = { en_route: 'Confirm & Start Route', on_site: 'Arrive On Site', resolved: 'Complete Work Order' }[nextStatus];
+  const canAccept = !demo && item.status === 'assigned' && !item.crewAcceptedAt;
 
   async function toggleCheck(checkItem) {
     const nextCompleted = !checkItem.completed;
@@ -619,125 +625,136 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
   }
 
   return (
-    <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
+    <ScreenModal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.reportScreen}>
         <View style={styles.reportHeader}>
           <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={tr("Close job details")}><Text style={styles.cancelText}>{tr("Close")}</Text></Pressable>
           <Text style={styles.reportHeaderTitle}>{item.reference}</Text>
           <Pressable onPress={() => onMessage(item)} accessibilityRole="button" accessibilityLabel={tr("Open job chat")}><Text style={styles.linkAction}>{tr("Chat")}</Text></Pressable>
         </View>
-        <ScrollView contentContainerStyle={styles.reportForm}>
-          <View style={styles.orderCardTop}>
-            <Text style={styles.orderCategory}>{tr(item.category)}</Text>
-            <StatusChip status={item.status} />
-          </View>
-          <Text style={styles.orderAddress}>{item.address}</Text>
-          <Text style={styles.orderDescription}>{item.description}</Text>
+        <KeyboardAvoidingView style={styles.jobWorkspace} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <ScrollView contentContainerStyle={styles.reportForm} keyboardShouldPersistTaps="handled">
+            <View style={styles.orderCardTop}>
+              <Text style={styles.orderCategory}>{tr(item.category)}</Text>
+              <OrderStatus status={item.status} />
+            </View>
+            <Text style={styles.orderAddress}>{item.address}</Text>
+            <Text style={styles.orderDescription}>{item.description}</Text>
 
-          {item.location && (
-            <PrimaryButton
-              title={tr("Open Turn-by-Turn Navigation ↗")}
-              tone="ghost"
-              onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`).catch(() => Alert.alert(tr("Maps unavailable"), tr("Could not open turn-by-turn navigation.")))}
-            />
-          )}
-
-          {conflictRecord && (
-            <View style={styles.conflictBox}>
-              <Text style={styles.conflictTitle}>{tr("Concurrent update detected")}</Text>
-              <Text style={styles.conflictBody}>
-                Dispatch updated this work order to "{statusLabels[conflictRecord.status] || conflictRecord.status}" (rev {conflictRecord.revision}). Your typed notes and materials are preserved below.
-              </Text>
+            {item.location && (
               <PrimaryButton
-                title={tr("Apply my changes on latest revision")}
-                onPress={() => submitUpdate(conflictIntendedStatus || conflictRecord.status, conflictRecord.revision)}
-                disabled={busy}
+                title={tr("Open Turn-by-Turn Navigation ↗")}
+                tone="ghost"
+                onPress={() => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${item.location.lat},${item.location.lng}`).catch(() => Alert.alert(tr("Maps unavailable"), tr("Could not open turn-by-turn navigation.")))}
               />
-            </View>
-          )}
+            )}
 
-          {item.approvalRequired && <Text style={styles.pageCopy}>
-            {item.supervisorReviewStatus === 'pending' ? tr("Awaiting supervisor review") : tr("Supervisor approval is required to close this job.")}
-          </Text>}
-          {!!item.crewAcceptedAt && <Text style={styles.pageCopy}>{tr("Assignment accepted")}</Text>}
-          {(item.requiredSkills?.length || item.requiredMaterials?.length || item.equipmentRequired) ? (
-            <View style={styles.noticeCard}>
-              <Text style={styles.reportStep}>{tr("JOB REQUIREMENTS")}</Text>
-              {!!item.requiredSkills?.length && <Text style={styles.pageCopy}>{tr("Skills:")} {item.requiredSkills.join(', ')}</Text>}
-              {!!item.requiredMaterials?.length && <Text style={styles.pageCopy}>{tr("Planned materials:")} {item.requiredMaterials.join(', ')}</Text>}
-              {!!item.equipmentRequired && <Text style={styles.pageCopy}>{item.equipmentRequired}</Text>}
-            </View>
-          ) : null}
-          <Text style={styles.reportStep}>{tr("FIELD CHECKLIST")}</Text>
-          {checklist.length ? checklist.map((c) => (
-            <Pressable
-              key={c.id}
-              onPress={() => toggleCheck(c)}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: Boolean(c.completed) }}
-              accessibilityLabel={c.label}
-              style={[styles.checkRow, c.completed && styles.checkRowDone]}
-            >
-              <View style={[styles.checkBox, c.completed && styles.checkBoxDone]}>
-                <Text style={styles.checkMark}>{c.completed ? '✓' : ''}</Text>
+            {conflictRecord && (
+              <View style={styles.conflictBox}>
+                <Text style={styles.conflictTitle}>{tr("Concurrent update detected")}</Text>
+                <Text style={styles.conflictBody}>
+                  Dispatch updated this work order to "{statusLabels[conflictRecord.status] || conflictRecord.status}" (rev {conflictRecord.revision}). Your typed notes and materials are preserved below.
+                </Text>
+                <PrimaryButton
+                  title={tr("Apply my changes on latest revision")}
+                  onPress={() => submitUpdate(conflictIntendedStatus || conflictRecord.status, conflictRecord.revision)}
+                  disabled={busy}
+                />
               </View>
-              <Text style={[styles.checkLabel, c.completed && styles.checkLabelDone]}>{c.label}</Text>
-            </Pressable>
-          )) : <Text style={styles.pageCopy}>{tr("No checklist tasks assigned.")}</Text>}
+            )}
 
-          <Field
-            label={tr("Materials used")}
-            value={materialsUsed}
-            onChangeText={setMaterialsUsed}
-            placeholder={tr("e.g. repair clamp, EPDM gaskets")}
-          />
-          <Field
-            label={tr("Field observations")}
-            value={fieldObservations}
-            onChangeText={setFieldObservations}
-            placeholder={tr("Pipe condition, pressure reading, excavation notes")}
-            multiline
-            numberOfLines={3}
-            textAlignVertical="top"
-          />
-          <Text style={styles.reportStep}>{tr("HOLD / BLOCK STATUS")}</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
-            {HOLD_OPTIONS.map(([code, label]) => (
-              <Pressable key={code || 'none'} onPress={() => setHoldReason(code)} style={[styles.categoryChip, holdReason === code && styles.categoryChipActive]}>
-                <Text style={[styles.categoryText, holdReason === code && styles.categoryTextActive]}>{tr(label)}</Text>
+            {item.approvalRequired && <Text style={styles.pageCopy}>
+              {item.supervisorReviewStatus === 'pending' ? tr("Awaiting supervisor review") : tr("Supervisor approval is required to close this job.")}
+            </Text>}
+            {!!item.crewAcceptedAt && <Text style={styles.pageCopy}>{tr("Assignment accepted")}</Text>}
+            {canAccept && (
+              <PrimaryButton title={tr("Accept assignment")} tone="ghost" onPress={() => submitUpdate(item.status, null, true)} disabled={busy} style={styles.reportAction} />
+            )}
+            {(item.requiredSkills?.length || item.requiredMaterials?.length || item.equipmentRequired) ? (
+              <View style={styles.noticeCard}>
+                <Text style={styles.sectionTitleText}>{tr("Job requirements")}</Text>
+                {!!item.requiredSkills?.length && <Text style={styles.pageCopy}>{tr("Skills:")} {item.requiredSkills.join(', ')}</Text>}
+                {!!item.requiredMaterials?.length && <Text style={styles.pageCopy}>{tr("Planned materials:")} {item.requiredMaterials.join(', ')}</Text>}
+                {!!item.equipmentRequired && <Text style={styles.pageCopy}>{item.equipmentRequired}</Text>}
+              </View>
+            ) : null}
+            <Text style={styles.sectionTitleText}>{tr("Field checklist")}</Text>
+            {checklist.length ? checklist.map((c) => (
+              <Pressable
+                key={c.id}
+                onPress={() => toggleCheck(c)}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: Boolean(c.completed) }}
+                accessibilityLabel={c.label}
+                style={styles.checkRow}
+              >
+                <View style={[styles.checkBox, c.completed && styles.checkBoxDone]}>
+                  <Text style={styles.checkMark}>{c.completed ? '✓' : ''}</Text>
+                </View>
+                <Text style={[styles.checkLabel, c.completed && styles.checkLabelDone]}>{c.label}</Text>
               </Pressable>
-            ))}
-          </ScrollView>
-          <Pressable
-            onPress={() => setFollowUpRequired((v) => !v)}
-            style={[styles.checkRow, followUpRequired && styles.checkRowDone]}
-          >
-            <View style={[styles.checkBox, followUpRequired && styles.checkBoxDone]}>
-              <Text style={styles.checkMark}>{followUpRequired ? '✓' : ''}</Text>
-            </View>
-            <Text style={styles.checkLabel}>{tr("Flag follow-up / permanent repair required")}</Text>
-          </Pressable>
-          <Field
-            label={tr("Field resolution notes")}
-            value={resolutionNotes}
-            onChangeText={setResolutionNotes}
-            placeholder={tr("Record findings, pressure readings, and repair outcome")}
-            multiline
-            numberOfLines={4}
-            textAlignVertical="top"
-          />
+            )) : <Text style={styles.pageCopy}>{tr("No checklist tasks assigned.")}</Text>}
 
-          <PrimaryButton title={tr("Attach Site Photo")} tone="ghost" onPress={addPhoto} disabled={busy} />
-          <PrimaryButton title={tr("Save Notes & Materials")} tone="ghost" onPress={() => submitUpdate(item.status)} disabled={busy} />
-          {!demo && item.status === 'assigned' && !item.crewAcceptedAt && (
-            <PrimaryButton title={tr("Accept assignment")} tone="ghost" onPress={() => submitUpdate(item.status, null, true)} disabled={busy} />
-          )}
-          {nextStatus && (
-            <PrimaryButton title={tr(nextLabel)} onPress={() => submitUpdate(nextStatus)} disabled={busy} />
-          )}
-        </ScrollView>
+            <Field
+              label={tr("Materials used")}
+              value={materialsUsed}
+              onChangeText={setMaterialsUsed}
+              placeholder={tr("e.g. repair clamp, EPDM gaskets")}
+            />
+            <Field
+              label={tr("Field observations")}
+              value={fieldObservations}
+              onChangeText={setFieldObservations}
+              placeholder={tr("Pipe condition, pressure reading, excavation notes")}
+              multiline
+              numberOfLines={3}
+              textAlignVertical="top"
+            />
+            <Text style={styles.reportStep}>{tr("HOLD / BLOCK STATUS")}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
+              {HOLD_OPTIONS.map(([code, label]) => (
+                <Pressable key={code || 'none'} onPress={() => setHoldReason(code)} style={[styles.categoryChip, holdReason === code && styles.categoryChipActive]}>
+                  <Text style={[styles.categoryText, holdReason === code && styles.categoryTextActive]}>{tr(label)}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <Pressable
+              onPress={() => setFollowUpRequired((v) => !v)}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: followUpRequired }}
+              style={styles.checkRow}
+            >
+              <View style={[styles.checkBox, followUpRequired && styles.checkBoxDone]}>
+                <Text style={styles.checkMark}>{followUpRequired ? '✓' : ''}</Text>
+              </View>
+              <Text style={styles.checkLabel}>{tr("Flag follow-up / permanent repair required")}</Text>
+            </Pressable>
+            <Field
+              label={tr("Field resolution notes")}
+              value={resolutionNotes}
+              onChangeText={setResolutionNotes}
+              placeholder={tr("Record findings, pressure readings, and repair outcome")}
+              multiline
+              numberOfLines={4}
+              textAlignVertical="top"
+            />
+
+            <PrimaryButton title={tr("Attach Site Photo")} tone="ghost" onPress={addPhoto} disabled={busy} style={styles.reportAction} />
+          </ScrollView>
+          <View style={styles.jobFooter}>
+            <PrimaryButton title={tr("Save notes")} tone={nextStatus ? 'ghost' : 'primary'} onPress={() => submitUpdate(item.status)} disabled={busy} />
+            {nextStatus && (
+              <PrimaryButton
+                title={tr(nextLabel)}
+                onPress={() => submitUpdate(nextStatus)}
+                disabled={busy}
+                style={styles.jobPrimaryAction}
+              />
+            )}
+          </View>
+        </KeyboardAvoidingView>
       </SafeAreaView>
-    </Modal>
+    </ScreenModal>
   );
 }
 
@@ -903,7 +920,7 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
   }
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <ScreenModal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.reportScreen}>
         <View style={styles.reportHeader}>
           <Pressable onPress={onClose}><Text style={styles.cancelText}>{tr("Close")}</Text></Pressable>
@@ -1109,38 +1126,30 @@ function SyncQueueModal({ visible, isResident, summary, sessionExpired, onClose,
           )}
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </ScreenModal>
   );
 }
 
-function ResidentHome({ user, orders, outages, timeZone, syncSummary, sessionExpired, onOpenQueue, onReauth, onReport, onMessage, onOpenOutages, refreshing, onRefresh }) {
+function ResidentHome({ orders, outages, timeZone, syncSummary, sessionExpired, onOpenQueue, onReauth, onReport, onMessage, onOpenOutages, onOpenReports, refreshing, onRefresh }) {
   const active = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
   const activeOutages = outages.filter((item) => ['active', 'scheduled'].includes(item.status));
   return (
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
-      <Text style={styles.greeting}>{tr("Hello,")} {user.displayName?.split(' ')[0] || 'resident'}.</Text>
-      <Text style={styles.screenLead}>{tr("Water service dashboard")}</Text>
+      <Text accessibilityRole="header" style={styles.pageTitle}>{tr("Service updates")}</Text>
       <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
-      <Pressable style={styles.reportHero} onPress={onReport}>
-        <View style={styles.reportIcon}><Text style={styles.reportIconText}>+</Text></View>
-        <View style={styles.reportCopy}>
-          <Text style={styles.reportTitle}>{tr("Report a water issue")}</Text>
-          <Text style={styles.reportText}>{tr("Leaks, pressure drops, water quality, or flooding")}</Text>
-        </View>
-        <Text style={styles.reportArrow}>→</Text>
-      </Pressable>
-      <View style={styles.quickGrid}>
-        <View style={styles.quickCard}>
-          <Text style={styles.quickValue}>{active.length}</Text>
-          <Text style={styles.quickLabel}>{tr("Open reports")}</Text>
-        </View>
-        <Pressable style={styles.quickCard} onPress={onOpenOutages}>
-          <Text style={[styles.quickValue, activeOutages.length > 0 && { color: colors.critical }]}>{activeOutages.length}</Text>
-          <Text style={styles.quickLabel}>{tr("Active / planned outages")}</Text>
+      <PrimaryButton title={tr("Report a water issue")} onPress={onReport} style={styles.reportAction} />
+      <View style={styles.homeLinks}>
+        <Pressable accessibilityRole="button" style={styles.homeLink} onPress={onOpenOutages}>
+          <Text style={styles.linkAction}>{tr("Active / planned outages")}</Text>
+          <Text style={styles.homeCount}>{activeOutages.length}  ›</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" style={styles.homeLink} onPress={onOpenReports}>
+          <Text style={styles.linkAction}>{tr("Open reports")}</Text>
+          <Text style={styles.homeCount}>{active.length}  ›</Text>
         </Pressable>
       </View>
       {activeOutages[0] && <OutageCard item={activeOutages[0]} timeZone={timeZone} />}
-      <SectionTitle title={tr("Recent reports")} action={orders.length ? `${tr("Total")}: ${orders.length}` : ''} />
+      <SectionTitle title={tr("Recent reports")} />
       {orders.length
         ? orders.slice(0, 3).map((item) => <OrderCard key={item.id} item={item} onMessage={onMessage} />)
         : <EmptyState title={tr("No reports yet")} text={tr("Your submitted service reports will appear here.")} />}
@@ -1150,7 +1159,6 @@ function ResidentHome({ user, orders, outages, timeZone, syncSummary, sessionExp
 
 function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, onOpenJob, onStatus, onMessage, onShareLocation, locationSharing, refreshing, onRefresh }) {
   const [filter, setFilter] = useState('all');
-  const critical = orders.filter((item) => item.priority === 'critical').length;
   const visibleOrders = orders.filter((item) => {
     if (filter === 'urgent') return item.priority === 'critical' || item.priority === 'high';
     if (filter === 'in_progress') return item.status === 'en_route' || item.status === 'on_site';
@@ -1160,29 +1168,21 @@ function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, 
     <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} />}>
       <View style={styles.shiftCard}>
         <View>
-          <Text style={styles.eyebrow}>{tr("ACTIVE FIELD SHIFT · UTILITY OPERATIONS")}</Text>
-          <Text style={styles.shiftTitle}>{orders.length} {tr("assigned job")}{orders.length === 1 ? '' : 's'}</Text>
+          <Text accessibilityRole="header" style={styles.pageTitle}>{tr("Assigned work orders")}</Text>
         </View>
         <Pressable style={styles.shiftLive} onPress={onShareLocation}>
           <View style={[styles.liveDot, !locationSharing && { backgroundColor: colors.muted }]} />
-          <Text style={styles.shiftLiveText}>{locationSharing ? 'GPS Active' : tr("GPS Off")}</Text>
+          <Text style={styles.linkAction}>{tr(locationSharing ? 'GPS On' : 'GPS Off')}</Text>
         </Pressable>
       </View>
       <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={onOpenQueue} onReauth={onReauth} />
-      {critical > 0 && (
-        <View style={styles.priorityBanner}>
-          <Text style={styles.priorityBannerTitle}>{critical} {tr("critical assignment")}{critical > 1 ? 's' : ''}</Text>
-          <Text style={styles.priorityBannerText}>{tr("Confirm valve isolation and site safety before work.")}</Text>
-        </View>
-      )}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
-        {[['all', `All (${orders.length})`], ['urgent', 'Urgent / High'], ['in_progress', 'In Progress']].map(([key, label]) => (
-          <Pressable key={key} onPress={() => setFilter(key)} style={[styles.categoryChip, filter === key && styles.categoryChipActive]}>
-            <Text style={[styles.categoryText, filter === key && styles.categoryTextActive]}>{tr(label)}</Text>
+        {[['all', 'All'], ['urgent', 'Urgent / High'], ['in_progress', 'In Progress']].map(([key, label]) => (
+          <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: filter === key }} onPress={() => setFilter(key)} style={[styles.jobFilter, filter === key && styles.jobFilterActive]}>
+            <Text style={[styles.jobFilterText, filter === key && styles.jobFilterTextActive]}>{tr(label)}{key === 'all' ? ` (${orders.length})` : ''}</Text>
           </Pressable>
         ))}
       </ScrollView>
-      <SectionTitle title={tr("Assigned work orders")} action={tr("Tap job for checklist")} />
       {visibleOrders.length
         ? visibleOrders.map((item) => <OrderCard key={item.id} item={item} crew onOpenJob={onOpenJob} onStatus={onStatus} onMessage={onMessage} />)
         : <EmptyState title={tr("No matching jobs")} text={tr("Dispatch assignments will appear here automatically.")} />}
@@ -1191,7 +1191,7 @@ function CrewJobs({ orders, syncSummary, sessionExpired, onOpenQueue, onReauth, 
 }
 
 function SectionTitle({ title, action }) {
-  return <View style={styles.sectionTitle}><Text style={styles.sectionTitleText}>{title}</Text><Text style={styles.sectionAction}>{action}</Text></View>;
+  return <View style={styles.sectionTitle}><Text accessibilityRole="header" style={styles.sectionTitleText}>{title}</Text>{!!action && <Text style={styles.sectionAction}>{action}</Text>}</View>;
 }
 function EmptyState({ title, text }) {
   return <View style={styles.empty}><Text style={styles.emptyTitle}>{title}</Text><Text style={styles.emptyText}>{text}</Text></View>;
@@ -1206,18 +1206,14 @@ function Account({ user, demo, onSignOut, onLanguage, connected }) {
   return (
     <ScrollView contentContainerStyle={styles.screenContent}>
       <View style={styles.accountHero}>
-        <View style={styles.accountAvatar}>
-          <Text style={styles.accountInitials}>{(user.displayName || 'Aqua User').split(' ').map((part) => part[0]).join('').slice(0, 2)}</Text>
-        </View>
-        <Text style={styles.accountName}>{user.displayName}</Text>
+        <Text accessibilityRole="header" style={styles.pageTitle}>{user.displayName}</Text>
         <Text style={styles.accountRole}>{tr(user.role === 'crew' ? 'Field crew' : 'Resident')}</Text>
       </View>
       <View style={styles.accountPanel}>
-        <AccountRow label={tr("Organization")} value={demo ? 'On-device demo' : user.organization?.name || 'AquaOps workspace'} />
+        <AccountRow label={tr("Organization")} value={demo ? tr("On-device demo") : user.organization?.name || 'AquaOps workspace'} />
         <AccountRow label={tr("Workspace ID")} value={demo ? 'demo' : user.organization?.slug || '—'} />
         <AccountRow label={tr("Synchronization")} value={demo ? tr('Local only') : tr(connected ? 'Connected' : 'Continue offline')} />
         <AccountRow label={tr("Server")} value={demo ? 'Not connected' : API_URL} />
-        <AccountRow label={tr("Privacy")} value={tr("Internal notes and staff positions are restricted by role")} />
       </View>
       <LanguageSwitch onLanguage={onLanguage} />
       <PrimaryButton title={demo ? tr('Exit demo') : tr("Sign out")} tone="ghost" onPress={onSignOut} />
@@ -1225,11 +1221,12 @@ function Account({ user, demo, onSignOut, onLanguage, connected }) {
   );
 }
 function AccountRow({ label, value }) {
-  return <View style={styles.accountRow}><Text style={styles.accountLabel}>{tr(label)}</Text><Text numberOfLines={1} style={styles.accountValue}>{value}</Text></View>;
+  return <View style={styles.accountRow}><Text style={styles.accountLabel}>{tr(label)}</Text><Text numberOfLines={2} style={styles.accountValue}>{value}</Text></View>;
 }
 
 function ReportModal({ visible, demo, configuredCategories, outages = [], onClose, onSubmit, onLogOutageEnquiry }) {
   const [category, setCategory] = useState('Leak');
+  const [categoryOpen, setCategoryOpen] = useState(false);
   const [description, setDescription] = useState('');
   const [address, setAddress] = useState('');
   const [location, setLocation] = useState(null);
@@ -1239,6 +1236,12 @@ function ReportModal({ visible, demo, configuredCategories, outages = [], onClos
   const [addressMatch, setAddressMatch] = useState(null);
   const categoryOptions = configuredCategories?.length ? configuredCategories : categories.map((nameEn) => ({ nameEn, nameRu: tr(nameEn) }));
   const selectedCategory = categoryOptions.find((option) => option.nameEn === category) || categoryOptions[0];
+  const categoryLabel = (option) => getMobileLanguage() === 'ru' ? option.nameRu : option.nameEn;
+
+  function close() {
+    setCategoryOpen(false);
+    onClose();
+  }
 
   const cleanAddress = address.trim();
   const activeOutageMatch = demo
@@ -1285,28 +1288,45 @@ function ReportModal({ visible, demo, configuredCategories, outages = [], onClos
     setBusy(true);
     try {
       await onSubmit({ category: selectedCategory.nameEn, description, address, location, attachment });
-      setDescription(''); setAddress(''); setLocation(null); setAttachment(null); onClose();
+      setDescription(''); setAddress(''); setLocation(null); setAttachment(null); close();
     } catch (error) { Alert.alert(tr("Could not send report"), error.message); } finally { setBusy(false); }
   }
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <ScreenModal visible={visible} animationType="slide" onRequestClose={close}>
       <SafeAreaView style={styles.reportScreen}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.reportHeader}>
-            <Pressable onPress={onClose}><Text style={styles.cancelText}>{tr("Cancel")}</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={close}><Text style={styles.cancelText}>{tr("Cancel")}</Text></Pressable>
             <Text style={styles.reportHeaderTitle}>{tr("New service report")}</Text>
             <View style={{ width: 50 }} />
           </View>
-          <ScrollView contentContainerStyle={styles.reportForm}>
-            <Text style={styles.reportStep}>{tr("ISSUE CATEGORY")}</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryRow}>
-              {categoryOptions.map((item) => (
-                <Pressable key={item.id || item.nameEn} onPress={() => setCategory(item.nameEn)} accessibilityState={{ selected: selectedCategory.nameEn === item.nameEn }} style={[styles.categoryChip, selectedCategory.nameEn === item.nameEn && styles.categoryChipActive]}>
-                  <Text style={[styles.categoryText, selectedCategory.nameEn === item.nameEn && styles.categoryTextActive]}>{getMobileLanguage() === 'ru' ? item.nameRu : item.nameEn}</Text>
+          <ScrollView contentContainerStyle={styles.reportForm} keyboardShouldPersistTaps="handled">
+            <View style={styles.field}>
+              <Text style={styles.fieldLabel}>{tr("Issue category")}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${tr("Issue category")}, ${categoryLabel(selectedCategory)}`}
+                accessibilityState={{ expanded: categoryOpen }}
+                onPress={() => setCategoryOpen((current) => !current)}
+                style={[styles.input, styles.categoryControl]}
+              >
+                <Text style={styles.categoryValue}>{categoryLabel(selectedCategory)}</Text>
+                <Text style={styles.sectionAction}>{categoryOpen ? '▴' : '▾'}</Text>
+              </Pressable>
+              {categoryOpen && categoryOptions.map((item) => (
+                <Pressable
+                  key={item.id || item.nameEn}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: selectedCategory.nameEn === item.nameEn }}
+                  onPress={() => { setCategory(item.nameEn); setCategoryOpen(false); }}
+                  style={styles.categoryOption}
+                >
+                  <Text style={styles.categoryValue}>{categoryLabel(item)}</Text>
+                  {selectedCategory.nameEn === item.nameEn && <Text style={styles.sectionAction}>✓</Text>}
                 </Pressable>
               ))}
-            </ScrollView>
+            </View>
             <Field label={tr("Service address or landmark")} value={address} onChangeText={setAddress} placeholder={tr("Street address, building, or landmark")} />
             {activeOutageMatch && (
               <View style={styles.conflictBox}>
@@ -1323,7 +1343,7 @@ function ReportModal({ visible, demo, configuredCategories, outages = [], onClos
                     setBusy(true);
                     try {
                       await onLogOutageEnquiry?.(activeOutageMatch.id, address.trim() || activeOutageMatch.address, description.trim());
-                      setDescription(''); setAddress(''); onClose();
+                      setDescription(''); setAddress(''); close();
                     } catch (e) {
                       Alert.alert(tr("Could not log enquiry"), e.message);
                     } finally { setBusy(false); }
@@ -1332,28 +1352,28 @@ function ReportModal({ visible, demo, configuredCategories, outages = [], onClos
               </View>
             )}
             <Field label={tr("Description")} value={description} onChangeText={setDescription} placeholder={tr("Describe what you see, hear, or notice")} multiline numberOfLines={5} textAlignVertical="top" />
-            <Pressable style={[styles.locationButton, location && styles.locationButtonActive]} onPress={captureLocation}>
-              <View>
-                <Text style={styles.locationTitle}>{location ? 'GPS coordinates attached' : 'Attach current GPS location'}</Text>
-                <Text style={styles.locationText}>{location ? `${location.lat.toFixed(5)}, ${location.lng.toFixed(5)}` : 'Helps dispatch pinpoint the exact location'}</Text>
-              </View>
-              {locating ? <ActivityIndicator color={colors.accent} /> : <Text style={styles.locationGlyph}>{location ? '✓' : '+'}</Text>}
-            </Pressable>
-            <Pressable style={[styles.locationButton, attachment && styles.locationButtonActive]} onPress={selectPhoto}>
-              <View>
-                <Text style={styles.locationTitle}>{attachment ? 'Photo attached' : 'Attach photo evidence'}</Text>
-                <Text numberOfLines={1} style={styles.locationText}>{attachment ? (attachment.fileName || 'Selected image') : 'JPEG, PNG, or WebP up to 8 MB'}</Text>
-              </View>
-              <Text style={styles.locationGlyph}>{attachment ? '✓' : '+'}</Text>
-            </Pressable>
-            <View style={styles.privacyNote}>
-              <Text style={styles.privacyText}>{tr("Your report and photos are visible only to authorized utility staff and the assigned field crew.")}</Text>
+            <View style={styles.homeLinks}>
+              <Pressable accessibilityRole="button" style={styles.homeLink} onPress={captureLocation} disabled={locating}>
+                <View style={styles.attachmentLabel}>
+                  <Text style={styles.linkAction}>{tr(location ? 'GPS coordinates attached' : 'Attach current GPS location')}</Text>
+                  {location && <Text style={styles.fieldHint}>{location.lat.toFixed(5)}, {location.lng.toFixed(5)}</Text>}
+                </View>
+                {locating ? <ActivityIndicator color={colors.accent} /> : <Text style={styles.sectionAction}>{location ? '✓' : '+'}</Text>}
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.homeLink} onPress={selectPhoto}>
+                <View style={styles.attachmentLabel}>
+                  <Text style={styles.linkAction}>{tr(attachment ? 'Photo attached' : 'Attach photo evidence')}</Text>
+                  <Text numberOfLines={1} style={styles.fieldHint}>{attachment ? (attachment.fileName || tr("Selected image")) : tr("JPEG, PNG, or WebP up to 8 MB")}</Text>
+                </View>
+                <Text style={styles.sectionAction}>{attachment ? '✓' : '+'}</Text>
+              </Pressable>
             </View>
+            <Text style={styles.privacyText}>{tr("Your report and photos are visible only to authorized utility staff and the assigned field crew.")}</Text>
             <PrimaryButton title={tr("Submit report")} onPress={submit} disabled={busy} />
           </ScrollView>
         </KeyboardAvoidingView>
       </SafeAreaView>
-    </Modal>
+    </ScreenModal>
   );
 }
 
@@ -1423,7 +1443,7 @@ function MessageModal({ item, user, demo, timeZone, onClose, onQueued }) {
   }
 
   return (
-    <Modal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
+    <ScreenModal visible={Boolean(item)} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={styles.messageScreen}>
         <View style={styles.reportHeader}>
           <Pressable onPress={onClose}><Text style={styles.cancelText}>{tr("Close")}</Text></Pressable>
@@ -1467,7 +1487,7 @@ function MessageModal({ item, user, demo, timeZone, onClose, onQueued }) {
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
-    </Modal>
+    </ScreenModal>
   );
 }
 
@@ -1597,9 +1617,16 @@ function BottomNav({ role, active, onChange, unread = 0 }) {
   return (
     <View style={styles.bottomNav}>
       {tabs.map(([key, label]) => (
-        <Pressable key={key} onPress={() => onChange(key)} style={styles.navTab}>
+        <Pressable
+          key={key}
+          onPress={() => onChange(key)}
+          style={styles.navTab}
+          accessibilityRole="tab"
+          accessibilityLabel={tr(label)}
+          accessibilityState={{ selected: active === key }}
+        >
           <View style={[styles.navPill, active === key && styles.navPillActive]}>
-            <Text style={[styles.navText, active === key && styles.navTextActive]}>{tr(label)}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.navText, active === key && styles.navTextActive]}>{tr(label)}</Text>
             {key === 'alerts' && unread > 0 && (
               <View style={styles.navBadge}><Text style={styles.navBadgeText}>{Math.min(unread, 99)}</Text></View>
             )}
@@ -1899,16 +1926,11 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <View style={styles.appHeader}>
-        <Brand compact />
-        <View style={styles.cityTag}>
-          <View style={styles.liveDot} />
-          <Text style={styles.cityText}>{serviceArea}</Text>
-        </View>
+        <Brand compact caption={demo ? tr("On-device demo") : serviceArea} />
       </View>
       <View style={{ flex: 1 }}>
         {isResident && tab === 'home' && (
           <ResidentHome
-            user={user}
             orders={orders}
             outages={outages}
             timeZone={timeZone}
@@ -1919,6 +1941,7 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
             onReport={() => setReporting(true)}
             onMessage={setMessageItem}
             onOpenOutages={() => setTab('outages')}
+            onOpenReports={() => setTab('requests')}
             refreshing={refreshing}
             onRefresh={refresh}
           />
@@ -1926,7 +1949,6 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
         {isResident && tab === 'requests' && (
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
             <Text style={styles.pageTitle}>{tr("My reports")}</Text>
-            <Text style={styles.pageCopy}>{tr("Status updates and dispatch messages for your service reports.")}</Text>
             <SyncStatusBanner summary={syncSummary} sessionExpired={sessionExpired} onOpenQueue={() => setQueueModalOpen(true)} onReauth={() => setReauthOpen(true)} />
             {orders.length ? orders.map((item) => <OrderCard key={item.id} item={item} onMessage={setMessageItem} />) : <EmptyState title={tr("No reports yet")} text={tr("Tap Report on the Home tab to submit an issue.")} />}
           </ScrollView>
@@ -1934,7 +1956,6 @@ function MainApp({ user, demo, onExit, onReauthenticated, onLanguage, onOrganiza
         {tab === 'outages' && (
           <ScrollView contentContainerStyle={styles.screenContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.accent} />}>
             <Text style={styles.pageTitle}>{tr("Service outages")}</Text>
-            <Text style={styles.pageCopy}>{tr("Active, planned, and recently restored interruptions.")}</Text>
             {outages.length ? outages.map((item) => <OutageCard key={item.id} item={item} timeZone={timeZone} />) : <EmptyState title={tr("No active outages")} text={tr("Normal water service across monitored areas.")} />}
           </ScrollView>
         )}
@@ -2071,26 +2092,20 @@ export default function App() {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brand: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: 10 },
+  brandCopy: { flexShrink: 1, minWidth: 0 },
   logo: { width: 34, height: 34, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   logoCompact: { width: 30, height: 30, borderRadius: 7 },
   logoDrop: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.white, transform: [{ translateY: -2 }] },
   logoDropSmall: { width: 16, height: 3, borderRadius: 2, backgroundColor: '#ffffffaa', marginTop: 2 },
   brandName: { fontSize: 16, fontWeight: '700', color: colors.text, letterSpacing: -0.3 },
   brandCaption: { fontSize: 11, color: colors.muted },
-  welcome: { padding: 24, gap: 18 },
-  languageRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  welcomeServicePanel: { backgroundColor: colors.panel, borderRadius: 10, borderWidth: 1, borderColor: colors.border, padding: 20, gap: 12 },
-  welcomeEyebrow: { fontSize: 11, fontWeight: '700', color: colors.accent, letterSpacing: 0.6 },
-  welcomeTitle: { fontSize: 24, fontWeight: '700', color: colors.text, letterSpacing: -0.5 },
-  welcomeCopy: { fontSize: 14, lineHeight: 20, color: colors.muted },
-  welcomeCapabilities: { gap: 6, paddingTop: 4 },
-  welcomeCapability: { fontSize: 13, color: colors.text },
-  demoRow: { flexDirection: 'row', gap: 10 },
-  demoChoice: { flex: 1, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14, gap: 4 },
-  demoChoiceTitle: { fontSize: 14, fontWeight: '700', color: colors.text },
-  demoChoiceText: { fontSize: 12, color: colors.muted },
-  demoNote: { fontSize: 12, color: colors.muted, textAlign: 'center' },
+  welcome: { padding: 24, gap: 32 },
+  languageRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  welcomeServicePanel: { paddingTop: 20, gap: 16 },
+  welcomeTitle: { fontSize: 27, fontWeight: '700', color: colors.text, letterSpacing: -0.5 },
+  demoOptions: { gap: 2 },
+  demoChoice: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   button: { minHeight: 46, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   button_primary: { backgroundColor: colors.accent },
   button_ghost: { backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border },
@@ -2102,7 +2117,6 @@ const styles = StyleSheet.create({
   sheet: { backgroundColor: colors.panel, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 20, gap: 12 },
   sheetHandle: { width: 38, height: 4, borderRadius: 2, backgroundColor: colors.border, alignSelf: 'center' },
   sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  eyebrow: { fontSize: 10, fontWeight: '700', color: colors.accent, letterSpacing: 0.6 },
   sheetTitle: { fontSize: 20, fontWeight: '700', color: colors.text },
   close: { fontSize: 28, color: colors.muted, paddingHorizontal: 6 },
   field: { gap: 5 },
@@ -2116,27 +2130,17 @@ const styles = StyleSheet.create({
   serverText: { fontSize: 11, color: colors.muted, textAlign: 'center' },
   passwordChangeScreen: { padding: 20, gap: 16 },
   passwordSignOut: { marginTop: 4 },
-  appHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10, backgroundColor: colors.panel, borderBottomWidth: 1, borderBottomColor: colors.border },
-  cityTag: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.panelSoft, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1, borderColor: colors.border },
+  appHeader: { paddingHorizontal: 16, paddingVertical: 10, backgroundColor: colors.panel, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.resolved },
-  cityText: { fontSize: 12, fontWeight: '600', color: colors.text },
   screenContent: { padding: 16, gap: 14 },
-  greeting: { fontSize: 22, fontWeight: '700', color: colors.text, letterSpacing: -0.4 },
-  screenLead: { fontSize: 13, color: colors.muted, marginTop: -8 },
-  reportHero: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.nav, borderRadius: 10, padding: 16 },
-  reportIcon: { width: 38, height: 38, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  reportIconText: { color: colors.white, fontSize: 22, fontWeight: '700' },
-  reportCopy: { flex: 1 },
-  reportTitle: { color: colors.white, fontSize: 15, fontWeight: '700' },
-  reportText: { color: '#C5D3DB', fontSize: 12, marginTop: 2 },
-  reportArrow: { color: colors.white, fontSize: 18, fontWeight: '700' },
-  quickGrid: { flexDirection: 'row', gap: 10 },
-  quickCard: { flex: 1, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14 },
-  quickValue: { fontSize: 22, fontWeight: '700', color: colors.text },
-  quickLabel: { fontSize: 12, color: colors.muted, marginTop: 2 },
-  noticeCard: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, borderLeftWidth: 3, borderLeftColor: colors.critical, padding: 14, gap: 6 },
+  reportAction: { alignSelf: 'flex-start' },
+  homeLinks: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  homeLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  homeCount: { color: colors.muted, fontSize: 13, fontVariant: ['tabular-nums'] },
+  noticeCard: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, paddingVertical: 12, gap: 6 },
+  noticeCardUrgent: { borderLeftWidth: 2, borderLeftColor: colors.critical, paddingLeft: 12 },
   noticeTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  noticeEyebrow: { fontSize: 10, fontWeight: '700', color: colors.critical, letterSpacing: 0.5 },
+  noticeType: { fontSize: 12, fontWeight: '600', color: colors.muted },
   noticeImpact: { fontSize: 11, color: colors.muted },
   noticeTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
   noticeText: { fontSize: 13, color: colors.muted },
@@ -2148,30 +2152,31 @@ const styles = StyleSheet.create({
   sectionTitle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 4 },
   sectionTitleText: { fontSize: 14, fontWeight: '700', color: colors.text },
   sectionAction: { fontSize: 12, fontWeight: '600', color: colors.accent },
-  orderCard: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14, gap: 6 },
-  orderCardCritical: { borderLeftWidth: 3, borderLeftColor: colors.critical },
+  orderCard: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, paddingVertical: 12, gap: 6 },
+  orderSummary: { gap: 5 },
   orderCardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   reference: { fontSize: 11, fontWeight: '600', color: colors.muted },
-  statusChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  statusText: { fontSize: 11, fontWeight: '600' },
+  statusChip: { alignItems: 'flex-end' },
+  statusText: { fontSize: 12, fontWeight: '600' },
   orderCategory: { fontSize: 16, fontWeight: '700', color: colors.text },
   orderAddress: { fontSize: 13, color: colors.text },
   orderDescription: { fontSize: 13, color: colors.muted, lineHeight: 18 },
-  metaBadges: { flexDirection: 'row', gap: 10 },
-  attachmentCount: { fontSize: 11, color: colors.accent, fontWeight: '600' },
-  jobMeta: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border },
+  orderMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  criticalText: { fontSize: 12, color: colors.critical, fontWeight: '600' },
+  attachmentCount: { fontSize: 12, color: colors.muted },
+  jobMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   jobMetaText: { fontSize: 12, color: colors.muted },
-  jobActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 8 },
+  jobActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 14, paddingTop: 6 },
   linkAction: { color: colors.accent, fontSize: 13, fontWeight: '600' },
-  smallAction: { minHeight: 36, paddingHorizontal: 14 },
-  messageLink: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border },
+  smallAction: { minHeight: 38, paddingHorizontal: 12, marginLeft: 'auto' },
+  messageLink: { minHeight: 36, alignItems: 'flex-start', justifyContent: 'center' },
   messageLinkText: { color: colors.accent, fontSize: 13, fontWeight: '600' },
-  messageLinkArrow: { color: colors.accent, fontSize: 14, fontWeight: '700' },
-  shiftCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, padding: 14 },
-  shiftTitle: { fontSize: 18, fontWeight: '700', color: colors.text, marginTop: 2 },
-  shiftLive: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panelSoft },
-  shiftLiveText: { fontSize: 12, fontWeight: '600', color: colors.text },
+  shiftCard: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 4 },
+  shiftLive: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40 },
+  jobFilter: { alignItems: 'center', minHeight: 40, justifyContent: 'center', paddingHorizontal: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  jobFilterActive: { borderBottomColor: colors.accent },
+  jobFilterText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
+  jobFilterTextActive: { color: colors.accent },
   offlineBanner: { backgroundColor: colors.warningSoft, borderColor: colors.warning, borderWidth: 1, borderRadius: 8, padding: 11, gap: 4 },
   offlineBannerUrgent: { backgroundColor: colors.criticalSoft, borderColor: colors.critical },
   offlineBannerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
@@ -2179,26 +2184,19 @@ const styles = StyleSheet.create({
   offlineBannerText: { fontSize: 12, fontWeight: '500', color: colors.text },
   failedBox: { backgroundColor: colors.criticalSoft, borderColor: colors.critical, borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
   queueActionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  priorityBanner: { backgroundColor: colors.criticalSoft, borderColor: colors.critical, borderWidth: 1, borderRadius: 8, padding: 12, gap: 2 },
-  priorityBannerTitle: { fontSize: 13, fontWeight: '700', color: colors.critical },
-  priorityBannerText: { fontSize: 12, color: colors.text },
   conflictBox: { backgroundColor: colors.warningSoft, borderColor: colors.warning, borderWidth: 1, borderRadius: 8, padding: 12, gap: 8 },
   conflictTitle: { fontSize: 14, fontWeight: '700', color: colors.warning },
   conflictBody: { fontSize: 12, color: colors.text, lineHeight: 17 },
-  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 12 },
-  checkRowDone: { backgroundColor: colors.resolvedSoft, borderColor: '#B8E0D2' },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, paddingVertical: 10, minHeight: 44 },
   checkBox: { width: 22, height: 22, borderRadius: 4, borderWidth: 1.5, borderColor: colors.muted, alignItems: 'center', justifyContent: 'center' },
   checkBoxDone: { backgroundColor: colors.resolved, borderColor: colors.resolved },
   checkMark: { color: colors.white, fontWeight: '700', fontSize: 13 },
   checkLabel: { flex: 1, fontSize: 13, color: colors.text },
   checkLabelDone: { textDecorationLine: 'line-through', color: colors.muted },
-  empty: { padding: 28, alignItems: 'center', gap: 6, backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border },
+  empty: { paddingVertical: 20, gap: 5, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   emptyTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
-  emptyText: { fontSize: 13, color: colors.muted, textAlign: 'center' },
-  accountHero: { alignItems: 'center', gap: 6, paddingVertical: 14 },
-  accountAvatar: { width: 54, height: 54, borderRadius: 10, backgroundColor: colors.nav, alignItems: 'center', justifyContent: 'center' },
-  accountInitials: { color: colors.white, fontSize: 18, fontWeight: '700' },
-  accountName: { fontSize: 18, fontWeight: '700', color: colors.text },
+  emptyText: { fontSize: 13, color: colors.muted },
+  accountHero: { gap: 5, paddingVertical: 4 },
   accountRole: { fontSize: 12, color: colors.muted, textTransform: 'capitalize' },
   accountPanel: { backgroundColor: colors.panel, borderRadius: 8, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14 },
   accountRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 12 },
@@ -2209,18 +2207,19 @@ const styles = StyleSheet.create({
   cancelText: { color: colors.muted, fontSize: 14, fontWeight: '600' },
   reportHeaderTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
   reportForm: { padding: 16, gap: 14 },
+  categoryControl: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, minHeight: 44 },
+  categoryValue: { flexShrink: 1, fontSize: 14, color: colors.text },
+  categoryOption: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, minHeight: 42, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, paddingHorizontal: 12 },
+  attachmentLabel: { flexShrink: 1, minWidth: 0, paddingVertical: 6 },
+  jobWorkspace: { flex: 1 },
+  jobFooter: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end', padding: 12, backgroundColor: colors.panel, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  jobPrimaryAction: { flexGrow: 1 },
   reportStep: { fontSize: 11, fontWeight: '700', color: colors.muted, letterSpacing: 0.6 },
   categoryRow: { gap: 8 },
   categoryChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.panel },
   categoryChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
   categoryText: { fontSize: 13, fontWeight: '600', color: colors.text },
   categoryTextActive: { color: colors.white },
-  locationButton: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border, borderRadius: 8, padding: 14 },
-  locationButtonActive: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-  locationTitle: { fontSize: 13, fontWeight: '700', color: colors.text },
-  locationText: { fontSize: 12, color: colors.muted, marginTop: 2 },
-  locationGlyph: { fontSize: 18, fontWeight: '700', color: colors.accent },
-  privacyNote: { backgroundColor: colors.panelSoft, borderRadius: 8, padding: 12, borderWidth: 1, borderColor: colors.border },
   privacyText: { fontSize: 12, color: colors.muted, lineHeight: 17 },
   messageScreen: { flex: 1, backgroundColor: colors.background },
   messageHeaderCopy: { alignItems: 'center', flex: 1, paddingHorizontal: 8 },
@@ -2263,11 +2262,11 @@ const styles = StyleSheet.create({
   notificationTime: { fontSize: 11, color: colors.muted },
   notificationBody: { fontSize: 12, color: colors.muted },
   bottomNav: { flexDirection: 'row', backgroundColor: colors.panel, borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 8, paddingHorizontal: 6 },
-  navTab: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  navPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
+  navTab: { flex: 1, minWidth: 0, minHeight: 36, alignItems: 'center', justifyContent: 'center' },
+  navPill: { maxWidth: '100%', alignItems: 'center', paddingHorizontal: 4, paddingVertical: 6, borderRadius: 6 },
   navPillActive: { backgroundColor: colors.accentSoft },
   navText: { fontSize: 12, fontWeight: '600', color: colors.muted },
   navTextActive: { color: colors.accent, fontWeight: '700' },
-  navBadge: { backgroundColor: colors.critical, borderRadius: 8, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  navBadge: { position: 'absolute', top: -8, right: -1, backgroundColor: colors.critical, borderRadius: 8, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   navBadgeText: { color: colors.white, fontSize: 10, fontWeight: '700' }
 });
