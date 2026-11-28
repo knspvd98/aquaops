@@ -20,36 +20,40 @@ Choose elapsed time or working-calendar time for SLA and escalation clocks. A wo
 
 Configure Email, External CRM or Custom Webhook in Administration → Communication Channel Providers. Set a dedicated secret of at least 12 characters. Inbound webhook mode accepts normalized intake from a self-hosted mailbox or CRM bridge. Submit a stable `eventId`, a stable `threadId` or sender identity, and `text`. Verify the message and provider activity time in AquaOps. Reuse the same event ID when retrying an ambiguous response.
 
-For replies, select the channel’s relay mode and run the relay inside your approved infrastructure. The relay claims pending messages over HTTPS, uses the stable AquaOps message ID to deduplicate delivery, then reports sent, retry, or failed. A two-minute lease permits recovery after a relay restart. A retry uses backoff and terminal failures can be requeued in the Communication Center. A settled sent state records the relay’s acknowledgement. The relay performs the downstream SMTP or CRM request and determines any further delivery or bounce outcome. [Relay API contract](API.md#omnichannel-communications-telegram--shifts).
+For replies, select the channel’s relay mode and run the [Python SMTP and HTTP relay](INTEGRATIONS.md) inside your infrastructure. The relay claims queued messages and reports acceptance, temporary failure, or terminal failure. A two-minute lease allows abandoned claims to be recovered and temporary failures use backoff. Operators can requeue terminal failures from the conversation. A successful SMTP reply records acceptance by the receiving SMTP server. Inbox placement, bounces, and CRM read receipts require downstream reporting. [Relay API contract](API.md#omnichannel-communications-telegram--shifts).
 
-### 1. Local Evaluation (Desktop / Browser + Synthetic Demos)
-Run the full stack locally with either an **empty workspace** (using the first-run Organization Onboarding wizard) or one/both demonstration datasets (**Rudny Reference Demo** and **Clearwater Basin Fictional Demo**):
+### 1. Local desktop and evaluation
 
-```bash
-npm install && npm --prefix server install
-cp .env.example .env
-npm run dispatch  # Browser workspace and API on http://127.0.0.1:8790
-```
+Open the packaged AquaOps application. The first screen offers **Create organization**, **Explore Clearwater demo**, and **Use an existing server**. The package starts its own worker on an available loopback port for local operations. Only the desktop session can access it, and quitting AquaOps stops the worker. For spatial basemaps, configure a reachable tileserver in Administration.
 
-The [README](../README.md#quick-start--reference-deployments) shows how to seed both reference organizations into a dedicated evaluation database.
+Desktop user data contains `workspaces/local`, `workspaces/demo`, `connections.json`, and a small `workspace.log`. Each database has its own attachment directory and integration key. Keep this directory when replacing the application bundle. Quit AquaOps before copying or restoring the complete directory. For application removal, remove the bundle. Retain or archive its data separately according to the organization’s policy.
+
+The bundled Clearwater evaluation database is seeded on first use. The [README](../README.md#quick-start--reference-deployments) describes how to start the Rudny reference and Clearwater datasets in a separate local or server evaluation deployment.
 
 ### 2. Browser-Accessible Dispatcher Workspace (`npm run dispatch`)
 The existing Vite/Vanilla JS frontend builds into `dist-workspace` (`npm run build:dispatch`) and is served directly by `server/workspace.js` alongside the REST API (`/api/*`). Dispatchers, supervisors, and administrators can operate AquaOps from any modern desktop browser over HTTPS without installing the Electron binary, while retaining the main dispatcher and administration modules (Dispatch Desk, GIS Workstation, Communication Center, Shifts, Assets/PM, Analytics, and Admin Console).
 
-### 3. Single-Organization Self-Hosted Deployment
-Recommended for a single municipal water/wastewater utility:
-- Run the standalone Node/Express API (`npm run server` or `node server/workspace.js` for combined web + API) on encrypted local/block storage behind a TLS-terminating reverse proxy (Nginx, Caddy, or Traefik).
-- Complete first-run setup in the **Organization Onboarding** modal (no source edits or manual DB edits required): set city, country, region, IANA timezone, currency, measurement units, address convention, map tile provider, initial territories, crews, and enabled channels.
-- Disable public org creation afterward (`AQUAOPS_ALLOW_ORG_SIGNUP=false`).
-- Do **not** place the SQLite file on SMB/NFS network storage.
+### 3. Single-organization server with Docker Compose
 
-### 4. Centralized Server with Multiple Desktop (Electron) & Mobile (Expo) Clients
-- Host the API behind HTTPS (e.g. `https://ops.utility.example.org`).
-- Build Electron desktop workstations targeting that API with demo mode disabled:
-  ```bash
-  VITE_API_URL=https://ops.utility.example.org VITE_ENABLE_DEMO=false npm run pack
-  ```
-- Point Expo mobile clients (`mobile/.env`) at `EXPO_PUBLIC_API_URL=https://ops.utility.example.org` and `EXPO_PUBLIC_ORGANIZATION_SLUG=<your-slug>`. Field crews and residents authenticate against the shared API with per-user isolated offline queues and optimistic concurrency protection.
+From a repository checkout on a Docker host, run the following and open `http://127.0.0.1:8790` on the host.
+
+```bash
+docker compose up --build --wait
+docker compose logs aquaops
+```
+
+The app and API share port 8790 and run as an unprivileged container user. Compose binds the published port to host loopback and stores the database, attachments and key in the named data volume. A local HTTPS reverse proxy can route an organization-owned hostname to the loopback port. Configure trusted forwarding and explicit allowed origins for the deployed host. Use a local/block filesystem for SQLite. [Docker Compose documentation](https://docs.docker.com/reference/cli/docker/compose/up/).
+
+Create the first administrator on the host before exposing the service. The first successful provisioning closes anonymous organization creation by default. `AQUAOPS_ALLOW_ORG_SIGNUP=false` disables it completely. `true` requires an intentional host decision and opens provisioning to network users that can reach the service. The same policy applies to a source-based server. An explicit host setting is required if additional organizations must self-provision.
+
+Routine business settings, geographic imports, staff, territories and workflow policies are in Administration. The organization can create work without a comprehensive address catalogue.
+
+### 4. Connecting clients to a shared deployment
+
+- The browser uses the same origin as the API when served in the combined workspace.
+- In AquaOps Desktop, open **Workspace connection**, enter the HTTPS base address, and select **Test connection**. The test checks the API response, supported version and desktop CORS access before saving. Add the exact `null` value to the host’s explicit `AQUAOPS_ALLOWED_ORIGINS` list to support the packaged file-origin client. Configure this only when required. Authorization still requires the organization’s staff credentials. In production, point the desktop client directly at the final HTTPS address.
+- In the mobile sign-in sheet, choose **Change server** to validate and save a server address. Account, cache and queue storage are scoped to the selected server and signed-in user. A deployment can also supply a default via `EXPO_PUBLIC_API_URL` and prefill the registration slug via `EXPO_PUBLIC_ORGANIZATION_SLUG`. To change an existing session’s server, sign out through the normal pending-work prompt first.
+- The browser and desktop share the dispatcher application. Desktop provides OS-encrypted intake drafts when the OS storage is available. Browser draft storage follows its on-screen local storage limitations. [Draft and offline behavior](RELEASE_READINESS.md).
 
 ### 5. Multi-Organization Deployment (Single-Server SQLite)
 - One AquaOps server instance can host multiple independent utility organizations (each with its own timezone, currency, language, map provider, territories/cities, GIS datasets, workflow policies, categories, and communication providers) with isolated API access, GIS catalogs, configuration, and operational data. The full database and its attachments belong to the host operator.
@@ -79,16 +83,20 @@ npm run server
 
 Set `AQUAOPS_DEPLOYMENT_KEY` through your deployment secret store before starting the API. Use a stable, randomly generated secret of at least 32 characters. For local installations without a configured secret, the API uses a private `.tgkey` file beside the database. Back up the key file or deployment secret separately and restore the same key with the database. Credentials encrypted by a previous path-derived fallback must be rotated and re-entered. A missing or unusable key leaves disk-backed credential writes disabled.
 
-## Database Migrations, Online Backups & Restore Drills
+## Backups, recovery and upgrades
 
-- Forward-only SQLite migrations (`v1`–`v19`) run atomically on startup (`WAL` mode, `PRAGMA foreign_keys = ON`, `busy_timeout = 5000`).
-- Use the host CLI for an online backup of a shared database. A deployment with exactly one organization in the database can opt into the tenant administrator download via `AQUAOPS_ALLOW_ADMIN_BACKUP=true`. The database snapshot and attachment directory need separate backups.
+- A host operator owns the database for a shared deployment. Tenant administrators can use supported organization exports. Full SQLite download remains disabled for shared installations.
+- The host backup command makes an online SQLite snapshot after SQLite integrity checks. Archive attachments, configuration and the private integration key separately under host access control. For a mutually consistent recovery point across the database and attachments, quiesce writes and workers before copying the data. Do not copy just an open SQLite file and discard its WAL.
+- Run the CLI with the same data location as the service. The container variant writes a snapshot inside the mounted volume. Copy approved snapshots off-host to encrypted retention storage on a host-managed schedule.
 
   ```bash
-  AQUAOPS_DB_PATH=/var/lib/aquaops/aquaops.db \
-  npm run database:backup -- /secure/backups/aquaops-$(date +%F).sqlite
+  docker compose exec aquaops node scripts/backup-database.js /var/lib/aquaops/snapshot.sqlite
+  docker compose cp aquaops:/var/lib/aquaops/snapshot.sqlite ./snapshot.sqlite
   ```
-- Verify restores periodically by booting a staging server against the backup and running `PRAGMA quick_check` and `PRAGMA foreign_key_check`.
+
+- Restore a snapshot, matching attachments and the original key into a new private data directory. Boot there with external providers isolated until testing is complete. Run `PRAGMA quick_check` and `PRAGMA foreign_key_check`, then verify organization login, key-dependent settings, sample records and attachments. Keep the original data intact until the restore is accepted.
+- Before upgrading, record the current application and API version, take a recoverable snapshot, and stop the old process. Replace the application or container while preserving the data volume. Forward SQLite migrations are applied during startup, and a database from a newer schema is rejected. Check `/health`, log in as staff and open a sample attachment after restart.
+- To roll back, stop the candidate and restore the pre-upgrade database, matching attachments and configuration before starting the prior application version. No automatic database down-migration is provided.
 
 ## Future Architectural Possibilities (Not Claimed as Production-Ready SaaS Yet)
 

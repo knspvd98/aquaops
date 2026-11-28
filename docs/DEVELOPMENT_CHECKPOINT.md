@@ -1,12 +1,8 @@
 # AquaOps development checkpoint
 
-Branch `feat/final-product-engineering`, [PR #7](https://github.com/knspvd98/aquaops/pull/7). The verified baseline for the professional design and deployment pass is `338a8c7`. The exact current revision and tracked working changes are available through `git rev-parse HEAD` and `git status --short`.
-
-## Current pass
-
-- Captured the baseline desktop and native interfaces before changing the implementation.
-- Reviewed the workflow layouts of Cityworks, ArcGIS, IBM Maximo, MaintainX and Zendesk. See the design notes once the comparison and implementation are verified.
-- The first macOS ARM64 package passed clean onboarding, restart, protected loopback and worker shutdown. The operating modes are local, a separate on-disk Clearwater demo and saved remote connections. The latest design iteration still needs package acceptance.
-- The standalone browser workspace and existing release evidence are described in [release readiness](RELEASE_READINESS.md). Those results apply to their recorded revision.
-- Local services and acceptance data are disposable unless explicitly identified as a persistent user workspace. Development sessions use the standard API port 8787 and browser workspace port 8790. Simulator verification uses separate test data.
-- Local browser E2E passed on the first iteration with three workflow tests. The SMTP and authenticated external relay adapters passed a local capture and temporary failure retry. Remaining work includes refreshed desktop and native acceptance, the Compose runner, translation and visual coverage, platform builds and the acceptance matrix. Keep evidence tied to the revision, operating mode and role.
+- Branch `feat/final-product-engineering` · [PR #7](https://github.com/knspvd98/aquaops/pull/7).
+- Baseline `338a8c7`. Last verified application build `4c8fb2a`. This pass added a bundled desktop API, local and demo storage, remote connections, Compose deployment, relay tools, redesigned operator views, maintenance scheduling, subscriber improvements and a native server picker.
+- The current branch tip and working changes are available with `git rev-parse HEAD` and `git status --short`. Read [release readiness](RELEASE_READINESS.md) before resuming acceptance. Keep every result tied to its build, fixture, role and platform.
+- Desktop app data uses the Electron profile. Playwright tests use disposable profiles and fixture databases. The browser workspace listens on loopback port 8790 by default, and the standalone API uses 8787 in development. iOS simulator acceptance uses local test API ports 18987 and 18989 with Expo Metro on 18988. At the end of acceptance, those three ports were serving local test data and Metro. Start only the services needed for the task.
+- Distributable macOS candidate, checksums, desktop screenshots and native screenshots are in the task’s output folder. Source fixtures and capture scripts are local working evidence. Never commit raw databases, installation credentials, test session data or integration keys.
+- Start the next pass with the remaining acceptance items, especially Russian runtime and reporting coverage, native device tests, remote HTTPS staging, operating-system distribution and live provider testing. Use an organization-owned authorized account for external integration verification.

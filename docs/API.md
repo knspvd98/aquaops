@@ -13,7 +13,10 @@ All endpoints accept and return JSON unless noted (`multipart/form-data` for att
 
 - `GET /api/organizations/:slug` — resolve public organization display info for resident sign-up.
 - `GET /api/public/outages/:slug` — public-safe active/scheduled outage feed for a utility organization (zero internal IDs, internal notes, or private telemetry).
-- `POST /api/onboarding/organizations` — create an isolated utility tenant, its initial administrator, and optional first-run configuration (`country`, `region`, `city`, `center`, `zoom`, `timezone`, `defaultLanguage`, `currency`, `measurementSystem`, `addressFormat`, `servicesEnabled`, `workingHours`, `tileUrl`, `territories[]`, `crews[]`, `categories[]`, `enabledChannels[]`) when `AQUAOPS_ALLOW_ORG_SIGNUP` is enabled.
+- `GET /health` — returns the API compatibility version, application version and SQLite schema version.
+- `GET /api/admin/diagnostics` — administrator view of worker checks, organization escalation count and delivery queue states.
+- `GET /api/onboarding/status` — reports whether organization provisioning is available.
+- `POST /api/onboarding/organizations` — create an isolated utility tenant, its initial administrator, and optional first-run configuration (`country`, `region`, `city`, `center`, `zoom`, `timezone`, `defaultLanguage`, `currency`, `measurementSystem`, `addressFormat`, `servicesEnabled`, `workingHours`, `tileUrl`, `territories[]`, `crews[]`, `categories[]`, `enabledChannels[]`) when the host permits provisioning. By default, only a deployment without users can provision its first organization.
 - `PATCH /api/auth/preferences` — update the signed-in user's personal language preference (`en`, `ru`, or empty to follow organization default) without modifying organization settings.
 - `POST /api/auth/register` — create a resident account in an active organization.
 - `POST /api/auth/login` — authenticate and issue a 12-hour bearer session.

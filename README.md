@@ -1,6 +1,6 @@
 # AquaOps · Water Utility Operations Platform
 
-AquaOps is a universal, multi-organization operations platform for municipal and private water supply and wastewater utilities. It combines a bilingual (**EN** default / **RU**, extensible locale registry) Electron desktop and browser-accessible dispatcher workstation, a universal GIS canvas supporting CSV/GeoJSON/OSM address catalogs and boundary/network layers, a pluggable omnichannel Communication Center (Phone, Mobile App, optional Telegram/Email/External CRM/Webhooks), hardened shift management & handover, CMMS work orders & full preventive maintenance lifecycle, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v19`).
+AquaOps is a universal, multi-organization operations platform for municipal and private water supply and wastewater utilities. It combines a bilingual (**EN** default / **RU**, extensible locale registry) Electron desktop and browser-accessible dispatcher workstation, a universal GIS canvas supporting CSV/GeoJSON/OSM address catalogs and boundary/network layers, a pluggable omnichannel Communication Center (Phone, Mobile App, optional Telegram/Email/External CRM/Webhooks), hardened shift management & handover, CMMS work orders & full preventive maintenance lifecycle, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v20`).
 
 **Rudny, Kazakhstan** is included as a comprehensive reference demonstration environment (`server/scripts/seed-rudny-demo.js`), alongside a second fictional multi-city utility demo (**Clearwater Basin Water Authority**, `server/scripts/seed-clearwater-demo.js`) for testing two different regional configurations on the same server.
 
@@ -31,7 +31,7 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 ![AquaOps Communication Center — 3-column omnichannel inbox with Telegram Bot adapter, internal dispatcher notes, and 1-click outage linking](docs/assets/comm-center.png)
 
 - Built-in Telegram Bot API adapter (`server/domains/telegram.js`) supporting `disabled`, `demo`, `polling`, and secret-verified `webhook` modes with `external_update_id` deduplication.
-- 3-column omnichannel console unifying Telegram, mobile, and phone threads with strict isolation between customer-facing messages and dashed amber internal dispatcher notes, plus 1-click **Create Request** and **Link to Outage & Send ETA**.
+- 3-column omnichannel console unifying Telegram, mobile, and phone threads with customer-facing replies and separately composed, staff-only notes, plus 1-click **Create Request** and **Link to Outage & Send ETA**.
 
 ### 4. Incident Coordination, Service Restoration & Shift Handovers
 
@@ -41,7 +41,7 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 
 - **Backend-enforced incident state machine**: `reported → verified → assigned → in_progress ↔ awaiting_resources → resolved → closed → reopened` (plus `cancelled`), rejecting `resolved`/`closed` with HTTP `409` while unrestored outage addresses or open linked work orders remain.
 - **Outage lifecycle & public-safe feed**: emergency and planned outages, per-address partial restoration progress, water-tanker notices, resident enquiries (`POST /api/outages/:id/enquiries`), and public-safe outage feed (`GET /api/public/outages/:slug` with zero internal IDs).
-- **Shift Management & Handover**: shift-level lifecycle (`shifts`, `shift_handovers`) with live KPIs, auto-compiled operational snapshot (active emergencies, outages, overdue work orders, unread communications), incoming dispatcher acknowledgement, and CSV/JSON export.
+- **Shift Management & Handover**: shift-level lifecycle (`shifts`, `shift_handovers`) with a current shift briefing, linked operational records and a recorded snapshot (active emergencies, outages, overdue work orders, unread communications), incoming dispatcher acknowledgement, and CSV/JSON export.
 
 ### 5. Infrastructure Assets, Preventive Maintenance & Operational Intelligence
 
@@ -63,24 +63,35 @@ AquaOps is a universal, multi-organization operations platform for municipal and
 
 ```mermaid
 flowchart LR
-  Desktop["Dispatcher Desktop (Electron + Vite, RU/EN)"] -->|HTTPS + Bearer Session| API["Modular Express REST API"]
+  Desktop["Dispatcher Desktop"] -->|Private loopback| Local["Embedded API + isolated local or demo storage"]
+  Desktop -->|HTTPS| API["Shared Express API"]
+  Browser["Browser dispatcher"] -->|Same origin| API
   Mobile["Resident & Crew Mobile (Expo)"] -->|HTTPS + Bearer Session| API
-  Telegram["Telegram Bot API (Polling / Webhook)"] --> API
+  Telegram["Telegram bot"] --> API
+  Relay["SMTP / HTTP relay"] <--> API
   API --> Domains["Domain Modules: Work Orders (CMMS), Incidents, Outages, Crews, Assets/PM, Comms, Shifts, Categories, Analytics, GIS"]
   Domains --> Policy["Tenant Isolation + RBAC + Mandatory Optimistic Concurrency"]
-  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v19)")]
+  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v20)")]
   API --> Push["Expo Push Service"]
   GIS["Universal GIS Datasets (CSV / GeoJSON / OSM / Manual)"] --> API
 ```
 
 Backend domain boundaries are decomposed under `server/domains/` (`auth`, `admin`, `territories`, `comm-providers`, `work-orders`, `incidents`, `outages`, `crews`, `assets`, `service-accounts`, `messaging`, `telegram`, `shifts`, `categories`, `notifications`, `analytics`, `duplicate-detection`) and `server/gis/` (`address-match`, `universal-import`, `routes`, `import_addresses.py`) with a thin composition root in [server/app.js](server/app.js).
 
-SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v19`, consistent online backups) is suited for single-utility and single-server multi-organization pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md), and [docs/MOBILE_DEVICE_QA.md](docs/MOBILE_DEVICE_QA.md) for deployment topologies, physical mobile device QA, and the PostgreSQL scaling path.
+SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v20`, consistent online backups) is suited for single-utility and single-server multi-organization pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md), and [docs/MOBILE_DEVICE_QA.md](docs/MOBILE_DEVICE_QA.md) for deployment topologies, physical mobile device QA, and the PostgreSQL scaling path.
+
+The [design notes](docs/PRODUCT_DESIGN.md) document the operational references and interface decisions. The [portfolio walkthrough](docs/PORTFOLIO_WALKTHROUGH.md) provides a repeatable demonstration using both evaluation deployments.
 
 ## Quick start & reference deployments
 
+### Open the desktop application
+
+Open the AquaOps macOS ARM64 development package. On the first screen you can create a local utility, open the isolated Clearwater demo, or connect to an existing AquaOps server. See the [deployment guide](docs/DEPLOYMENT.md) for installation data, remote connections, Compose, backups and upgrades.
+
+![AquaOps first launch with local, evaluation and remote options](docs/assets/first-launch.png)
+
 ### Prerequisites
-- Node.js **22.13+** for desktop, API, and Expo CLI
+- Node.js **22.14+** for desktop, API, and Expo CLI
 - npm **10+**
 - Python 3 (for custom GIS address CSV import)
 
