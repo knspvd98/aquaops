@@ -18,7 +18,7 @@ export default [
   }
   ,
   {
-    files: ['server/**/*.js', 'tests/**/*.cjs'],
+    files: ['server/**/*.js', 'src/main/**/*.js', 'tests/**/*.cjs', 'scripts/**/*.cjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'commonjs',

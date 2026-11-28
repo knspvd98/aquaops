@@ -1,14 +1,42 @@
 import { appConfig, SESSION_DEPLOYMENT_KEY } from './config.js';
+import { scopeIdFor } from './draft-core.js';
 
 const TOKEN_KEY = 'aquaops.session';
 const STAFF_ROLES = new Set(['dispatcher', 'supervisor', 'admin']);
 let sessionToken = sessionStorage.getItem(TOKEN_KEY) || '';
 let activeDraftScope = '';
 
+const CONNECTION_KEY = 'aquaops.session.connection';
+let connectionId = '';
+let localAccessKey = '';
+
+export function clearWorkspaceSession() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(SESSION_DEPLOYMENT_KEY);
+  sessionToken = '';
+  activeDraftScope = '';
+}
+
+export function configureWorkspaceConnection(connection) {
+  if (!connection) return;
+  connectionId = connection.kind === 'external' ? '' : connection.id;
+  if (connectionId && sessionStorage.getItem(CONNECTION_KEY) !== connectionId) {
+    clearWorkspaceSession();
+  }
+  if (connectionId) sessionStorage.setItem(CONNECTION_KEY, connectionId);
+  localAccessKey = connection.key || '';
+  appConfig.apiUrl = connection.url;
+}
+
 function makeDraftScope(user, organization) {
-  const orgId = String(organization?.id || 'demo').replace(/[^A-Za-z0-9._-]/g, '_');
-  const userId = String(user?.id || '').replace(/[^A-Za-z0-9._-]/g, '_');
-  return userId ? `${orgId}:${userId}` : '';
+  return scopeIdFor({ user, organization, connectionId });
+}
+
+function requestHeaders() {
+  return {
+    ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+    ...(localAccessKey ? { 'X-AquaOps-Local-Key': localAccessKey } : {})
+  };
 }
 
 export function getSessionToken() {
@@ -19,9 +47,10 @@ export async function apiRequest(path, options = {}) {
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const response = await fetch(`${appConfig.apiUrl}${path}`, {
     ...options,
+    redirect: 'error',
     headers: {
       ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
-      ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+      ...requestHeaders(),
       ...options.headers
     }
   });
@@ -81,7 +110,7 @@ export async function observeSession(callback) {
     const { user, organization } = await apiRequest('/api/auth/me');
     if (!STAFF_ROLES.has(user.role)) throw new Error('A staff account is required for the desktop workspace.');
     activeDraftScope = makeDraftScope(user, organization);
-    callback({ mode: 'api', user, profile: user, organization });
+    callback({ mode: 'api', user, profile: user, organization, connectionId });
   } catch (error) {
     sessionToken = '';
     sessionStorage.removeItem(TOKEN_KEY);
@@ -144,7 +173,7 @@ export async function apiFetch(path, options = {}) {
 
 export async function apiFetchBlob(path) {
   const response = await fetch(`${appConfig.apiUrl}${path}`, {
-    headers: sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}
+    redirect: 'error', headers: requestHeaders()
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));

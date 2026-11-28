@@ -7,9 +7,9 @@ const { randomUUID } = require('node:crypto');
 const { createApp } = require('../server/app');
 const { hashPassword } = require('../server/security');
 
-async function withServer(run) {
+async function withServer(run, options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-test-'));
-  const app = createApp({ databasePath: path.join(directory, 'test.db') });
+  const app = createApp({ databasePath: path.join(directory, 'test.db'), ...options });
   const server = await new Promise((resolve) => {
     const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
   });
@@ -548,7 +548,7 @@ test('organizations are onboarded independently and operational data stays tenan
     assert.equal(firstUsers.body.length, 3);
     assert.ok(firstUsers.body.every((user) => user.organizationId === first.body.organization.id));
     assert.ok(secondUsers.body.every((user) => user.organizationId === second.body.organization.id));
-  });
+  }, { organizationSignup: 'open' });
 });
 
 test('district import, forward and reverse lookup are scoped to dispatcher organization', async () => {
@@ -586,4 +586,23 @@ test('district import, forward and reverse lookup are scoped to dispatcher organ
     assert.equal((await json(baseUrl, '/api/gis/nearest?lat=0&lng=0', {headers})).body, null);
     assert.equal((await json(baseUrl, '/api/gis/nearest?lat=&lng=0', {headers})).response.status, 400);
   });
+});
+
+test('a fresh deployment only accepts its first organization unless the host opts in', async () => {
+  await withServer(async ({ app, baseUrl }) => {
+    const getStatus = async () => (await json(baseUrl, '/api/onboarding/status')).body.allowed;
+    const onboard = (slug) => json(baseUrl, '/api/onboarding/organizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationName: slug, organizationSlug: slug, displayName: 'First operator',
+        email: 'admin@' + slug + '.example', password: 'Organization-admin-pass!'
+      })
+    });
+    assert.equal(await getStatus(), true);
+    const attempts = await Promise.all([onboard('first-water'), onboard('second-water')]);
+    assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [201, 403]);
+    assert.equal(app.locals.db.prepare('SELECT COUNT(*) AS count FROM users').get().count, 1);
+    assert.equal(await getStatus(), false);
+    assert.equal((await onboard('third-water')).response.status, 403);
+  }, { organizationSignup: 'first' });
 });

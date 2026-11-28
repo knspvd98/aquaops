@@ -1,5 +1,5 @@
 const express = require('express');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, timingSafeEqual } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const multer = require('multer');
@@ -29,7 +29,8 @@ const { registerWorkflowQueue } = require('./domains/workflow-queue');
 function createApp(options = {}) {
   const db = options.db || openDatabase(options.databasePath);
   const app = express();
-  const origins = allowedOrigins();
+  const localKey = options.desktopKey ? Buffer.from(options.desktopKey) : null;
+  const origins = localKey ? new Set(['null']) : allowedOrigins();
   const attachmentDirectory = path.resolve(
     options.attachmentPath || process.env.AQUAOPS_ATTACHMENT_PATH || path.join(path.dirname(db.name), 'attachments')
   );
@@ -43,12 +44,6 @@ function createApp(options = {}) {
 
   app.disable('x-powered-by');
   app.set('trust proxy', process.env.AQUAOPS_TRUST_PROXY === 'true' ? 1 : false);
-  const standardJsonParser = express.json({ limit: '256kb', strict: true });
-  app.use((req, res, next) => {
-    if (req.path === '/api/gis/import' || req.path === '/api/gis/import/preview') return next();
-    return standardJsonParser(req, res, next);
-  });
-
   app.use((req, res, next) => {
     const incomingRequestId = String(req.get('X-Request-ID') || '');
     req.requestId = /^[A-Za-z0-9._:-]{8,120}$/.test(incomingRequestId) ? incomingRequestId : randomUUID();
@@ -78,7 +73,10 @@ function createApp(options = {}) {
     if (origin && origins.has(origin)) {
       res.set('Access-Control-Allow-Origin', origin);
       res.set('Vary', 'Origin');
-      res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key, X-Request-ID');
+      res.set('Access-Control-Allow-Headers', [
+        'Authorization', 'Content-Type', 'Idempotency-Key', 'X-Request-ID',
+        ...(localKey ? ['X-AquaOps-Local-Key'] : [])
+      ].join(', '));
       res.set('Access-Control-Expose-Headers', 'Idempotent-Replay, X-Request-ID');
       res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
@@ -86,14 +84,25 @@ function createApp(options = {}) {
       if (origin && !origins.has(origin)) return res.sendStatus(403);
       return res.sendStatus(204);
     }
+    if (localKey) {
+      const candidate = Buffer.from(req.get('X-AquaOps-Local-Key') || '');
+      if ((origin && !origins.has(origin)) || candidate.length !== localKey.length ||
+          !timingSafeEqual(candidate, localKey)) return res.sendStatus(403);
+    }
     next();
+  });
+
+  const standardJsonParser = express.json({ limit: '256kb', strict: true });
+  app.use((req, res, next) => {
+    if (req.path === '/api/gis/import' || req.path === '/api/gis/import/preview') return next();
+    return standardJsonParser(req, res, next);
   });
 
   const ctx = createContext(db, { attachmentDirectory, attachmentUpload });
 
   ctx.integrationKey = resolveIntegrationKey(db);
 
-  registerAuthRoutes(app, ctx);
+  registerAuthRoutes(app, ctx, options.organizationSignup);
   registerNotificationRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
   registerCategoryAndAuditRoutes(app, ctx);

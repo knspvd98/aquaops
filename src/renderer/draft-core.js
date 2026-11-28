@@ -1,11 +1,12 @@
 const DRAFT_TTL_MS = 24 * 3_600_000;
 const STORAGE_PREFIX = 'aquaops.intake.v3:';
 
-function scopeIdFor(session) {
+export function scopeIdFor(session) {
   const orgId = String(session?.organization?.id || 'demo').replace(/[^A-Za-z0-9._-]/g, '_');
   const userId = String(session?.user?.id || '').replace(/[^A-Za-z0-9._-]/g, '_');
   if (!userId) return '';
-  return `${orgId}:${userId}`;
+  const target = session?.connectionId ? session.connectionId + '.' : '';
+  return `${target}${orgId}:${userId}`;
 }
 
 function browserStorageKey(scope, key = 'work-order') {

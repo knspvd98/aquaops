@@ -897,20 +897,20 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
         inc.reference AS linked_inc_ref, inc.status AS linked_inc_status,
         outg.title AS linked_outage_title, outg.status AS linked_outage_status, outg.estimated_restore_at AS linked_outage_eta
       FROM comm_threads t
-      LEFT JOIN users staff ON staff.id = t.assigned_staff_id
+      LEFT JOIN users staff ON staff.id = t.assigned_staff_id AND staff.organization_id = t.organization_id
       LEFT JOIN comm_messages lm ON lm.id = (
         SELECT m2.id FROM comm_messages m2 WHERE m2.thread_id = t.id ORDER BY m2.created_at DESC LIMIT 1
       )
-      LEFT JOIN work_orders wo ON wo.id = t.linked_work_order_id
-      LEFT JOIN incidents inc ON inc.id = t.linked_incident_id
-      LEFT JOIN outages outg ON outg.id = t.linked_outage_id
+      LEFT JOIN work_orders wo ON wo.id = t.linked_work_order_id AND wo.organization_id = t.organization_id
+      LEFT JOIN incidents inc ON inc.id = t.linked_incident_id AND inc.organization_id = t.organization_id
+      LEFT JOIN outages outg ON outg.id = t.linked_outage_id AND outg.organization_id = t.organization_id
       WHERE t.organization_id = ?
       ORDER BY t.unread_count DESC, t.last_message_at DESC
       LIMIT 300
     `).all(req.user.organization_id);
 
     const filtered = rows.filter((r) => {
-      if (channel && channel !== 'all' && r.channel !== channel) return false;
+      if (channel && channel !== 'all' && (getExternalThreadProvider(r) || r.channel) !== channel) return false;
       if (status && status !== 'all' && r.status !== status) return false;
       if (q && ![r.participant_name, r.participant_address, r.participant_phone, r.last_message_body, r.linked_wo_ref, r.linked_inc_ref]
         .some((v) => String(v || '').toLowerCase().includes(q))) return false;
@@ -1133,6 +1133,15 @@ function registerTelegramAndCommunicationRoutes(app, ctx, options = {}) {
     const linkedWorkOrderId = body.linkedWorkOrderId !== undefined ? (validate.optionalText(body.linkedWorkOrderId, 80) || null) : existing.linked_work_order_id;
     const linkedIncidentId = body.linkedIncidentId !== undefined ? (validate.optionalText(body.linkedIncidentId, 80) || null) : existing.linked_incident_id;
     const linkedOutageId = body.linkedOutageId !== undefined ? (validate.optionalText(body.linkedOutageId, 80) || null) : existing.linked_outage_id;
+    const orgId = req.user.organization_id;
+    for (const [field, table, id] of [
+      ['assignedStaffId', 'users', assignedStaffId], ['linkedWorkOrderId', 'work_orders', linkedWorkOrderId],
+      ['linkedIncidentId', 'incidents', linkedIncidentId], ['linkedOutageId', 'outages', linkedOutageId]
+    ]) {
+      if (body[field] !== undefined && id && !db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND organization_id = ?`).get(id, orgId)) {
+        return res.status(404).json({ error: 'Linked record not found.' });
+      }
+    }
     const now = new Date().toISOString();
 
     db.prepare(`

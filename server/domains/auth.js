@@ -7,8 +7,17 @@ const { hashPassword, verifyPassword } = require('../security');
 const serialize = require('../serializers');
 const validate = require('../validation');
 
-function registerAuthRoutes(app, ctx) {
+const { version } = require('../package.json');
+
+function registerAuthRoutes(app, ctx, policy) {
   const { db, authLimiter, authenticate, createSessionForUser, organizationPayload } = ctx;
+
+  const configuredSignup = process.env.AQUAOPS_ALLOW_ORG_SIGNUP;
+  const signup = policy || (configuredSignup === 'true' ? 'open' : configuredSignup === 'false' ? 'disabled' : 'first');
+  const hasUsers = db.prepare('SELECT 1 FROM users LIMIT 1');
+  const signupAllowed = () => signup === 'open' || (signup === 'first' && !hasUsers.get());
+
+  app.get('/api/onboarding/status', (_req, res) => res.json({ allowed: signupAllowed() }));
 
   app.get('/health', (_req, res) => {
     const migration = db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get();
@@ -16,6 +25,8 @@ function registerAuthRoutes(app, ctx) {
     res.json({
       status: 'ok',
       storage: 'sqlite',
+      apiVersion: 1,
+      version,
       schemaVersion: Number(migration.version || 0),
       uptimeSeconds: Math.round(process.uptime()),
       time: new Date().toISOString()
@@ -35,7 +46,7 @@ function registerAuthRoutes(app, ctx) {
 
   app.post('/api/onboarding/organizations', authLimiter, (req, res, next) => {
     try {
-      if (process.env.AQUAOPS_ALLOW_ORG_SIGNUP === 'false') {
+      if (!signupAllowed()) {
         return res.status(403).json({ error: 'New organization sign-up is disabled.' });
       }
       const name = validate.text(req.body.organizationName, 'Organization name', 2, 120);
@@ -96,6 +107,9 @@ function registerAuthRoutes(app, ctx) {
       const enabledChannels = Array.isArray(setup.enabledChannels) ? setup.enabledChannels : null;
 
       db.transaction(() => {
+        if (!signupAllowed()) {
+          throw Object.assign(new Error('New organization sign-up is disabled.'), { httpStatus: 403 });
+        }
         db.prepare(`
           INSERT INTO organizations (id, name, slug, status, plan, created_at, updated_at)
           VALUES (?, ?, ?, 'active', 'trial', ?, ?)
@@ -185,7 +199,7 @@ function registerAuthRoutes(app, ctx) {
 
         // Communication providers (phone & mobile_app on by default; telegram/email/webhook off unless opted in)
         ensureDefaultProviders(db, organizationId, enabledChannels);
-      })();
+      }).immediate();
       const user = db.prepare(`
         SELECT users.*, organizations.name AS organization_name,
           organizations.slug AS organization_slug, organizations.status AS organization_status,

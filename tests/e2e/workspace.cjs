@@ -17,7 +17,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
   let browser;
   async function start() {
     server = spawn(process.execPath, [path.resolve(__dirname, '../../server/workspace.js')], {
-      env: { ...process.env, AQUAOPS_WORKSPACE_DIR: directory, AQUAOPS_WORKSPACE_PORT: String(port) },
+      env: { ...process.env, AQUAOPS_WORKSPACE_DIR: directory, AQUAOPS_WORKSPACE_PORT: String(port), AQUAOPS_ALLOW_ORG_SIGNUP: 'true' },
       stdio: ['ignore', 'pipe', 'inherit']
     });
     // Wait for this process to bind the port before making requests.
@@ -53,7 +53,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
       longitude: '-123.1'
     };
     async function onboard(details, units, addressFormat) {
-      await page.getByRole('button', { name: 'Create organization workspace' }).click();
+      await page.getByRole('button', { name: 'Create organization' }).click();
       const form = page.locator('#organization-form');
       await form.locator('summary').click();
       for (const [name, value] of Object.entries(details)) {
@@ -73,7 +73,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     const admin = () => page.locator('#admin-nav').click();
     const signOut = async () => {
       await page.locator('#auth-action').click();
-      await page.getByRole('button', { name: 'Create organization workspace' }).waitFor();
+      await page.getByRole('button', { name: 'Create organization' }).waitFor();
       assert.equal(await page.evaluate(() => sessionStorage.getItem('aquaops.deployment.session')), null);
     };
     await onboard(first, 'metric', 'street_first');

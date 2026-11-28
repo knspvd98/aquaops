@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, safeStorage, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, session, shell, utilityProcess } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createMainDraftStore } = require('./draft-store');
+const { createLocalWorkspace } = require('./local-workspace');
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const distIndexPath = path.join(__dirname, '../../dist/index.html');
@@ -76,14 +77,25 @@ function createWindow() {
   }
 }
 
+const hasInstanceLock = !app.isPackaged || app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.quit();
+
+app.on('second-instance', () => {
+  const window = BrowserWindow.getAllWindows()[0];
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.focus();
+});
+
 app.whenReady().then(() => {
+  if (!hasInstanceLock) return;
   const trustedRenderer = (webContents) => isTrustedAppUrl(webContents?.getURL() || '');
   const draftStore = createMainDraftStore({
     baseDir: path.join(app.getPath('userData'), 'drafts'),
     safeStorage
   });
   const requireTrustedSender = (event) => {
-    if (!isTrustedAppUrl(event.senderFrame?.url || event.sender?.getURL() || '')) {
+    if (!event.senderFrame || event.senderFrame.parent || !isTrustedAppUrl(event.senderFrame.url)) {
       throw new Error('Untrusted renderer origin.');
     }
   };
@@ -104,6 +116,37 @@ app.whenReady().then(() => {
     return draftStore.clearScope(scope);
   });
 
+  if (app.isPackaged) {
+    const workspace = createLocalWorkspace({
+      directory: app.getPath('userData'),
+      workerPath: path.join(process.resourcesPath, 'server', 'desktop-worker.js'),
+      fork: (...args) => utilityProcess.fork(...args),
+      forcedUrl: process.env.AQUAOPS_DESKTOP_API_URL
+    });
+    for (const method of ['current', 'list', 'test', 'select']) {
+      ipcMain.handle('aquaops:workspace:' + method, async (event, input) => {
+        requireTrustedSender(event);
+        try {
+          return { value: await workspace[method](input) };
+        } catch (error) {
+          const code = /^[A-Z0-9_]+$/.test(error.message) ? error.message : 'WORKSPACE_START_FAILED';
+          return { error: code };
+        }
+      });
+    }
+    let shutdown;
+    let stopped = false;
+    app.on('before-quit', (event) => {
+      if (stopped) return;
+      event.preventDefault();
+      shutdown ||= workspace.stop().catch(() => {}).finally(() => {
+        stopped = true;
+        app.quit();
+      });
+    });
+  } else {
+    ipcMain.handle('aquaops:workspace:current', () => ({ value: null }));
+  }
   session.defaultSession.setPermissionCheckHandler((webContents, permission) =>
     permission === 'geolocation' && trustedRenderer(webContents));
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) =>

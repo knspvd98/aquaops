@@ -1,4 +1,7 @@
-import { formatRelativeTime } from './domain.js';
+import { formatRelativeTime, STATUS_LABELS } from './domain.js';
+import { formatQuantity } from '../../server/lib/regional.mjs';
+import { appConfig } from './config.js';
+import { iconSvg } from './icons.js';
 import { t, getLang } from './i18n.js';
 import {
   createRequestFromCommThread,
@@ -28,14 +31,26 @@ export const commCenterMarkup = `
           <button type="button" class="button button--ghost button--sm" id="comm-tg-flush" hidden data-i18n="comm.flushOutbox">Retry outbox</button>
         </div>
       </div>
-      <div class="comm-channel-tabs" role="tablist" aria-label="Channel filter">
-        <button type="button" class="is-active" data-comm-channel="all" data-i18n="comm.channel.all">All</button>
-        <button type="button" data-comm-channel="telegram">Telegram</button>
-        <button type="button" data-comm-channel="mobile" data-i18n="comm.channel.mobile">Mobile</button>
-        <button type="button" data-comm-channel="phone" data-i18n="comm.channel.phone">Phone</button>
-      </div>
       <div class="comm-search-wrap">
-        <input id="comm-search" type="search" data-i18n-placeholder="comm.searchPlaceholder" placeholder="Search resident, address, message…" aria-label="Search conversations" />
+        <input id="comm-search" type="search" data-i18n-placeholder="comm.searchPlaceholder" placeholder="Search resident, address, message…" data-i18n-aria-label="comm.searchLabel" aria-label="Search conversations" />
+        <div class="comm-filters">
+          <select id="comm-channel" data-i18n-aria-label="comm.channelFilter" aria-label="Channel">
+            <option value="all" data-i18n="comm.allChannels">All channels</option>
+            <option value="telegram">Telegram</option>
+            <option value="mobile" data-i18n="comm.channel.mobile">Mobile</option>
+            <option value="phone" data-i18n="comm.channel.phone">Phone</option>
+            <option value="email" data-i18n="comm.channel.email">Email</option>
+            <option value="external_crm" data-i18n="comm.channel.crm">External CRM</option>
+            <option value="webhook" data-i18n="comm.channel.webhook">Webhook</option>
+          </select>
+          <select id="comm-status-filter" data-i18n-aria-label="comm.statusFilter" aria-label="Status">
+            <option value="all" data-i18n="comm.allStatuses">All statuses</option>
+            <option value="open" data-i18n="comm.open">Open</option>
+            <option value="pending" data-i18n="comm.pending">Pending</option>
+            <option value="resolved" data-i18n="comm.resolved">Resolved</option>
+            <option value="closed" data-i18n="comm.closed">Closed</option>
+          </select>
+        </div>
       </div>
       <div class="comm-thread-list" id="comm-thread-list"></div>
     </aside>
@@ -43,25 +58,26 @@ export const commCenterMarkup = `
     <section class="panel comm-main">
       <header class="comm-main__head">
         <div style="min-width:0">
-          <div class="comm-main__badges" id="comm-head-badges"></div>
           <h3 id="comm-head-title" data-i18n="comm.noThread">Select a conversation</h3>
           <p id="comm-head-sub"></p>
+          <div class="comm-channel-label" id="comm-head-channel"></div>
         </div>
         <div class="inline-actions" id="comm-head-actions" hidden>
+          <button type="button" class="button button--secondary button--sm comm-context-toggle" id="comm-context-toggle" aria-controls="comm-context" aria-expanded="false" data-i18n="comm.contextTitle">Address and links</button>
           <button type="button" class="button button--ghost button--sm" id="comm-toggle-resolve"></button>
           <button type="button" class="button button--ghost button--sm" id="comm-toggle-block"></button>
         </div>
       </header>
-      <div class="comm-messages" id="comm-messages">
+      <div class="comm-messages" id="comm-messages" aria-live="polite">
         <div class="chat-placeholder"><strong data-i18n="comm.noThread">Select a conversation thread to inspect resident context and respond.</strong></div>
       </div>
       <form class="comm-composer" id="comm-composer" hidden>
-        <div class="comm-composer__mode">
+        <div class="comm-composer__mode" role="group" data-i18n-aria-label="comm.visibility" aria-label="Message visibility">
           <label><input type="radio" name="visibility" value="external" checked /><span data-i18n="comm.externalReply">External reply (resident)</span></label>
           <label><input type="radio" name="visibility" value="internal" /><span data-i18n="comm.internalNote">Internal note (staff only)</span></label>
         </div>
         <div class="comm-composer__row">
-          <textarea name="body" rows="2" maxlength="2000" data-i18n-placeholder="comm.composerPlaceholder" placeholder="Write reply or internal dispatcher note…" required></textarea>
+          <textarea name="body" rows="2" maxlength="2000" data-i18n-placeholder="comm.composerPlaceholder" placeholder="Write reply or internal dispatcher note…" aria-label="Message" data-i18n-aria-label="comm.message" required></textarea>
           <button type="submit" class="button button--primary" data-i18n="comm.send">Send</button>
         </div>
       </form>
@@ -69,7 +85,7 @@ export const commCenterMarkup = `
 
     <aside class="panel comm-context" id="comm-context">
       <div class="comm-context__head">
-        <h4 data-i18n="comm.contextTitle">360° Operational Context</h4>
+        <h4 data-i18n="comm.contextTitle">Address and links</h4>
         <span class="mono" id="comm-ctx-district"></span>
       </div>
       <div id="comm-ctx-body" class="comm-context__body">
@@ -85,44 +101,65 @@ function esc(str) {
   return s.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
-function deliveryLabel(msg) {
+function channelIdentity(thread, ru) {
+  switch (thread.externalProvider || thread.channel) {
+    case 'telegram': return ['telegram', 'Telegram'];
+    case 'mobile': return ['mobile', ru ? 'Приложение жителя' : 'Resident app'];
+    case 'phone': return ['phone', ru ? 'Телефон' : 'Phone'];
+    case 'email': return ['mail', ru ? 'Эл. почта' : 'Email'];
+    case 'external_crm': return ['link', ru ? 'Внешняя CRM' : 'External CRM'];
+    case 'webhook': return ['link', ru ? 'Внешняя система' : 'External system'];
+    case 'work_order': return ['workOrders', ru ? 'Наряд' : 'Work order'];
+    case 'incident': return ['incidents', ru ? 'Инцидент' : 'Incident'];
+    default: return ['messages', ru ? 'Служебный чат' : 'Staff conversation'];
+  }
+}
+
+function formatTime(iso) {
+  if (!iso) return getLang() === 'ru' ? 'уточняется' : 'to be confirmed';
+  return new Intl.DateTimeFormat(getLang(), {
+    timeZone: appConfig.timezone, dateStyle: 'medium', timeStyle: 'short'
+  }).format(new Date(iso));
+}
+
+function deliveryLabel(msg, thread) {
   const phase = msg.deliveryPhase || msg.deliveryStatus || '';
   const ru = getLang() === 'ru';
   const map = ru
     ? {
-        received: 'получено',
+        received: '',
         queued: 'в очереди отправки',
         sending: 'отправляется…',
         retry_scheduled: `повтор (попытка ${msg.attemptCount || 1})`,
-        sent_at_least_once: 'отправлено в Telegram (at-least-once)',
+        sent_at_least_once: thread?.channel === 'telegram' ? 'принято Telegram' : 'принято внешней системой',
         sent: 'отправлено',
         delivered: 'доставлено',
         delivered_in_app: 'доставлено в приложение жителя',
         demo_simulated: 'демо-доставка',
         local_only: 'сохранено локально (бот не подключён)',
         logged_manual: 'зафиксировано в журнале',
-        internal_only: 'только персонал',
+        internal_only: '',
         failed: 'ошибка доставки'
       }
     : {
-        received: 'received',
+        received: '',
         queued: 'queued for delivery',
         sending: 'sending…',
         retry_scheduled: `retry scheduled (attempt ${msg.attemptCount || 1})`,
-        sent_at_least_once: 'sent via Telegram (at-least-once)',
+        sent_at_least_once: thread?.channel === 'telegram' ? 'accepted by Telegram' : 'accepted by provider',
         sent: 'sent',
         delivered: 'delivered',
         delivered_in_app: 'delivered to resident app',
         demo_simulated: 'demo simulated',
         local_only: 'queued locally (bot not connected)',
         logged_manual: 'logged by dispatcher',
-        internal_only: 'staff internal',
+        internal_only: '',
         failed: 'delivery failed'
       };
-  return map[phase] || phase;
+  return map[phase] ?? '';
 }
 
-export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWorkspace }) {
+export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncident, onOpenOutage, onRefreshWorkspace }) {
   const listEl = section.querySelector('#comm-thread-list');
   const msgsEl = section.querySelector('#comm-messages');
   const tgStatusEl = section.querySelector('#comm-tg-status');
@@ -131,7 +168,11 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
   const tgFlushBtn = section.querySelector('#comm-tg-flush');
   const searchEl = section.querySelector('#comm-search');
   const composer = section.querySelector('#comm-composer');
-  const headBadges = section.querySelector('#comm-head-badges');
+  const headChannel = section.querySelector('#comm-head-channel');
+  const statusFilter = section.querySelector('#comm-status-filter');
+  const channelFilter = section.querySelector('#comm-channel');
+  const contextToggle = section.querySelector('#comm-context-toggle');
+  const shell = section.querySelector('#comm-shell');
   const headTitle = section.querySelector('#comm-head-title');
   const headSub = section.querySelector('#comm-head-sub');
   const headActions = section.querySelector('#comm-head-actions');
@@ -140,7 +181,20 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
   const ctxBody = section.querySelector('#comm-ctx-body');
   const ctxDistrict = section.querySelector('#comm-ctx-district');
 
-  let channel = 'all';
+  let listRun = 0;
+  let selectionRun = 0;
+  let searchTimer;
+  const messageDrafts = new Map();
+  const bodyInput = composer.elements.body;
+  const sendButton = composer.querySelector('[type=submit]');
+
+  function paintComposer() {
+    const internal = composer.elements.visibility.value === 'internal';
+    composer.classList.toggle('is-internal', internal);
+    sendButton.textContent = t(internal ? 'comm.saveNote' : 'comm.sendReply');
+    bodyInput.placeholder = t(internal ? 'comm.notePlaceholder' : 'comm.replyPlaceholder');
+  }
+
   let threads = [];
   let telegramInfo = null;
   let selectedId = '';
@@ -152,18 +206,19 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
   }
 
   async function loadThreads() {
+    const run = ++listRun;
     try {
-      const payload = await getCommThreads({ channel, q: searchEl.value.trim() });
+      const payload = await getCommThreads({
+        channel: channelFilter.value, status: statusFilter.value, q: searchEl.value.trim()
+      });
+      if (run !== listRun) return;
       threads = payload.threads || [];
       telegramInfo = payload.telegram || null;
       renderTelegramBadge();
-      if (!selectedId && threads.length) selectedId = threads[0].id;
-      if (selectedId && !threads.some((thr) => thr.id === selectedId)) {
-        selectedId = threads[0]?.id || '';
-      }
-      renderThreadList();
-      if (selectedId) await selectThread(selectedId, false);
+      const nextId = threads.some((thr) => thr.id === selectedId) ? selectedId : threads[0]?.id || '';
+      await selectThread(nextId);
     } catch (err) {
+      if (run !== listRun) return;
       onToast?.(err.message || t('comm.loadError', 'Could not load communication threads.'), true);
     }
   }
@@ -177,14 +232,14 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
       ? {
           connected: `Telegram: @${telegramInfo.botUsername || 'bot'} (${mode === 'polling' ? 'опрос активен' : 'webhook активен'})`,
           degraded: `Telegram: сбой (${telegramInfo.lastError || 'проверьте сеть'})`,
-          demo: `Telegram: Демо (@${telegramInfo.botUsername || 'rudny_ads_bot'})`,
+          demo: `Telegram: Демо (@${telegramInfo.botUsername || 'bot'})`,
           disconnected: 'Telegram: отключён (нет токена)',
           disabled: 'Telegram: выключен'
         }
       : {
           connected: `Telegram: @${telegramInfo.botUsername || 'bot'} (${mode === 'polling' ? 'polling live' : 'webhook live'})`,
           degraded: `Telegram: degraded (${telegramInfo.lastError || 'check network'})`,
-          demo: `Telegram: Demo (@${telegramInfo.botUsername || 'rudny_ads_bot'})`,
+          demo: `Telegram: Demo (@${telegramInfo.botUsername || 'bot'})`,
           disconnected: 'Telegram: disconnected (no token)',
           disabled: 'Telegram: disabled'
         };
@@ -208,44 +263,58 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
       listEl.innerHTML = `<div class="empty-state" style="display:block;padding:24px 12px"><strong>${esc(ru ? 'Диалоги не найдены' : 'No threads found')}</strong><p>${esc(ru ? 'Входящие обращения из Telegram, мобильного приложения и по телефону появятся здесь.' : 'Incoming Telegram, mobile app, and phone conversations appear here.')}</p></div>`;
       return;
     }
-    listEl.innerHTML = threads.map((thr) => `
-      <button type="button" class="comm-thread-item ${thr.id === selectedId ? 'is-selected' : ''} ${thr.unreadCount > 0 ? 'has-unread' : ''}" data-thread-id="${esc(thr.id)}">
-        <div class="comm-thread-item__top">
-          <span class="badge badge--channel-${esc(thr.channel)}">${esc(thr.channel.toUpperCase())}</span>
-          <time>${esc(formatRelativeTime(thr.lastMessageAt, Date.now(), getLang()))}</time>
-        </div>
-        <div class="comm-thread-item__name">
-          <strong>${esc(thr.participantName)}</strong>
-          ${thr.unreadCount > 0 ? `<span class="comm-unread-pill">${thr.unreadCount}</span>` : ''}
-        </div>
-        <div class="comm-thread-item__addr">${esc(thr.participantAddress || (ru ? 'Адрес не указан' : 'No address linked'))}</div>
-        <div class="comm-thread-item__preview">${esc(thr.lastMessagePreview || '')}</div>
-        <div class="comm-thread-item__links">
-          ${thr.linkedOutage ? `<span class="mini-tag mini-tag--danger">${esc(ru ? 'Привязан к отключению' : 'Outage linked')}</span>` : ''}
-          ${thr.linkedWorkOrder ? `<span class="mini-tag mini-tag--info">${esc(thr.linkedWorkOrder.reference)}</span>` : ''}
-          ${thr.supportThreadId ? `<span class="mini-tag">${esc(ru ? 'Чат приложения' : 'Resident App')}</span>` : ''}
-          ${thr.blocked ? `<span class="mini-tag">${esc(ru ? 'Заблокирован' : 'Blocked')}</span>` : ''}
-        </div>
-      </button>
-    `).join('');
-
+    listEl.innerHTML = threads.map((thr) => {
+      const [icon, channel] = channelIdentity(thr, ru);
+      const unread = thr.unreadCount > 0;
+      return `
+        <button type="button" class="comm-thread-item ${thr.id === selectedId ? 'is-selected' : ''} ${unread ? 'has-unread' : ''}"
+          data-thread-id="${esc(thr.id)}" aria-pressed="${thr.id === selectedId}">
+          <span class="comm-thread-item__name">
+            <strong>${esc(thr.participantName)}</strong>
+            <time datetime="${esc(thr.lastMessageAt)}">${esc(formatRelativeTime(thr.lastMessageAt, Date.now(), getLang()))}</time>
+          </span>
+          <span class="comm-thread-item__preview">${esc(thr.lastMessagePreview || '')}</span>
+          <span class="comm-thread-item__metadata">
+            <span class="comm-channel-label">${iconSvg(icon, 14)}${esc(channel)}${thr.participantAddress ? ` <span>· ${esc(thr.participantAddress)}</span>` : ''}</span>
+            ${unread ? `<span class="comm-unread" title="${esc(t('comm.unread'))}">${thr.unreadCount}</span>` : ''}
+          </span>
+        </button>
+      `;
+    }).join('');
     listEl.querySelectorAll('[data-thread-id]').forEach((btn) => {
-      btn.addEventListener('click', () => selectThread(btn.dataset.threadId, true));
+      btn.addEventListener('click', () => selectThread(btn.dataset.threadId));
     });
   }
 
-  async function selectThread(id, reloadList = false) {
+  async function selectThread(id) {
+    const run = ++selectionRun;
     const ru = getLang() === 'ru';
+    if (selectedId !== id) {
+      if (selectedId && bodyInput.value.trim()) {
+        messageDrafts.set(selectedId, { body: bodyInput.value, visibility: composer.elements.visibility.value });
+      }
+      const draft = messageDrafts.get(id);
+      bodyInput.value = draft?.body || '';
+      composer.elements.visibility.value = draft?.visibility || 'external';
+      msgsEl.replaceChildren();
+      ctxBody.replaceChildren();
+      paintComposer();
+    }
     selectedId = id;
-    if (reloadList) renderThreadList();
+    renderThreadList();
     const thr = threads.find((item) => item.id === id);
-    if (!thr) return;
-    headBadges.innerHTML = `
-      <span class="badge badge--channel-${esc(thr.channel)}">${esc((thr.externalProvider || thr.channel).toUpperCase())}</span>
-      <span class="badge">${esc(thr.status)}</span>
-      ${thr.supportThreadId ? `<span class="badge">${esc(ru ? 'Мобильное приложение' : 'Mobile App Sync')}</span>` : ''}
-      ${thr.blocked ? `<span class="badge badge--danger">${esc(ru ? 'Заблокирован' : 'Blocked')}</span>` : ''}
-    `;
+    if (!thr) {
+      headTitle.textContent = t('comm.noThread');
+      headSub.textContent = '';
+      headChannel.replaceChildren();
+      headActions.hidden = true;
+      composer.hidden = true;
+      ctxDistrict.textContent = '';
+      return;
+    }
+    const [icon, channel] = channelIdentity(thr, ru);
+    headChannel.innerHTML = iconSvg(icon, 14) + esc(channel) + ' · ' +
+      esc(t('comm.' + thr.status)) + (thr.blocked ? ' · ' + esc(t('comm.blocked')) : '');
     headTitle.textContent = thr.participantName;
     headSub.textContent = [thr.participantAddress, thr.participantPhone].filter(Boolean).join(' · ') || (ru ? 'Телефон и адрес не указаны' : 'No phone/address recorded');
     headActions.hidden = false;
@@ -258,7 +327,9 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
     composer.hidden = false;
 
     try {
-      activeMessages = await getCommMessages(id);
+      const messages = await getCommMessages(id);
+      if (run !== selectionRun) return;
+      activeMessages = messages;
       renderMessages();
       await loadThreadContext(thr);
     } catch (err) {
@@ -268,7 +339,8 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
 
   function renderMessages() {
     const ru = getLang() === 'ru';
-    const provider = threads.find((thread) => thread.id === selectedId)?.externalProvider;
+    const thread = threads.find((item) => item.id === selectedId);
+    const provider = thread?.externalProvider;
     clearBlobUrls();
     if (!activeMessages.length) {
       msgsEl.innerHTML = `<div class="chat-placeholder"><strong>${esc(ru ? 'Сообщений пока нет' : 'No messages yet')}</strong></div>`;
@@ -278,18 +350,18 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
       <div class="comm-bubble comm-bubble--${esc(m.senderType)} ${m.visibility === 'internal' ? 'comm-bubble--internal' : ''}">
         <div class="comm-bubble__meta">
           <strong>${esc(m.senderName)}</strong>
-          ${m.visibility === 'internal' ? `<span class="mini-tag mini-tag--warn">${esc(ru ? 'ВНУТРЕННЯЯ ЗАМЕТКА' : 'INTERNAL NOTE')}</span>` : ''}
-          <time>${esc(formatRelativeTime(m.createdAt, Date.now(), getLang()))}</time>
+          ${m.visibility === 'internal' ? `<span class="comm-confidential">${iconSvg('admin', 13)}${esc(t('comm.noteShort'))}</span>` : ''}
+          <time datetime="${esc(m.createdAt)}" title="${esc(formatTime(m.createdAt))}">${esc(formatRelativeTime(m.createdAt, Date.now(), getLang()))}</time>
         </div>
         <div class="comm-bubble__body">${esc(m.body)}</div>
         ${(m.attachments || []).length ? `
           <div class="comm-attachments">
             ${m.attachments.map((a) => a.id && a.downloadStatus === 'ready'
               ? `<button type="button" class="text-button comm-att-btn" data-att-id="${esc(a.id)}" data-att-mime="${esc(a.mimeType || '')}" data-att-name="${esc(a.fileName || 'file')}">📎 ${esc(a.fileName || 'Attachment')} (${Math.max(1, Math.round((a.byteSize || 0) / 1024))} KB)</button>`
-              : `<span class="mini-tag">📎 ${esc(a.fileName || a.type || 'Attachment')} (${esc(a.downloadStatus || 'pending')})</span>`).join('')}
+              : `<span>${esc(a.fileName || t('comm.attachment'))} · ${esc(t('comm.attachmentWaiting'))}</span>`).join('')}
           </div>
         ` : ''}
-        <div class="comm-bubble__delivery">${esc(deliveryLabel(m))}${m.deliveryError ? ` · ${esc(m.deliveryError)}` : ''}
+        <div class="comm-bubble__delivery">${esc(deliveryLabel(m, thread))}${m.deliveryError ? ` · ${esc(m.deliveryError)}` : ''}
           ${provider && m.deliveryStatus === 'failed' ? ` <button type="button" class="text-button" data-delivery-retry="${esc(m.id)}">${esc(t('provider.retry', 'Retry delivery'))}</button>` : ''}
         </div>
       </div>
@@ -342,6 +414,7 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
     if (thr.participantAddress) {
       ctx = await getGisAddressContext({ address: thr.participantAddress }).catch(() => null);
     }
+    if (selectedId !== thr.id) return;
     if (ctx?.district) ctxDistrict.textContent = ctx.district;
     const activeOutages = ctx?.activeOutages || [];
     const bestOutage = activeOutages[0] || null;
@@ -366,31 +439,41 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
       ${ctx?.activeOutages?.length ? `
         <div class="comm-ctx-alert">
           <strong>${esc(ru ? 'Активное отключение по адресу' : 'Active Outage at Address')}</strong>
-          ${ctx.activeOutages.map((o) => `<div><b>${esc(o.title)}</b><br/><small>ETA: ${esc(o.estimatedRestoreAt ? new Date(o.estimatedRestoreAt).toLocaleString(ru ? 'ru-RU' : 'en-US') : (ru ? 'Уточняется' : 'TBD'))}</small>${o.waterTankerSchedule ? `<br/><small>${esc(ru ? 'Подвоз воды' : 'Water tanker')}: ${esc(o.waterTankerSchedule)}</small>` : ''}</div>`).join('')}
+          ${ctx.activeOutages.map((o) => `<div><b>${esc(o.title)}</b><br/><small>ETA: ${esc(o.estimatedRestoreAt ? formatTime(o.estimatedRestoreAt) : (ru ? 'Уточняется' : 'TBD'))}</small>${o.waterTankerSchedule ? `<br/><small>${esc(ru ? 'Подвоз воды' : 'Water tanker')}: ${esc(o.waterTankerSchedule)}</small>` : ''}</div>`).join('')}
         </div>
       ` : `<div class="comm-ctx-section"><strong>${esc(ru ? 'Проверка отключений' : 'Outage Check')}</strong><p class="muted-copy">${esc(ru ? 'Прямых активных отключений по этому дому не найдено.' : 'No active outage directly matched this building.')}</p></div>`}
       ${thr.linkedWorkOrder ? `
         <div class="comm-ctx-section">
           <strong>${esc(ru ? 'Связанный наряд' : 'Linked Work Order')}</strong>
-          <button type="button" class="text-button" id="comm-open-linked-wo">${esc(thr.linkedWorkOrder.reference)} (${esc(thr.linkedWorkOrder.status)}) →</button>
+          <button type="button" class="text-button" id="comm-open-linked-wo">${esc(thr.linkedWorkOrder.reference)} · ${esc(t('status.' + thr.linkedWorkOrder.status, STATUS_LABELS[thr.linkedWorkOrder.status]))}</button>
         </div>
       ` : ''}
+      ${thr.linkedIncident ? `<div class="comm-ctx-section"><strong>${esc(t('comm.linkedIncident'))}</strong>
+        <button type="button" class="text-button" id="comm-open-linked-incident">${esc(thr.linkedIncident.reference)}</button></div>` : ''}
+      ${thr.linkedOutage ? `<div class="comm-ctx-section"><strong>${esc(t('comm.linkedOutage'))}</strong>
+        <button type="button" class="text-button" id="comm-open-linked-outage">${esc(thr.linkedOutage.title)}</button></div>` : ''}
       ${ctx?.activeWorkOrders?.length ? `
         <div class="comm-ctx-section">
           <strong>${esc(ru ? `Активные наряды по дому (${ctx.activeWorkOrders.length})` : `Active Work at Building (${ctx.activeWorkOrders.length})`)}</strong>
-          <ul>${ctx.activeWorkOrders.slice(0, 4).map((w) => `<li><span class="mono">${esc(w.reference)}</span> · ${esc(w.category)} (${esc(w.status)})</li>`).join('')}</ul>
+          <ul>${ctx.activeWorkOrders.slice(0, 4).map((w) => `<li><button type="button" class="text-button" data-comm-case="${esc(w.id)}">${esc(w.reference)}</button> · ${esc(w.category)}</li>`).join('')}</ul>
         </div>
       ` : ''}
       ${ctx?.nearbyAssets?.length ? `
         <div class="comm-ctx-section">
           <strong>${esc(ru ? 'Ближайшие объекты сети' : 'Nearby Network Assets')}</strong>
-          <ul>${ctx.nearbyAssets.slice(0, 4).map((a) => `<li><span class="mono">${esc(a.code)}</span> ${esc(a.name)}${a.distanceMeters ? ` (${a.distanceMeters}m)` : ''}</li>`).join('')}</ul>
+          <ul>${ctx.nearbyAssets.slice(0, 4).map((a) => `<li><span class="mono">${esc(a.code)}</span> ${esc(a.name)}${a.distanceMeters ? ` (${esc(formatQuantity(a.distanceMeters, 'distance', appConfig.measurementSystem, getLang()))})` : ''}</li>`).join('')}</ul>
         </div>
       ` : ''}
     `;
 
     ctxBody.querySelector('#comm-open-linked-wo')?.addEventListener('click', () => {
       if (thr.linkedWorkOrder?.id) onOpenWorkOrder?.(thr.linkedWorkOrder.id);
+    });
+
+    ctxBody.querySelector('#comm-open-linked-incident')?.addEventListener('click', () => onOpenIncident?.(thr.linkedIncident.id));
+    ctxBody.querySelector('#comm-open-linked-outage')?.addEventListener('click', () => onOpenOutage?.(thr.linkedOutage.id));
+    ctxBody.querySelectorAll('[data-comm-case]').forEach((button) => {
+      button.addEventListener('click', () => onOpenWorkOrder?.(button.dataset.commCase));
     });
 
     ctxBody.querySelector('#comm-act-create-wo')?.addEventListener('click', async () => {
@@ -413,8 +496,11 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
 
     ctxBody.querySelector('#comm-act-link-outage')?.addEventListener('click', async () => {
       if (!bestOutage) return;
-      const eta = bestOutage.estimatedRestoreAt ? new Date(bestOutage.estimatedRestoreAt).toLocaleString('ru-RU') : 'по завершении работ';
-      const replyBody = `Ваш адрес (${thr.participantAddress || bestOutage.address}) относится к отключению «${bestOutage.title}». Ориентировочное восстановление: ${eta}.${bestOutage.waterTankerSchedule ? ` Подвоз воды: ${bestOutage.waterTankerSchedule}.` : ''}`;
+      const eta = formatTime(bestOutage.estimatedRestoreAt);
+      const address = thr.participantAddress || bestOutage.address;
+      const replyBody = ru
+        ? `Ваш адрес (${address}) относится к отключению «${bestOutage.title}». Ориентировочное восстановление: ${eta}.${bestOutage.waterTankerSchedule ? ` Подвоз воды: ${bestOutage.waterTankerSchedule}.` : ''}`
+        : `Your address (${address}) is affected by the ${bestOutage.title} outage. Estimated restoration: ${eta}.${bestOutage.waterTankerSchedule ? ` Water tanker: ${bestOutage.waterTankerSchedule}.` : ''}`;
       try {
         await linkOutageToCommThread(thr.id, { outageId: bestOutage.id, replyBody });
         onToast?.(ru ? 'Обращение привязано к отключению, ответ с ETA поставлен на отправку.' : 'Enquiry linked to outage and ETA reply dispatched.');
@@ -426,15 +512,19 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
     });
   }
 
-  section.querySelectorAll('[data-comm-channel]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      channel = btn.dataset.commChannel;
-      section.querySelectorAll('[data-comm-channel]').forEach((b) => b.classList.toggle('is-active', b === btn));
-      loadThreads();
-    });
+  channelFilter.addEventListener('change', loadThreads);
+  statusFilter.addEventListener('change', loadThreads);
+  searchEl.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    listRun += 1;
+    searchTimer = setTimeout(loadThreads, 160);
   });
-
-  searchEl.addEventListener('input', () => loadThreads());
+  composer.addEventListener('change', paintComposer);
+  contextToggle.addEventListener('click', () => {
+    const open = shell.classList.toggle('is-context-open');
+    contextToggle.setAttribute('aria-expanded', String(open));
+  });
+  paintComposer();
 
   tgSyncBtn.addEventListener('click', async () => {
     try {
@@ -477,13 +567,17 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onRefreshWo
     const body = String(fd.get('body') || '').trim();
     const visibility = fd.get('visibility') === 'internal' ? 'internal' : 'external';
     if (!body) return;
+    const sentFrom = selectedId;
+    sendButton.disabled = true;
     try {
-      await sendCommMessage(selectedId, { body, visibility });
-      composer.querySelector('[name=body]').value = '';
-      await selectThread(selectedId, true);
+      await sendCommMessage(sentFrom, { body, visibility });
+      messageDrafts.delete(sentFrom);
+      if (selectedId === sentFrom && bodyInput.value.trim() === body) bodyInput.value = '';
       await loadThreads();
     } catch (err) {
       onToast?.(err.message, true);
+    } finally {
+      sendButton.disabled = false;
     }
   });
 

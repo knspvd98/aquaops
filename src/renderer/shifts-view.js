@@ -1,5 +1,5 @@
-import { formatRelativeTime } from './domain.js';
-import { getLang } from './i18n.js';
+import { formatRelativeTime, PRIORITY_LABELS } from './domain.js';
+import { getLang, t } from './i18n.js';
 import {
   acknowledgeShiftHandover,
   exportShiftHandover,
@@ -13,12 +13,11 @@ export const shiftsViewMarkup = `
   <div class="shifts-shell" id="shifts-shell">
     <div class="shifts-banner panel" id="shifts-current-banner">
       <div>
-        <span class="eyebrow" id="shift-eyebrow">Active Duty Shift</span>
         <h2 id="shift-active-name">Loading active shift…</h2>
         <p id="shift-active-meta"></p>
       </div>
       <div class="inline-actions">
-        <span class="badge" id="shift-tz-badge">UTC</span>
+        <span class="muted-copy" id="shift-tz-badge"></span>
         <button type="button" class="button button--primary button--sm" id="shift-start-btn" data-i18n="shifts.startNew">Start new shift</button>
       </div>
     </div>
@@ -31,14 +30,14 @@ export const shiftsViewMarkup = `
       <button type="button" class="button button--primary button--sm" id="shift-ack-btn" data-i18n="shifts.acknowledge">Acknowledge handover</button>
     </div>
 
-    <div class="shifts-snapshot-grid" id="shifts-snapshot-kpis"></div>
+    <dl class="shifts-briefing-counts" id="shifts-snapshot-kpis"></dl>
 
     <div class="shifts-columns">
       <article class="panel shifts-form-panel">
         <div class="panel__header">
           <div>
             <h3 data-i18n="shifts.submitHandover">Submit shift handover</h3>
-            <p id="shift-form-sub">Auto-compiles active emergencies, outages, overdue SLA items, and unread chats into an immutable handover record.</p>
+            <p id="shift-form-sub">The current briefing is saved with your handover.</p>
           </div>
         </div>
         <form id="shift-handover-form" class="shifts-form">
@@ -67,8 +66,8 @@ export const shiftsViewMarkup = `
       <article class="panel shifts-live-items">
         <div class="panel__header">
           <div>
-            <h3 data-i18n="shifts.snapshot">Auto-compiled operational snapshot</h3>
-            <p id="shift-snap-sub">Live items automatically attached to this shift handover</p>
+            <h3 data-i18n="shifts.snapshot">Operational briefing</h3>
+            <p id="shift-snap-sub">Open records included in the handover</p>
           </div>
         </div>
         <div id="shifts-snapshot-details" class="shifts-snapshot-details"></div>
@@ -78,7 +77,7 @@ export const shiftsViewMarkup = `
     <article class="panel table-panel">
       <div class="table-heading">
         <strong data-i18n="shifts.history">Handover log</strong>
-        <span id="shift-history-sub">Audit-preserved shift handovers with CSV/JSON export</span>
+        <span id="shift-history-sub">Completed and pending handovers</span>
       </div>
       <div class="table-scroll">
         <table>
@@ -105,8 +104,7 @@ function esc(str) {
   return s.innerHTML;
 }
 
-export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatchers, getCurrentUser }) {
-  const eyebrowEl = section.querySelector('#shift-eyebrow');
+export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatchers, getCurrentUser, openRecord }) {
   const nameEl = section.querySelector('#shift-active-name');
   const metaEl = section.querySelector('#shift-active-meta');
   const tzBadge = section.querySelector('#shift-tz-badge');
@@ -129,10 +127,9 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
 
   async function refresh() {
     const ru = getLang() === 'ru';
-    eyebrowEl.textContent = ru ? 'Дежурная смена АДС' : 'Active Duty Shift';
     section.querySelector('#shift-form-sub').textContent = ru
-      ? 'Автоматически фиксирует активные аварии, отключения, просроченные SLA, ППР и непрочитанные чаты в неизменяемый акт приёма-сдачи.'
-      : 'Auto-compiles active emergencies, outages, overdue SLA items, PM tasks, and unread chats into an immutable handover record.';
+      ? 'Текущая сводка сохраняется вместе с передачей смены.'
+      : 'The current briefing is saved with your handover.';
     section.querySelector('#shift-incoming-label').textContent = ru
       ? 'Принимающий диспетчер (необязательно)'
       : 'Designated incoming dispatcher (optional)';
@@ -141,7 +138,7 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
       : 'Live unresolved operational work attached to this handover';
     section.querySelector('#shift-history-sub').textContent = ru
       ? 'Журнал смен с выгрузкой CSV/JSON'
-      : 'Audit-preserved shift handovers with CSV/JSON export';
+      : 'Completed and pending handovers';
     handoverForm.elements.outgoingNotes.placeholder = ru
       ? 'Опишите переключения задвижек, статус раскопок, давление в сети и график подвоза воды…'
       : 'Summarize valve operations, active excavation status, pressure observations, and water tanker schedules…';
@@ -158,8 +155,11 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
 
     const currentUser = getCurrentUser?.();
     const staffList = (getDispatchers?.() || []).filter((d) => d.id !== currentUser?.id);
+    const incoming = incomingSelect.value;
     incomingSelect.innerHTML = `<option value="">${esc(ru ? 'Любой уполномоченный диспетчер следующей смены' : 'Any authorized incoming dispatcher')}</option>` +
       staffList.map((d) => `<option value="${esc(d.id)}">${esc(d.displayName)} (${esc(d.role)})</option>`).join('');
+
+    if (staffList.some((staff) => staff.id === incoming)) incomingSelect.value = incoming;
 
     try {
       const [current, history] = await Promise.all([getCurrentShift(), getShiftHandovers()]);
@@ -180,8 +180,8 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
       } else {
         nameEl.textContent = ru ? 'Активная смена не открыта' : 'No active shift open';
         metaEl.textContent = ru
-          ? 'Чтение сводки не открывает смену автоматически. Нажмите «Открыть новую смену» или примите передачу предыдущей смены.'
-          : 'Reading operational status does not silently open a shift. Click "Start new shift" or acknowledge the pending handover.';
+          ? 'Откройте смену или примите передачу от предыдущего диспетчера.'
+          : 'Start a shift or accept the previous operator’s handover.';
         startBtn.className = 'button button--primary button--sm';
         submitBtn.disabled = true;
       }
@@ -201,58 +201,52 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
         pendingBanner.hidden = true;
       }
 
-      const cards = ru
-        ? [
-            ['Активные инциденты', c.activeIncidents || 0, c.activeIncidents > 0 ? 'danger' : ''],
-            ['Активные отключения', c.activeOutages || 0, c.activeOutages > 0 ? 'danger' : ''],
-            ['Плановые отключения', c.scheduledOutages ?? c.plannedOutages ?? 0, 'info'],
-            ['Просрочка восстановления', c.overdueRestorations || 0, c.overdueRestorations > 0 ? 'warn' : ''],
-            ['Открытые наряды', c.openWorkOrders || 0, ''],
-            ['Без бригады / В паузе', `${c.unassignedWorkOrders || 0} / ${c.onHoldWorkOrders || 0}`, (c.unassignedWorkOrders || c.onHoldWorkOrders) > 0 ? 'warn' : ''],
-            ['Непрочитанные чаты', c.unreadCommunications || 0, c.unreadCommunications > 0 ? 'info' : ''],
-            ['К выполнению ППР', c.duePmSchedules || 0, c.duePmSchedules > 0 ? 'warn' : '']
-          ]
-        : [
-            ['Active Incidents', c.activeIncidents || 0, c.activeIncidents > 0 ? 'danger' : ''],
-            ['Active Outages', c.activeOutages || 0, c.activeOutages > 0 ? 'danger' : ''],
-            ['Scheduled Outages', c.scheduledOutages ?? c.plannedOutages ?? 0, 'info'],
-            ['Overdue Restorations', c.overdueRestorations || 0, c.overdueRestorations > 0 ? 'warn' : ''],
-            ['Open Work Orders', c.openWorkOrders || 0, ''],
-            ['Unassigned / On Hold', `${c.unassignedWorkOrders || 0} / ${c.onHoldWorkOrders || 0}`, (c.unassignedWorkOrders || c.onHoldWorkOrders) > 0 ? 'warn' : ''],
-            ['Unread Comms', c.unreadCommunications || 0, c.unreadCommunications > 0 ? 'info' : ''],
-            ['Due PM Schedules', c.duePmSchedules || 0, c.duePmSchedules > 0 ? 'warn' : '']
-          ];
-      kpisEl.innerHTML = cards.map(([label, val, tone]) => `
-        <div class="shift-kpi ${tone ? `shift-kpi--${tone}` : ''}">
-          <span>${esc(label)}</span>
-          <strong>${esc(val)}</strong>
-        </div>
+      const metrics = [
+        [ru ? 'Аварии' : 'Active incidents', c.activeIncidents, 'is-urgent'],
+        [ru ? 'Активные отключения' : 'Active outages', c.activeOutages, ''],
+        [ru ? 'Просрочено восстановление' : 'Overdue restorations', c.overdueRestorations, 'is-overdue'],
+        [ru ? 'Просроченные наряды' : 'Overdue work orders', c.overdueWorkOrders, 'is-overdue'],
+        [ru ? 'Плановые отключения' : 'Scheduled outages', c.scheduledOutages ?? c.plannedOutages, ''],
+        [ru ? 'Открытые наряды' : 'Open work orders', c.openWorkOrders, ''],
+        [ru ? 'Без бригады / на паузе' : 'Unassigned / on hold', `${c.unassignedWorkOrders || 0} / ${c.onHoldWorkOrders || 0}`, ''],
+        [ru ? 'Ожидают приёмки' : 'Awaiting review', c.pendingSupervisorReviews, ''],
+        [ru ? 'Непрочитанные сообщения' : 'Unread messages', c.unreadCommunications, ''],
+        [ru ? 'К выполнению ППР' : 'Maintenance due', c.duePmSchedules, '']
+      ];
+      kpisEl.innerHTML = metrics.map(([label, value, tone]) => `
+        <div class="${value > 0 ? tone : ''}"><dt>${esc(label)}</dt><dd>${esc(value ?? 0)}</dd></div>
       `).join('');
 
+      const activeIncidents = snap.activeIncidents || [];
       const activeOutages = snap.activeOutages || [];
       const urgentWos = snap.urgentWorkOrders || [];
       const onHoldWos = snap.onHoldWorkOrders || [];
       const pendingRev = snap.pendingReviewWorkOrders || [];
       const duePms = snap.duePmSchedules || [];
+      const recordLink = (kind, id, label) => `<button type="button" class="text-button" data-shift-record="${kind}" data-shift-record-id="${esc(id)}">${esc(label)}</button>`;
       detailsEl.innerHTML = `
+        ${activeIncidents.length ? `<section class="shift-snap-block">
+          <h4>${ru ? 'Активные аварии' : 'Active incidents'}</h4>
+          <ul>${activeIncidents.slice(0, 10).map((i) => `<li>${recordLink('incident', i.id, i.reference)} · ${esc(i.title)} · ${esc(i.address)}</li>`).join('')}</ul>
+        </section>` : ''}
         <div class="shift-snap-block">
           <h4>${esc(ru ? `Активные и плановые отключения (${activeOutages.length})` : `Active & Planned Outages (${activeOutages.length})`)}</h4>
           ${activeOutages.length
-            ? `<ul>${activeOutages.map((o) => `<li><b>${esc(o.title)}</b> — ${esc(o.address)} <span class="badge">${esc(o.restoredAddresses || 0)}/${esc(o.totalAddresses || 0)}</span> <span class="badge">${esc(o.status)}</span></li>`).join('')}</ul>`
+            ? `<ul>${activeOutages.map((o) => `<li>${recordLink('outage', o.id, o.title)} · ${esc(o.address)} ${o.totalAddresses > 0 ? `· ${esc(o.restoredAddresses || 0)}/${esc(o.totalAddresses)} ${ru ? 'восстановлено' : 'restored'}` : ''}</li>`).join('')}</ul>`
             : `<p class="muted-copy">${esc(ru ? 'Активных отключений нет.' : 'No active outages at snapshot time.')}</p>`}
         </div>
         <div class="shift-snap-block">
           <h4>${esc(ru ? `Срочные / просроченные наряды (${urgentWos.length})` : `Urgent / Overdue Work Orders (${urgentWos.length})`)}</h4>
           ${urgentWos.length
-            ? `<ul>${urgentWos.map((w) => `<li><span class="mono">${esc(w.reference)}</span> ${esc(w.category)} · ${esc(w.address)} <span class="badge badge--${esc(w.priority)}">${esc(w.priority)}</span></li>`).join('')}</ul>`
+            ? `<ul>${urgentWos.map((w) => `<li>${recordLink('work', w.id, w.reference)} · ${esc(w.category)} · ${esc(w.address)} · ${esc(t('priority.' + w.priority, PRIORITY_LABELS[w.priority]))}</li>`).join('')}</ul>`
             : `<p class="muted-copy">${esc(ru ? 'Срочных незавершённых нарядов нет.' : 'No urgent or overdue work orders pending.')}</p>`}
         </div>
         ${(onHoldWos.length || pendingRev.length) ? `
           <div class="shift-snap-block">
             <h4>${esc(ru ? `Приостановлены (${onHoldWos.length}) / На контроле мастера (${pendingRev.length})` : `On Hold (${onHoldWos.length}) / Pending Review (${pendingRev.length})`)}</h4>
             <ul>
-              ${onHoldWos.slice(0, 5).map((w) => `<li><span class="mono">${esc(w.reference)}</span> · ${esc(w.hold_reason || 'hold')} — ${esc(w.address)}</li>`).join('')}
-              ${pendingRev.slice(0, 5).map((w) => `<li><span class="mono">${esc(w.reference)}</span> · ${esc(ru ? 'Ожидает приёмки' : 'Awaiting review')} — ${esc(w.address)}</li>`).join('')}
+              ${onHoldWos.slice(0, 5).map((w) => `<li>${recordLink('work', w.id, w.reference)} · ${esc(w.hold_reason || 'hold')} — ${esc(w.address)}</li>`).join('')}
+              ${pendingRev.slice(0, 5).map((w) => `<li>${recordLink('work', w.id, w.reference)} · ${esc(ru ? 'Ожидает приёмки' : 'Awaiting review')} — ${esc(w.address)}</li>`).join('')}
             </ul>
           </div>
         ` : ''}
@@ -274,13 +268,14 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
                 : (ru ? 'Ожидает приёмки' : 'Submitted');
             return `
               <tr>
-                <td><span class="mono">${esc(new Date(h.submittedAt).toLocaleString(ru ? 'ru-RU' : 'en-US'))}</span></td>
+                <td><span class="mono">${esc(new Intl.DateTimeFormat(getLang(), { timeZone: tz, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(h.submittedAt)))}</span></td>
                 <td>${esc(h.outgoingUserName || 'Dispatcher')}${h.incomingUserName ? `<br/><small>→ ${esc(h.incomingUserName)}</small>` : h.expectedIncomingUserName ? `<br/><small>→ ${esc(h.expectedIncomingUserName)} (${ru ? 'ожидается' : 'expected'})</small>` : ''}</td>
-                <td><span class="badge ${h.status === 'acknowledged' ? 'badge--good' : h.supersededAt ? '' : 'badge--warn'}">${esc(statusText)}</span></td>
+                <td>${esc(statusText)}</td>
                 <td><small>${hc.activeIncidents || 0} ${ru ? 'инц.' : 'inc'} · ${hc.activeOutages || 0} ${ru ? 'откл.' : 'out'} · ${hc.openWorkOrders || 0} ${ru ? 'нар.' : 'WO'} · ${hc.duePmSchedules || 0} ${ru ? 'ППР' : 'PM'}</small></td>
                 <td>
                   <div>${esc(h.outgoingNotes)}</div>
-                  ${(h.priorities || []).length ? `<small style="color:var(--muted)">${esc(ru ? 'Приоритеты' : 'Priorities')}: ${esc(h.priorities.join(' · '))}</small>` : ''}
+                  ${(h.priorities || []).length ? `<small class="muted-copy">${ru ? 'Приоритеты' : 'Priorities'} · ${esc(h.priorities.join(' · '))}</small>` : ''}
+                  ${h.pendingDecisions ? `<div class="muted-copy">${ru ? 'Ожидают решения' : 'Pending decisions'} · ${esc(h.pendingDecisions)}</div>` : ''}
                 </td>
                 <td>
                   <div class="inline-actions">
@@ -315,6 +310,11 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
       onToast?.(err.message || 'Could not load shift data.', true);
     }
   }
+
+  detailsEl.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-shift-record]');
+    if (button) openRecord?.(button.dataset.shiftRecord, button.dataset.shiftRecordId);
+  });
 
   handoverForm.addEventListener('submit', async (event) => {
     event.preventDefault();

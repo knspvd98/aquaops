@@ -1293,7 +1293,7 @@ export async function getCommThreads({ channel = 'all', status = 'all', q = '' }
   }
   const needle = q.toLowerCase();
   const threads = (demoState.commThreads || []).filter((t) =>
-    (channel === 'all' || t.channel === channel) &&
+    (channel === 'all' || (t.externalProvider || t.channel) === channel) &&
     (status === 'all' || t.status === status) &&
     (!needle || `${t.participantName} ${t.participantAddress} ${t.lastMessagePreview}`.toLowerCase().includes(needle))
   );

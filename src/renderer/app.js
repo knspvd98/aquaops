@@ -15,6 +15,7 @@ import {
   t
 } from './i18n.js';
 import { createDraftManager } from './draft-service.js';
+import { desktopConnectionMarkup, initializeDesktopConnection, mountDesktopConnection } from './desktop-connection.js';
 import { deskMarkup, mountDispatchDesk } from './dispatch-desk.js';
 import { incidentWorkspaceMarkup, mountIncidentWorkspace } from './incident-workspace.js';
 import { commCenterMarkup, mountCommCenter } from './comm-center.js';
@@ -411,7 +412,7 @@ function mountShell() {
               <article class="panel preference-section">
                 <div class="preference-section__header"><div><h3>Account</h3><p>Your signed-in identity and this workstation’s connection.</p></div><span class="setting-state" id="storage-state">Demo data active</span></div>
                 <dl class="account-details"><div><dt>Name</dt><dd id="settings-account-name">Demo Dispatcher</dd></div><div><dt>Role</dt><dd id="settings-account-role">Dispatcher</dd></div><div><dt>Workspace</dt><dd id="settings-account-workspace">Local demo</dd></div></dl>
-                <div class="inline-actions"><button class="button button--secondary" id="connect-button">Sign in to shared workspace</button><button class="button button--ghost" id="reset-demo-button">Reset demo data</button></div>
+                <div class="inline-actions"><button class="button button--secondary" id="connect-button">Sign in to shared workspace</button><button class="button button--ghost" id="reset-demo-button">Reset demo data</button><button class="button button--secondary" type="button" data-workspace-connection data-i18n="connection.settings" hidden>Workspace connection</button></div>
               </article>
               <article class="panel preference-section">
                 <div class="preference-section__header"><div><h3>Notifications</h3><p>Choose which operational updates appear in your account.</p></div></div>
@@ -486,48 +487,62 @@ function mountShell() {
     <section class="auth-gate" id="auth-gate" hidden aria-labelledby="auth-gate-title">
       <div class="auth-gate__brand"><span class="brand__mark" aria-hidden="true"><i></i><i></i></span><strong>AquaOps</strong></div>
       <form class="auth-card" id="login-page-form">
-        <div><span class="auth-card__label">Operations workspace</span><h1 id="auth-gate-title">Sign in to continue</h1><p>Use the staff account issued by your organization’s administrator.</p></div>
-        <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" required /></label>
-        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required minlength="12" /></label>
-        <p class="form-error" id="login-page-error" role="alert"></p>
-        <button type="submit" class="button button--primary">Sign in</button>
-        <div class="auth-card__divider"><span>New utility organization?</span></div>
-        <button type="button" class="button button--ghost" id="open-organization-onboarding">Create organization workspace</button>
+        <div><h1 id="auth-gate-title" data-i18n="connection.signIn">Sign in to AquaOps</h1><p data-sign-in-description data-i18n="connection.signInHelp">Use the account issued by your utility.</p></div>
+        <label class="field auth-sign-in-field"><span data-i18n="auth.email">Email</span><input name="email" type="email" autocomplete="username" required /></label>
+        <label class="field auth-sign-in-field"><span data-i18n="auth.password">Password</span><input name="password" type="password" autocomplete="current-password" required minlength="12" /></label>
+        <p class="form-error auth-sign-in-field" id="login-page-error" role="alert"></p>
+        <button type="submit" class="button button--primary auth-sign-in-field" data-i18n="topbar.signIn">Sign in</button>
+        <div class="auth-card__divider"><span data-i18n="connection.newUtility">New utility organization?</span></div>
+        <button type="button" class="button button--ghost" id="open-organization-onboarding" data-i18n="connection.create">Create organization</button>
+        <button type="button" class="button button--primary" id="desktop-demo-entry" data-i18n="connection.demoAction" hidden>Enter demo</button>
+        <div class="auth-first-actions" id="workspace-first-actions" hidden>
+          <button class="button button--secondary" type="button" id="workspace-first-demo" data-i18n="connection.demoFirst">Explore Clearwater demo</button>
+          <button class="button button--ghost" type="button" data-workspace-connection data-i18n="connection.remoteAction">Use an existing server</button>
+        </div>
+        <p class="connection-status" id="workspace-auth-status" role="status"></p>
       </form>
-      <small>Access is limited to authorized dispatch, supervisory, and administrative staff.</small>
+      <div class="auth-gate__actions">
+        <button class="button button--secondary" type="button" id="auth-connection-default" data-workspace-connection data-i18n="connection.settings" hidden>Workspace connection</button>
+        <div class="auth-languages" role="group" aria-label="Language / Язык">
+          <button class="button button--ghost" type="button" data-auth-language="en" lang="en">English</button>
+          <button class="button button--ghost" type="button" data-auth-language="ru" lang="ru">Русский</button>
+        </div>
+      </div>
     </section>
+
+    ${desktopConnectionMarkup}
 
     <dialog class="modal" id="organization-dialog">
       <form method="dialog" id="organization-form">
-        <header><div><span class="eyebrow">First-run organization setup</span><h2>Create a utility workspace</h2></div><button type="button" class="icon-button" data-close="organization-dialog" aria-label="Close">×</button></header>
-        <p class="login-copy">Configure your utility’s operating region, units, timezone, territories, and administrator account without editing code or database files. Starts as a clean empty production workspace.</p>
+        <header><h2 data-i18n="setup.title">Create a utility workspace</h2><button type="button" class="icon-button" data-close="organization-dialog" data-i18n-aria-label="connection.close" aria-label="Close">×</button></header>
+        <p class="login-copy" data-i18n="setup.intro">Enter the organization and first administrator details. You can configure regional settings and communication channels now or later.</p>
         <div class="form-grid">
-          <label class="field"><span>Organization name</span><input name="organizationName" required minlength="2" maxlength="120" placeholder="Clearwater Basin Water Authority" /></label>
-          <label class="field"><span>Workspace ID</span><input name="organizationSlug" required minlength="3" maxlength="49" pattern="[a-z0-9][a-z0-9\\-]{2,48}" placeholder="clearwater-water" /><small>Lowercase letters, numbers, and hyphens</small></label>
-          <label class="field"><span>Administrator name</span><input name="displayName" required minlength="2" maxlength="120" placeholder="Operations Director" /></label>
-          <label class="field"><span>Administrator email</span><input name="email" type="email" autocomplete="username" required maxlength="254" /></label>
-          <label class="field field--wide"><span>Administrator password (min 12 chars)</span><input name="password" type="password" autocomplete="new-password" required minlength="12" /></label>
+          <label class="field"><span data-i18n="setup.name">Organization name</span><input name="organizationName" required minlength="2" maxlength="120"  /></label>
+          <label class="field"><span data-i18n="setup.slug">Workspace ID</span><input name="organizationSlug" required minlength="3" maxlength="49" pattern="[a-z0-9][a-z0-9\\-]{2,48}"  /><small data-i18n="setup.slugHint">Lowercase letters, numbers, and hyphens</small></label>
+          <label class="field"><span data-i18n="setup.owner">Administrator name</span><input name="displayName" required minlength="2" maxlength="120"  /></label>
+          <label class="field"><span data-i18n="setup.email">Administrator email</span><input name="email" type="email" autocomplete="username" required maxlength="254" /></label>
+          <label class="field field--wide"><span data-i18n="setup.password">Administrator password (min 12 chars)</span><input name="password" type="password" autocomplete="new-password" required minlength="12" /></label>
         </div>
         <details class="advanced-settings" style="margin-top:10px">
-          <summary>Regional configuration, map center, territories & channels (optional defaults)</summary>
+          <summary data-i18n="setup.regionDetails">Region, map and starting settings</summary>
           <div class="form-grid" style="margin-top:8px">
-            <label class="field"><span>Primary city / service area</span><input name="city" maxlength="80" placeholder="e.g. Northbay, Berlin, Rudny" /></label>
-            <label class="field"><span>Country</span><input name="country" maxlength="80" placeholder="e.g. United States, Germany, Kazakhstan" /></label>
-            <label class="field"><span>Region / state</span><input name="region" maxlength="120" placeholder="Province, State, or Oblast" /></label>
-            <label class="field"><span>Timezone (IANA)</span><input name="timezone" maxlength="60" value="UTC" placeholder="America/Los_Angeles, Europe/Berlin, UTC" /></label>
-            <label class="field"><span>Default language</span><select name="defaultLanguage"><option value="en" selected>English (en)</option><option value="ru">Русский (ru)</option></select></label>
-            <label class="field"><span>Currency (ISO 4217)</span><input name="currency" maxlength="3" value="USD" placeholder="USD, EUR, GBP, KZT" /></label>
-            <label class="field"><span>Measurement units</span><select name="measurementSystem"><option value="metric" selected>Metric (m, km, bar, m³)</option><option value="imperial">Imperial (ft, mi, psi, gal)</option></select></label>
-            <label class="field"><span>Address format</span><select name="addressFormat"><option value="international" selected>Auto / International</option><option value="number_first">Number first (1420 Harbor Way)</option><option value="street_first">Street first (Hauptstraße 42)</option></select></label>
-            <label class="field"><span>Map center latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" placeholder="44.6355" /></label>
-            <label class="field"><span>Map center longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" placeholder="-123.1220" /></label>
-            <label class="field field--wide"><span>Initial service territories / cities (comma-separated, optional)</span><input name="territoriesText" maxlength="400" placeholder="Northbay Harbor, Pinecrest Valley, Central Dispatch" /></label>
-            <label class="field field--wide"><span>Initial field crews (comma-separated, optional)</span><input name="crewsText" maxlength="400" placeholder="Mains Crew 1, Wastewater Crew 2" /></label>
-            <label class="field field--wide"><span>Enabled communication channels</span>
+            <label class="field"><span data-i18n="setup.city">Primary city / service area</span><input name="city" maxlength="80"  /></label>
+            <label class="field"><span data-i18n="setup.country">Country</span><input name="country" maxlength="80"  /></label>
+            <label class="field"><span data-i18n="setup.region">Region / state</span><input name="region" maxlength="120"  /></label>
+            <label class="field"><span data-i18n="setup.timezone">Timezone (IANA)</span><input name="timezone" maxlength="60" value="UTC" placeholder="America/Los_Angeles, Europe/Berlin, UTC" /></label>
+            <label class="field"><span data-i18n="setup.language">Default language</span><select name="defaultLanguage"><option value="en" selected>English (en)</option><option value="ru">Русский (ru)</option></select></label>
+            <label class="field"><span data-i18n="setup.currency">Currency (ISO 4217)</span><input name="currency" maxlength="3" value="USD" placeholder="USD, EUR, GBP, KZT" /></label>
+            <label class="field"><span data-i18n="setup.measurements">Measurement units</span><select name="measurementSystem"><option value="metric" selected data-i18n="setup.metric">Metric (m, km, kPa, m³)</option><option value="imperial" data-i18n="setup.imperial">Imperial (ft, mi, psi, US gal)</option></select></label>
+            <label class="field"><span data-i18n="setup.addressFormat">Address format</span><select name="addressFormat"><option value="international" selected data-i18n="setup.addressAuto">International</option><option value="number_first" data-i18n="setup.numberFirst">Number first (1420 Harbor Way)</option><option value="street_first" data-i18n="setup.streetFirst">Street first (Hauptstraße 42)</option></select></label>
+            <label class="field"><span data-i18n="setup.latitude">Map center latitude</span><input name="latitude" type="number" step="any" min="-90" max="90" placeholder="44.6355" /></label>
+            <label class="field"><span data-i18n="setup.longitude">Map center longitude</span><input name="longitude" type="number" step="any" min="-180" max="180" placeholder="-123.1220" /></label>
+            <label class="field field--wide"><span data-i18n="setup.territories">Initial service territories / cities (comma-separated, optional)</span><input name="territoriesText" maxlength="400"  /></label>
+            <label class="field field--wide"><span data-i18n="setup.crews">Initial field crews (comma-separated, optional)</span><input name="crewsText" maxlength="400"  /></label>
+            <label class="field field--wide"><span data-i18n="setup.channels">Enabled communication channels</span>
               <div class="inline-actions" style="flex-wrap:wrap;gap:10px;padding-top:4px">
-                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_phone" checked />Telephone</label>
-                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_mobile_app" checked />Mobile App</label>
-                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_email" />Email</label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_phone" checked /><span data-i18n="setup.phone">Telephone</span></label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_mobile_app" checked /><span data-i18n="setup.mobile">Mobile App</span></label>
+                <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_email" /><span data-i18n="setup.mail">Email</span></label>
                 <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_telegram" />Telegram</label>
                 <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="ch_webhook" />Webhook / CRM</label>
               </div>
@@ -535,7 +550,7 @@ function mountShell() {
           </div>
         </details>
         <p class="form-error" id="organization-error" role="alert"></p>
-        <footer><span></span><button type="submit" class="button button--primary">Create workspace</button></footer>
+        <footer><span></span><button type="submit" class="button button--primary" data-i18n="setup.submit">Create workspace</button></footer>
       </form>
     </dialog>
 
@@ -3523,6 +3538,7 @@ function applySession(session) {
 }
 
 async function start() {
+  await initializeDesktopConnection();
   mountShell();
   mountWorkflowQueue({
     openWorkOrder: async (id) => {
@@ -3572,12 +3588,32 @@ async function start() {
       const item = state.workOrders.find((w) => w.id === woId);
       if (item) openWorkOrderDialog(item);
     },
+    onOpenIncident: (id) => {
+      showView('incidents');
+      incidentController?.open(null, id);
+    },
+    onOpenOutage: (id) => {
+      const outage = state.outages.find((item) => item.id === id);
+      if (outage) openOutageDialog(outage);
+    },
     onRefreshWorkspace: async () => setWorkspace(await loadWorkspaceOnce())
   });
   shiftsController = mountShiftsView(document.querySelector('[data-section="shifts"]'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
     getDispatchers: () => state.dispatchers || [],
     getCurrentUser: () => state.session?.user || null,
+    openRecord: (kind, id) => {
+      if (kind === 'incident') {
+        showView('incidents');
+        incidentController?.open(null, id);
+      } else if (kind === 'outage') {
+        const outage = state.outages.find((item) => item.id === id);
+        if (outage) openOutageDialog(outage);
+      } else {
+        const order = state.workOrders.find((item) => item.id === id);
+        if (order) openWorkOrderDialog(order);
+      }
+    },
     onShiftUpdated: (shift) => {
       const label = document.querySelector('#topbar-shift-label');
       if (label) {
@@ -3629,6 +3665,7 @@ async function start() {
   }
   configureStaticContent();
   setupControls();
+  mountDesktopConnection();
   await observeSession((session) => {
     if (session.user && session.mode === 'api') setUserPreferredLang(session.user.preferredLanguage);
     const language = getLang();

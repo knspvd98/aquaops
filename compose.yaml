@@ -1,0 +1,30 @@
+services:
+  aquaops:
+    build:
+      context: .
+      target: workspace
+    init: true
+    ports:
+      - "127.0.0.1:${AQUAOPS_PUBLISHED_PORT:-8790}:8790"
+    environment:
+      AQUAOPS_ALLOW_ORG_SIGNUP: ${AQUAOPS_ALLOW_ORG_SIGNUP:-}
+      AQUAOPS_ALLOWED_ORIGINS: ${AQUAOPS_ALLOWED_ORIGINS:-}
+      AQUAOPS_TRUST_PROXY: ${AQUAOPS_TRUST_PROXY:-false}
+      AQUAOPS_LOG_REQUESTS: ${AQUAOPS_LOG_REQUESTS:-false}
+    volumes:
+      - data:/var/lib/aquaops
+    restart: unless-stopped
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/health').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+volumes:
+  data:

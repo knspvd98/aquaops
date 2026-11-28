@@ -231,8 +231,17 @@ function registerCommProviderRoutes(app, ctx) {
     `).run(status, error, now, provider.id);
   }
 
+  app.get('/api/webhooks/comm/:orgSlug/:channel/outbox/status', authenticateRelay, (req, res) => {
+    const row = req.commProvider;
+    res.json({ channel: row.channel, mode: row.mode, health: row.health_status, lastActivityAt: row.last_activity_at });
+  });
+
   app.post('/api/webhooks/comm/:orgSlug/:channel/outbox/claim', authenticateRelay, (req, res) => {
     const provider = req.commProvider;
+    const limit = req.body?.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
+      return res.status(400).json({ error: 'Relay claim limit must be between 1 and 20.' });
+    }
     const prefix = provider.channel + ':';
     const now = new Date();
     const nowIso = now.toISOString();
@@ -243,8 +252,8 @@ function registerCommProviderRoutes(app, ctx) {
         ${relayMessages} AND m.delivery_status = 'queued'
           AND (m.next_retry_at IS NULL OR m.next_retry_at <= ?)
           AND (m.claimed_at IS NULL OR m.claimed_at <= ?)
-        ORDER BY m.created_at, m.id LIMIT 20
-      `).all(provider.organization_id, prefix, prefix, nowIso, expired);
+        ORDER BY m.created_at, m.id LIMIT ?
+      `).all(provider.organization_id, prefix, prefix, nowIso, expired, limit);
       const claim = db.prepare(`
         UPDATE comm_messages SET claimed_by = ?, claimed_at = ?, attempt_count = attempt_count + 1,
           delivery_phase = 'sending', next_retry_at = NULL WHERE id = ?

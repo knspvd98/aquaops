@@ -445,6 +445,7 @@ test('autonomous Telegram polling scopes identical update IDs to each organizati
       await app.locals.closeBackgroundWorkers();
     }
   }, {
+    organizationSignup: 'open',
     telegramApi: async (token, method) => {
       assert.equal(method, 'getUpdates');
       calls.push(token);

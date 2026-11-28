@@ -23,9 +23,26 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm audit --prefix server --audit-level=high
       - run: npm run check
+      - run: node tests/deployment/relay-smoke.cjs
       - run: npx playwright install --with-deps chromium
       - run: npm run build:dispatch
       - run: node --test tests/e2e/*.cjs
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: docker compose up --build --wait --wait-timeout 90
+      - run: node tests/deployment/compose-smoke.cjs
+      - run: docker compose stop && docker compose start --wait --wait-timeout 90
+      - run: node tests/deployment/compose-smoke.cjs --restarted
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down
 
   mobile:
     runs-on: ubuntu-latest
@@ -42,4 +59,4 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: ./node_modules/.bin/expo-doctor
-      - run: ./node_modules/.bin/expo export --platform android --output-dir dist-android
+      - run: ./node_modules/.bin/expo export --platform all --output-dir dist-android

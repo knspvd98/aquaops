@@ -149,7 +149,13 @@ const DICT = {
     'comm.flushOutbox': 'Retry outbox',
     'comm.searchPlaceholder': 'Search contact, address, message…',
     'comm.composerPlaceholder': 'Write reply or internal dispatcher note…',
-    'comm.contextTitle': '360° Operational Context',
+    'comm.contextTitle': 'Address and links',
+    'comm.searchLabel': 'Search conversations', 'comm.channelFilter': 'Channel', 'comm.statusFilter': 'Status',
+    'comm.allChannels': 'All channels', 'comm.allStatuses': 'All statuses', 'comm.channel.email': 'Email', 'comm.channel.webhook': 'External system', 'comm.channel.crm': 'External CRM',
+    'comm.open': 'Open', 'comm.pending': 'Pending', 'comm.resolved': 'Resolved', 'comm.closed': 'Closed', 'comm.blocked': 'Blocked',
+    'comm.visibility': 'Message visibility', 'comm.message': 'Message', 'comm.unread': 'Unread messages', 'comm.noteShort': 'Staff note',
+    'comm.saveNote': 'Save note', 'comm.sendReply': 'Send reply', 'comm.notePlaceholder': 'Write a note for staff…', 'comm.replyPlaceholder': 'Write a reply…',
+    'comm.attachment': 'Attachment', 'comm.attachmentWaiting': 'Download unavailable', 'comm.linkedOutage': 'Linked outage', 'comm.linkedIncident': 'Linked incident',
     'comm.contextEmpty': 'Select a thread to check active outages, recent complaints, and dispatch actions.',
     'comm.createRequest': 'Create Request',
     'comm.linkOutage': 'Link to Outage & Send ETA',
@@ -168,7 +174,7 @@ const DICT = {
     'shifts.priorities': 'Priority actions for incoming shift (one per line)',
     'shifts.pendingDecisions': 'Pending engineering / supervisory decisions',
     'shifts.history': 'Handover log',
-    'shifts.snapshot': 'Auto-compiled operational snapshot',
+    'shifts.snapshot': 'Operational briefing',
 
     // Assets & PM
     'assets.generateDuePm': 'Generate due PM work orders',
@@ -453,7 +459,13 @@ const DICT = {
     'comm.flushOutbox': 'Повторить отправку',
     'comm.searchPlaceholder': 'Поиск контакта, адреса, текста…',
     'comm.composerPlaceholder': 'Введите ответ абоненту или внутреннюю заметку…',
-    'comm.contextTitle': 'Контекст адреса 360°',
+    'comm.contextTitle': 'Адрес и связи',
+    'comm.searchLabel': 'Поиск диалогов', 'comm.channelFilter': 'Канал', 'comm.statusFilter': 'Статус',
+    'comm.allChannels': 'Все каналы', 'comm.allStatuses': 'Все статусы', 'comm.channel.email': 'Эл. почта', 'comm.channel.webhook': 'Внешняя система', 'comm.channel.crm': 'Внешняя CRM',
+    'comm.open': 'Открыт', 'comm.pending': 'На рассмотрении', 'comm.resolved': 'Обработан', 'comm.closed': 'Закрыт', 'comm.blocked': 'Заблокирован',
+    'comm.visibility': 'Получатели сообщения', 'comm.message': 'Сообщение', 'comm.unread': 'Непрочитанные сообщения', 'comm.noteShort': 'Служебная заметка',
+    'comm.saveNote': 'Сохранить заметку', 'comm.sendReply': 'Отправить ответ', 'comm.notePlaceholder': 'Напишите заметку для сотрудников…', 'comm.replyPlaceholder': 'Напишите ответ…',
+    'comm.attachment': 'Вложение', 'comm.attachmentWaiting': 'Вложение пока недоступно', 'comm.linkedOutage': 'Связанное отключение', 'comm.linkedIncident': 'Связанная авария',
     'comm.contextEmpty': 'Выберите диалог, чтобы проверить активные отключения, заявки и объекты сети.',
     'comm.createRequest': 'Создать заявку',
     'comm.linkOutage': 'Привязать к отключению и ответить с ETA',
@@ -472,7 +484,7 @@ const DICT = {
     'shifts.priorities': 'Приоритетные задачи следующей смене (по одной в строке)',
     'shifts.pendingDecisions': 'Нерешённые инженерные / управленческие вопросы',
     'shifts.history': 'Журнал приёмов-сдач смен',
-    'shifts.snapshot': 'Автоматический срез оперативной обстановки',
+    'shifts.snapshot': 'Оперативная сводка',
 
     // Assets & PM
     'assets.generateDuePm': 'Сформировать наряды ППР по графику',
@@ -579,7 +591,7 @@ export function localizeDom(root = document) {
     const original = fallback(el, 'text', el.textContent);
     el.textContent = appConfig.terminology[el.dataset.orgTerm] || t(el.dataset.i18n, original);
   }
-  for (const attr of ['placeholder', 'title']) {
+  for (const attr of ['placeholder', 'title', 'aria-label']) {
     for (const el of root.querySelectorAll(`[data-i18n-${attr}]`)) {
       const original = fallback(el, attr, el.getAttribute(attr) || '');
       el.setAttribute(attr, t(el.getAttribute(`data-i18n-${attr}`), original));
