@@ -100,6 +100,53 @@ test('multi-role E2E: admin provisioning, Electron-safe outage cancel, concurren
     assert.equal(cancelledRow.status, 'cancelled');
     assert.equal(cancelledRow.cancellation_reason, 'Postponed due to frost advisory');
 
+    // Keep private notes and public replies separate across mode and thread changes.
+    async function createPhoneThread(participantName) {
+      const response = await fetch(`${base}/api/communications/threads`, {
+        method: 'POST', headers: disp2Headers,
+        body: JSON.stringify({ channel: 'phone', participantName })
+      });
+      assert.equal(response.status, 201);
+      return response.json();
+    }
+    const firstThread = await createPhoneThread('Composer test resident');
+    const secondThread = await createPhoneThread('Second test resident');
+    await page.locator('[data-view="messages"]').click();
+    const firstRow = page.locator(`[data-thread-id="${firstThread.id}"]`);
+    const secondRow = page.locator(`[data-thread-id="${secondThread.id}"]`);
+    const composer = page.locator('#comm-composer');
+    const draft = composer.locator('[name="body"]');
+    const privateMode = composer.locator('[name="visibility"][value="internal"]');
+    const publicMode = composer.locator('[name="visibility"][value="external"]');
+    const submitMessage = composer.locator('[type="submit"]');
+    const internalText = 'Staff review pending for this record.';
+    const publicText = 'The utility has received your report.';
+
+    await firstRow.click();
+    await privateMode.check();
+    await draft.fill(internalText);
+    await publicMode.check();
+    assert.equal(await draft.inputValue(), '');
+    await draft.fill(publicText);
+    await secondRow.click();
+    assert.equal(await draft.inputValue(), '');
+    await firstRow.click();
+    assert.equal(await draft.inputValue(), publicText);
+    await privateMode.check();
+    assert.equal(await draft.inputValue(), internalText);
+    await submitMessage.click();
+    await page.locator('.comm-bubble--internal').filter({ hasText: internalText }).waitFor();
+    await publicMode.check();
+    assert.equal(await draft.inputValue(), publicText);
+    await submitMessage.click();
+    await page.locator('.comm-bubble__body').filter({ hasText: publicText }).waitFor();
+    const messages = api.locals.db.prepare('SELECT body, visibility FROM comm_messages WHERE thread_id = ? ORDER BY created_at')
+      .all(firstThread.id);
+    assert.deepEqual(messages, [
+      { body: internalText, visibility: 'internal' },
+      { body: publicText, visibility: 'external' }
+    ]);
+
     // 3. Preferences hides "Reset demo data" in authenticated API mode
     await page.locator('[data-view="settings"]').click();
     assert.equal(await page.locator('#reset-demo-button').isVisible(), false);

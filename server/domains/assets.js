@@ -28,6 +28,8 @@ function daysBetween(fromDateStr, toDateStr) {
 function registerAssetRoutes(app, ctx, options = {}) {
   const { db, authenticate, requireStaff, requireOperationalRole, writeAudit } = ctx;
   let pmSchedulerTimer = null;
+  let lastCheckAt = '';
+  let schedulerFailed = false;
 
   function serializePmRow(row, today) {
     const base = serialize.pmSchedule(row);
@@ -232,6 +234,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
   function startPmScheduler() {
     if (options.disableAutonomousPmScheduler || pmSchedulerTimer) return;
     pmSchedulerTimer = setInterval(() => {
+      lastCheckAt = new Date().toISOString();
       try {
         const orgs = db.prepare(`
           SELECT DISTINCT organization_id FROM asset_pm_schedules
@@ -240,7 +243,11 @@ function registerAssetRoutes(app, ctx, options = {}) {
         for (const o of orgs) {
           generateDuePmForOrganization(o.organization_id, { autoOnly: true });
         }
-      } catch { /* ignore background scheduler errors */ }
+        schedulerFailed = false;
+      } catch {
+        schedulerFailed = true;
+        console.error(JSON.stringify({ type: 'maintenance_worker_failed' }));
+      }
     }, 60_000);
     if (typeof pmSchedulerTimer.unref === 'function') pmSchedulerTimer.unref();
   }
@@ -769,6 +776,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
 
   return {
     stop: stopPmScheduler,
+    getStatus: () => ({ scheduled: Boolean(pmSchedulerTimer), lastCheckAt, failed: schedulerFailed }),
     generateDuePmForOrganization
   };
 }

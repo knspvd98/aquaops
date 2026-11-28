@@ -961,7 +961,7 @@ td small { display: block; color: var(--muted); font-size: 11px; }
 .breakdown-fill { height: 100%; background: var(--accent); }
 
 /* Archive, Settings, Admin */
-.archive-grid, .preferences-layout, .admin-system-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.archive-grid, .preferences-layout, .admin-system-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .admin-layout { display: grid; gap: 12px; }
 .preference-section, .admin-section, .admin-system-card { padding: 16px; }
 .preference-section__header, .admin-section__header, .admin-users__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -1875,3 +1875,8 @@ td small { display: block; color: var(--muted); font-size: 11px; }
   padding: 0;
   font-size: inherit;
 }
+
+.system-health-list { display: grid; gap: 6px; margin: 10px 0; font-size: .8125rem; }
+.system-health-list > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.system-health-list dt { color: var(--muted-strong); }
+.system-health-list dd { margin: 0; font-variant-numeric: tabular-nums; }

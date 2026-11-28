@@ -123,15 +123,24 @@ function registerWorkflowQueue(app, ctx, { disabled = false } = {}) {
     res.json(escalation(acknowledged));
   });
 
-  const timer = disabled ? null : setInterval(() => {
+  let lastCheckAt = '';
+  let failed = false;
+  let timer = disabled ? null : setInterval(() => {
+    lastCheckAt = new Date().toISOString();
     try {
       dispatchDue();
-    } catch (error) {
-      console.error('Workflow escalation sweep failed:', error.message);
+      failed = false;
+    } catch {
+      failed = true;
+      console.error(JSON.stringify({ type: 'escalation_worker_failed' }));
     }
   }, 30_000);
   timer?.unref();
-  return { dispatchDue, stop: () => clearInterval(timer) };
+  return {
+    dispatchDue,
+    getStatus: () => ({ scheduled: Boolean(timer), lastCheckAt, failed }),
+    stop: () => { clearInterval(timer); timer = null; }
+  };
 }
 
 module.exports = { registerWorkflowQueue };

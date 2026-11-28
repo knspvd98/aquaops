@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const multer = require('multer');
 const { openDatabase } = require('./db');
+const { version } = require('./package.json');
 const { resolveIntegrationKey } = require('./lib/integration-secrets');
 const { ATTACHMENT_TYPES, allowedOrigins, createContext, seedCrews } = require('./lib/context');
 const { registerAddressRoutes } = require('./gis/routes');
@@ -130,6 +131,31 @@ function createApp(options = {}) {
     onSupportMessage: (orgId) => telegramService.syncSupportThreadsForOrg(orgId)
   });
   registerShiftRoutes(app, ctx);
+
+  const messageDelivery = db.prepare(`
+    SELECT
+      SUM(CASE WHEN delivery_status = 'queued' THEN 1 ELSE 0 END) AS queued,
+      SUM(CASE WHEN delivery_status = 'failed' THEN 1 ELSE 0 END) AS failed
+    FROM comm_messages
+    WHERE organization_id = ? AND sender_type = 'staff' AND visibility = 'external'
+  `);
+  const unacknowledged = db.prepare(`
+    SELECT COUNT(*) AS count FROM work_order_escalations
+    WHERE organization_id = ? AND acknowledged_at IS NULL
+  `);
+  app.get('/api/admin/diagnostics', ctx.authenticate, ctx.requireAdmin, (req, res) => {
+    const organizationId = req.user.organization_id;
+    const delivery = messageDelivery.get(organizationId);
+    res.json({
+      version,
+      schemaVersion: db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version,
+      storage: db.memory ? 'memory' : 'sqlite',
+      maintenance: pmService.getStatus(),
+      escalations: workflowService.getStatus(),
+      unacknowledgedEscalations: unacknowledged.get(organizationId).count,
+      delivery: { queued: delivery.queued || 0, failed: delivery.failed || 0 }
+    });
+  });
 
   app.use((req, res) => res.status(404).json({ error: 'Endpoint not found.' }));
   app.use((error, req, res, _next) => {

@@ -31,7 +31,7 @@ async function prepare() {
   if (!reusable) {
     const npm = process.env.npm_execpath;
     if (!npm) throw new Error('Run this preparation through npm.');
-    execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--no-audit', '--no-fund'], { cwd: target, stdio: 'inherit' });
+    execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: target, stdio: 'inherit' });
     await fs.writeFile(stamp, runtime);
   }
 }

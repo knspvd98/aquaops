@@ -189,12 +189,15 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
   const messageDrafts = new Map();
   const bodyInput = composer.elements.body;
   const sendButton = composer.querySelector('[type=submit]');
+  let draftVisibility = 'external';
 
   function paintComposer() {
-    const internal = composer.elements.visibility.value === 'internal';
+    const internal = draftVisibility === 'internal';
     composer.classList.toggle('is-internal', internal);
-    sendButton.textContent = t(internal ? 'comm.saveNote' : 'comm.sendReply');
-    bodyInput.placeholder = t(internal ? 'comm.notePlaceholder' : 'comm.replyPlaceholder');
+    sendButton.dataset.i18n = internal ? 'comm.saveNote' : 'comm.sendReply';
+    sendButton.textContent = t(sendButton.dataset.i18n);
+    bodyInput.dataset.i18nPlaceholder = internal ? 'comm.notePlaceholder' : 'comm.replyPlaceholder';
+    bodyInput.placeholder = t(bodyInput.dataset.i18nPlaceholder);
   }
 
   let threads = [];
@@ -202,6 +205,22 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
   let selectedId = '';
   let activeMessages = [];
   const blobUrls = [];
+
+  function saveComposerDraft() {
+    if (!selectedId) return;
+    const draft = messageDrafts.get(selectedId) || {};
+    draft[draftVisibility] = bodyInput.value;
+    draft.visibility = draftVisibility;
+    messageDrafts.set(selectedId, draft);
+  }
+
+  function loadComposerDraft(threadId, visibility) {
+    const draft = messageDrafts.get(threadId);
+    draftVisibility = visibility || draft?.visibility || 'external';
+    composer.elements.visibility.value = draftVisibility;
+    bodyInput.value = draft?.[draftVisibility] || '';
+    paintComposer();
+  }
 
   function clearBlobUrls() {
     while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop());
@@ -307,15 +326,10 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
     const run = ++selectionRun;
     const ru = getLang() === 'ru';
     if (selectedId !== id) {
-      if (selectedId && bodyInput.value.trim()) {
-        messageDrafts.set(selectedId, { body: bodyInput.value, visibility: composer.elements.visibility.value });
-      }
-      const draft = messageDrafts.get(id);
-      bodyInput.value = draft?.body || '';
-      composer.elements.visibility.value = draft?.visibility || 'external';
+      saveComposerDraft();
+      loadComposerDraft(id);
       msgsEl.replaceChildren();
       ctxBody.replaceChildren();
-      paintComposer();
     }
     selectedId = id;
     renderThreadList();
@@ -536,7 +550,11 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
     listRun += 1;
     searchTimer = setTimeout(loadThreads, 160);
   });
-  composer.addEventListener('change', paintComposer);
+  composer.addEventListener('change', (event) => {
+    if (event.target.name !== 'visibility' || event.target.value === draftVisibility) return;
+    saveComposerDraft();
+    loadComposerDraft(selectedId, event.target.value);
+  });
   contextToggle.addEventListener('click', () => {
     const open = shell.classList.toggle('is-context-open');
     contextToggle.setAttribute('aria-expanded', String(open));
@@ -579,17 +597,20 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
 
   composer.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!selectedId) return;
-    const fd = new FormData(composer);
-    const body = String(fd.get('body') || '').trim();
-    const visibility = fd.get('visibility') === 'internal' ? 'internal' : 'external';
+    if (!selectedId || sendButton.disabled) return;
+    const originalBody = bodyInput.value;
+    const body = originalBody.trim();
     if (!body) return;
     const sentFrom = selectedId;
+    const visibility = draftVisibility;
     sendButton.disabled = true;
     try {
       await sendCommMessage(sentFrom, { body, visibility });
-      messageDrafts.delete(sentFrom);
-      if (selectedId === sentFrom && bodyInput.value.trim() === body) bodyInput.value = '';
+      const draft = messageDrafts.get(sentFrom);
+      if (draft?.[visibility] === originalBody) draft[visibility] = '';
+      if (selectedId === sentFrom && draftVisibility === visibility && bodyInput.value === originalBody) {
+        bodyInput.value = '';
+      }
       await loadThreads();
     } catch (err) {
       onToast?.(err.message, true);

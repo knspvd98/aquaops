@@ -94,7 +94,7 @@ import {
   updateUserPreferences,
   uploadWorkOrderAttachment
 } from './data-store.js';
-import { changePassword, createOrganization, observeSession, signIn, signOut } from './auth-service.js';
+import { apiRequest, changePassword, createOrganization, observeSession, signIn, signOut } from './auth-service.js';
 import {
   focusCrewOnDispatchMap,
   initializeCrewDispatchMap,
@@ -474,9 +474,14 @@ function mountShell() {
               <article class="panel admin-section admin-users" id="admin-users-card" hidden><div><div class="admin-users__header"><div><h3>Users and access</h3><p>Create staff accounts, assign crew roles, reset credentials, and suspend access.</p></div><button class="button button--primary" id="new-staff-user" type="button">New staff account</button></div><div class="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Crew</th><th>Status</th><th>Sessions</th><th>Actions</th></tr></thead><tbody id="admin-users-table"></tbody></table></div></div></article>
               ${adminExtrasMarkup}
               <div class="admin-system-grid">
-                <article class="panel admin-system-card"><h3>Data service</h3><p>SQLite-backed API for desktop and mobile clients.</p><span class="setting-state">API configured</span></article>
+                <article class="panel admin-system-card" aria-labelledby="system-health-title">
+                  <h3 id="system-health-title" data-i18n="diagnostics.title">System health</h3>
+                  <p id="system-health-status" role="status"></p>
+                  <dl class="system-health-list" id="system-health-list"></dl>
+                  <button type="button" class="text-button" id="system-health-reload" data-i18n="diagnostics.refresh">Refresh health</button>
+                </article>
                 <article class="panel admin-system-card"><h3 id="gis-source-name"></h3><p id="gis-source-description"></p><a id="gis-source-link" target="_blank" rel="noreferrer">Open source documentation ↗</a></article>
-                <article class="panel admin-system-card"><h3>Security controls</h3><p>Role checks, account suspension, short-lived sessions, rate limits, and audit events.</p><span class="setting-state setting-state--good">Controls active</span></article>
+
               </div>
             </div>
           </section>
@@ -2131,6 +2136,42 @@ async function refreshWorkspace() {
   }
 }
 
+async function refreshSystemHealth() {
+  const status = document.querySelector('#system-health-status');
+  const list = document.querySelector('#system-health-list');
+  const button = document.querySelector('#system-health-reload');
+  button.disabled = true;
+  status.textContent = t('diagnostics.loading');
+  try {
+    const health = await apiRequest('/api/admin/diagnostics', { signal: AbortSignal.timeout(5000) });
+    const checked = (worker) => {
+      if (!worker.scheduled) return t('diagnostics.inactive');
+      if (worker.failed) return t('diagnostics.failed');
+      return worker.lastCheckAt ? formatOperationalDate(worker.lastCheckAt) : t('diagnostics.awaiting');
+    };
+    const counts = ([queued, failed]) => new Intl.NumberFormat(getLang()).format(queued) + ' / ' +
+      new Intl.NumberFormat(getLang()).format(failed);
+    list.replaceChildren(...[
+      [t('diagnostics.release'), health.version],
+      [t('diagnostics.storage'), health.storage + ' · ' + health.schemaVersion],
+      [t('diagnostics.maintenance'), checked(health.maintenance)],
+      [t('diagnostics.escalation'), checked(health.escalations)],
+      [t('diagnostics.unacknowledged'), health.unacknowledgedEscalations],
+      [t('diagnostics.delivery'), counts([health.delivery.queued, health.delivery.failed])]
+    ].map(([label, value]) => {
+      const row = element('div');
+      row.append(element('dt', '', label), element('dd', '', String(value)));
+      return row;
+    }));
+    status.textContent = '';
+  } catch {
+    status.textContent = t('diagnostics.unavailable');
+    list.replaceChildren();
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function showView(view) {
   state.activeView = view;
   document.querySelectorAll('.nav-item').forEach((item) => {
@@ -2166,6 +2207,7 @@ function showView(view) {
   }
   if (view === 'admin') {
     adminExtrasController?.refresh();
+    void refreshSystemHealth();
   }
   if (view === 'crews') {
     if (!state.crewMapInitialized) {
@@ -3140,6 +3182,7 @@ function setupControls() {
   document.querySelector('#new-asset').addEventListener('click', () => openAssetDialog());
   document.querySelector('#new-crew').addEventListener('click', () => openCrewDialog());
   document.querySelector('#refresh-button').addEventListener('click', refreshWorkspace);
+  document.querySelector('#system-health-reload').addEventListener('click', refreshSystemHealth);
   document.querySelector('#work-order-search').addEventListener('input', renderWorkOrders);
   document.querySelector('#work-order-status').addEventListener('change', renderWorkOrders);
   document.querySelector('#work-order-priority').addEventListener('change', renderWorkOrders);
@@ -3376,6 +3419,7 @@ function setupControls() {
       shiftsController?.refresh?.();
       pmController?.refresh?.();
       adminExtrasController?.refresh?.();
+      if (state.activeView === 'admin') void refreshSystemHealth();
       updateUserPreferences({ preferredLanguage: next }).catch(() => {});
       toast(next === 'ru' ? 'Язык интерфейса: Русский' : 'Interface language: English');
     });

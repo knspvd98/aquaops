@@ -398,6 +398,12 @@ test('organizations are onboarded independently and operational data stays tenan
     const crossTenantOrder = await json(baseUrl, `/api/work-orders/${secondOrder.body.id}/audit`, { headers: firstHeaders });
     assert.equal(crossTenantOrder.response.status, 404);
 
+    const adminHealth = await json(baseUrl, '/api/admin/diagnostics', { headers: firstHeaders });
+    assert.equal(adminHealth.response.status, 200);
+    assert.equal(adminHealth.body.schemaVersion, 20);
+    assert.deepEqual(adminHealth.body.delivery, { queued: 0, failed: 0 });
+    assert.equal((await json(baseUrl, '/api/admin/diagnostics')).response.status, 401);
+
     const firstCrews = await json(baseUrl, '/api/crews', { headers: firstHeaders });
     const secondCrews = await json(baseUrl, '/api/crews', { headers: secondHeaders });
     assert.deepEqual(firstCrews.body, []);
