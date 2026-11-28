@@ -12,7 +12,7 @@ const russian = {
   "No current or scheduled notices": "Объявлений об отключениях нет",
   "Check this page for published service interruptions.": "Здесь публикуются объявления о перебоях в водоснабжении.",
   "View service notices": "Все объявления",
-  "open reports": "открытых",
+  "Loading the checklist…": "Загружается чек-лист…",
   "Share field location": "Передавать геопозицию бригады",
 
   'Server connection': 'Подключение к серверу',

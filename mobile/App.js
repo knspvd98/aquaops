@@ -182,21 +182,23 @@ function Brand({ compact = false, caption = tr("Water Utility Operations") }) {
   );
 }
 
-function PrimaryButton({ title, onPress, disabled, tone = 'primary', style }) {
+function PrimaryButton({ title, onPress, disabled, busy = false, tone = 'primary', style }) {
   return (
     <Pressable
-      disabled={disabled}
+      disabled={disabled || busy}
       accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: disabled || busy, busy }}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
         styles[`button_${tone}`],
         pressed && styles.pressed,
-        disabled && styles.disabled,
+        (disabled || busy) && styles.disabled,
         style
       ]}
     >
-      {disabled
+      {busy
         ? <ActivityIndicator color={tone === 'ghost' ? colors.accent : colors.white} />
         : <Text style={[styles.buttonText, tone === 'ghost' && styles.buttonTextGhost]}>{title}</Text>}
     </Pressable>
@@ -490,7 +492,7 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
   const [retryIntent, setRetryIntent] = useState(null);
   const [completionOpen, setCompletionOpen] = useState(item?.status === 'on_site');
   const [requirementsOpen, setRequirementsOpen] = useState(false);
-  const [checklistUnavailable, setChecklistUnavailable] = useState(false);
+  const [checklistState, setChecklistState] = useState('loading');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -504,9 +506,10 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     setRetryIntent(null);
     setCompletionOpen(item.status === 'on_site');
     setRequirementsOpen(false);
-    setChecklistUnavailable(false);
+    setChecklistState('loading');
     setChecklist([]);
     if (demo) {
+      setChecklistState('ready');
       setChecklist([
         { id: 'd1', label: 'Перекрыть задвижки в камерах ВК-14 и ВК-16', completed: true },
         { id: 'd2', label: 'Откачать воду и оградить котлован', completed: true },
@@ -517,8 +520,12 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
     }
     let active = true;
     getWorkOrderChecklist(item.id)
-      .then((rows) => { if (active) setChecklist(rows); })
-      .catch(() => { if (active) setChecklistUnavailable(true); });
+      .then((rows) => {
+        if (!active) return;
+        setChecklist(rows);
+        setChecklistState('ready');
+      })
+      .catch(() => { if (active) setChecklistState('unavailable'); });
     return () => { active = false; };
   }, [demo, item?.id]);
 
@@ -739,7 +746,11 @@ function CrewJobModal({ item, demo, onClose, onUpdated, onQueued, onMessage }) {
                 <Text style={[styles.checkLabel, c.completed && styles.checkLabelDone]}>{c.label}</Text>
               </Pressable>
             )) : (
-              <Text style={styles.pageCopy}>{tr(checklistUnavailable ? "Checklist unavailable. Reconnect and reopen this work order." : "No checklist tasks assigned.")}</Text>
+              <Text style={styles.pageCopy}>{tr({
+                loading: "Loading the checklist…",
+                unavailable: "Checklist unavailable. Reconnect and reopen this work order.",
+                ready: "No checklist tasks assigned."
+              }[checklistState])}</Text>
             )}
             </View>
 
@@ -1216,7 +1227,7 @@ function ResidentHome({ orders, outages, timeZone, syncSummary, sessionExpired, 
       <View style={styles.residentReports}>
         <Pressable accessibilityRole="button" style={styles.homeLink} onPress={onOpenReports}>
           <Text accessibilityRole="header" style={styles.sectionTitleText}>{tr("My reports")}</Text>
-          <Text style={styles.homeCount}>{active.length} {tr("open reports")}  ›</Text>
+          <Text style={styles.homeCount}>{active.length}  ›</Text>
         </Pressable>
         {orders[0] ? <ResidentReportRow item={orders[0]} onMessage={onMessage} />
           : <Text style={styles.pageCopy}>{tr("Your submitted service reports will appear here.")}</Text>}
@@ -1556,7 +1567,7 @@ function MessageModal({ item, user, demo, timeZone, onClose, onQueued }) {
               </View>
             )}
             <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder={tr("Write a message")} placeholderTextColor={colors.muted} style={styles.messageInput} />
-            <PrimaryButton title={tr("Send message")} onPress={submit} disabled={busy || !body.trim()} />
+            <PrimaryButton title={tr("Send message")} onPress={submit} busy={busy} disabled={!body.trim()} />
           </View>
         </KeyboardAvoidingView>
       </SafeAreaView>
@@ -1649,7 +1660,7 @@ function SupportScreen({ user, demo, timeZone }) {
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.mobileComposer}>
           <TextInput value={body} onChangeText={setBody} multiline maxLength={2000} placeholder={tr("Write to dispatch")} placeholderTextColor={colors.muted} style={styles.messageInput} />
-          <PrimaryButton title={tr("Send message")} onPress={submit} disabled={busy || loading || !body.trim()} />
+          <PrimaryButton title={tr("Send message")} onPress={submit} busy={busy} disabled={loading || !body.trim()} />
         </View>
       </KeyboardAvoidingView>
     </View>
