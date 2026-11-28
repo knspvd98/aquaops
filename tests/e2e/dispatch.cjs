@@ -36,6 +36,7 @@ test('full operational lifecycle: intake, verified address, incident lifecycle, 
     page.on('pageerror', (error) => errors.push(error.message));
 
     await page.goto('http://127.0.0.1:8787', { waitUntil: 'domcontentloaded' });
+    await page.locator('#topbar-tools summary').click();
     await page.locator('#auth-action').click();
     const login = page.locator('#login-form');
     await login.locator('[name=email]').fill('dispatcher@example.test');
@@ -116,6 +117,7 @@ test('full operational lifecycle: intake, verified address, incident lifecycle, 
     await workspace.locator('#inc-status-pill').getByText('In progress').waitFor();
 
     // Record district interruption & perform partial per-address restoration
+    await workspace.getByRole('tab', { name: 'Situation' }).click();
     await workspace.locator('#inc-outage-toggle').click();
     await workspace.locator('#inc-outage-form [name=title]').fill('Main isolation');
     await workspace.locator('#inc-outage-form [name=district]').selectOption('Учебный микрорайон');
@@ -125,6 +127,7 @@ test('full operational lifecycle: intake, verified address, incident lifecycle, 
     await workspace.getByText(/Main isolation.*1\/3 restored/).waitFor();
 
     // Shift handover note
+    await workspace.getByRole('tab', { name: 'Activity and handover' }).click();
     await workspace.locator('#inc-handover-form [name=note]').fill('Two service connections still isolated.');
     await workspace.locator('#inc-handover-form button[type=submit]').click();
     await workspace.getByText(/Two service connections still isolated/).waitFor();

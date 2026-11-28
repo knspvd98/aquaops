@@ -70,8 +70,12 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
       const token = await page.evaluate(() => sessionStorage.getItem('aquaops.session'));
       return page.request.get(url + endpoint, { headers: { Authorization: 'Bearer ' + token } });
     }
-    const admin = () => page.locator('#admin-nav').click();
+    const admin = async (section) => {
+      await page.locator('#admin-nav').click();
+      await page.locator('#admin-tab-' + section).click();
+    };
     const signOut = async () => {
+      await page.locator('#topbar-tools summary').click();
       await page.locator('#auth-action').click();
       await page.getByRole('button', { name: 'Create organization' }).waitFor();
       assert.equal(await page.evaluate(() => sessionStorage.getItem('aquaops.deployment.session')), null);
@@ -79,8 +83,8 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await onboard(first, 'metric', 'street_first');
     assert.equal((await (await sessionRequest('/api/gis/stats')).json()).addressCount, 0);
     assert.equal((await (await sessionRequest('/api/outages')).json()).length, 0);
-    await admin();
-
+    await admin('datasets');
+    await page.getByText('Import a dataset', { exact: true }).click();
     const csv = page.locator('#admin-gis-import-form');
     await csv.locator('[name=datasetName]').fill('Alpine municipal register');
     await csv.locator('[name=rawPayload]').fill('address,district,lat,lng\nEichenweg 7,North Zone,47.21,11.41');
@@ -89,12 +93,14 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await page.locator('#admin-gis-commit-btn').click();
     await page.locator('#admin-gis-datasets-body').getByText('Alpine municipal register').waitFor();
 
+    await admin('territories');
     const territory = page.locator('#admin-territory-form');
     await territory.locator('[name=name]').fill('North Zone');
     await territory.locator('[name=timezone]').fill('Europe/Vienna');
     await territory.locator('[type=submit]').click();
     await page.locator('#admin-territories-body').getByText('North Zone').waitFor();
 
+    await admin('categories');
     const category = page.locator('#admin-category-form');
     await category.locator('[name=nameEn]').fill('Service valve leak');
     await category.locator('[name=nameRu]').fill('Утечка на задвижке');
@@ -104,6 +110,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await category.locator('[type=submit]').click();
     await page.locator('#admin-categories-body').getByText('Service valve leak').waitFor();
 
+    await admin('workflow');
     const policy = page.locator('#admin-policy-form');
     await policy.locator('[name=assignmentRule]').selectOption('manual');
     await policy.locator('[name=approval][value=high]').check();
@@ -119,6 +126,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await template.locator('[type=submit]').click();
     await page.locator('#admin-templates-list').getByText('Service valve field procedure').waitFor();
 
+    await admin('providers');
     const emailProvider = page.locator('[data-prov-toggle=email]');
     await emailProvider.click();
     await emailProvider.getByText('Disable', { exact: true }).waitFor();
@@ -132,7 +140,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await page.locator('#crew-form [type=submit]').click();
     await page.locator('[data-section=crews]').getByText('Alpine Response', { exact: true }).first().waitFor();
 
-    await admin();
+    await admin('access');
     await page.locator('#new-staff-user').click();
     const staff = page.locator('#staff-user-form');
     await staff.locator('[name=displayName]').fill('Alpine Dispatcher');
@@ -141,6 +149,7 @@ test('first-run utility configures a dispatcher workflow and switches tenants af
     await page.locator('#temporary-password-dialog[open]').waitFor();
     await page.locator('[data-close=temporary-password-dialog]').click();
 
+    await admin('organization');
     const settings = page.locator('#deployment-form');
     await settings.locator('[name=region]').fill('Tyrol');
     await settings.locator('[name=shiftStart]').fill('07:00');

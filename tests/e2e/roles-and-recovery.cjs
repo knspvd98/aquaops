@@ -152,6 +152,7 @@ test('multi-role E2E: admin provisioning, Electron-safe outage cancel, concurren
     assert.equal(await page.locator('#reset-demo-button').isVisible(), false);
 
     // 4. Sign out purges sensitive client storage & returns cleanly to auth gate
+    await page.locator('#topbar-tools summary').click();
     await page.locator('#auth-action').click();
     await page.locator('#login-page-form [name=email]').waitFor({ state: 'visible' });
     const leftoverStorage = await page.evaluate(() => ({

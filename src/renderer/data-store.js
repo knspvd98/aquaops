@@ -1685,8 +1685,9 @@ export async function saveCategory(payload, id = '') {
 export async function getAnalyticsDrilldown(metric, filters = {}) {
   if (getSessionToken()) {
     const qs = new URLSearchParams({ metric });
-    if (filters.priority && filters.priority !== 'all') qs.set('priority', filters.priority);
-    if (filters.category && filters.category !== 'all') qs.set('category', filters.category);
+    for (const key of ['priority', 'category', 'district', 'serviceDomain', 'from', 'to', 'day']) {
+      if (filters[key] && filters[key] !== 'all') qs.set(key, filters[key]);
+    }
     return apiFetch(`/api/analytics/drilldown?${qs}`);
   }
   if (metric === 'active_outages') {

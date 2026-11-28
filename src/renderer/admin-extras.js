@@ -1,6 +1,6 @@
 import { appConfig } from './config.js';
 import { localDateTime } from '../../server/lib/regional.mjs';
-import { formatOrgDateTime, getLang, t } from './i18n.js';
+import { formatOrgDateTime, getLang, localizedCategory, t } from './i18n.js';
 import {
   createFollowUpWorkOrder,
   createPmSchedule,
@@ -473,21 +473,22 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
   return { refresh };
 }
 
-export const adminExtrasMarkup = `
-  <div class="admin-extras-grid" id="admin-extras-grid">
-    <article class="panel admin-section admin-section--wide">
+export const adminPanels = `
+  <section class="admin-task" id="admin-panel-datasets" role="tabpanel" aria-labelledby="admin-tab-datasets" hidden>
+    <article class="admin-section">
       <div class="admin-section__header">
         <div>
-          <h3 id="admin-gis-heading">Universal GIS & Address Dataset Manager</h3>
+          <h3 id="admin-gis-heading">GIS and address data</h3>
           <p id="admin-gis-stats-text">Checking organization GIS catalog…</p>
         </div>
         <div class="inline-actions">
-          <button type="button" class="button button--secondary button--sm" id="admin-download-backup" data-i18n="admin.downloadBackup">Download SQLite backup</button>
           <button type="button" class="button button--ghost button--sm" id="admin-import-rudny" data-i18n="admin.importRudny">Load Rudny Reference Dataset (3,121 OSM)</button>
         </div>
       </div>
 
-      <form id="admin-gis-import-form" class="deployment-form" style="margin-top:10px">
+      <details class="admin-import">
+        <summary data-i18n="admin.importDataset">Import a dataset</summary>
+      <form id="admin-gis-import-form" class="deployment-form">
         <label><span>Dataset name</span><input name="datasetName" required maxlength="120" placeholder="Municipal Address Register / Utility Mains" /></label>
         <label><span>Dataset type</span>
           <select name="datasetType">
@@ -514,8 +515,9 @@ export const adminExtrasMarkup = `
       </form>
       <div id="admin-gis-preview-box" class="muted-copy" style="margin:8px 0;font-size:12px" hidden></div>
 
-      <details style="margin-top:10px">
-        <summary style="cursor:pointer;font-weight:600;font-size:12.5px">Manual geographic registration (add single address without bulk catalog)</summary>
+      </details>
+      <details class="admin-import">
+        <summary style="cursor:pointer;font-weight:600;font-size:12.5px">Register one address</summary>
         <form id="admin-manual-addr-form" class="pm-add-form" style="margin-top:8px">
           <input name="address" required placeholder="Address (e.g. 1420 Harbor Way)" />
           <input name="district" placeholder="District / Zone" />
@@ -527,15 +529,21 @@ export const adminExtrasMarkup = `
         </form>
       </details>
 
-      <div class="table-scroll" style="margin-top:10px;max-height:200px">
+      <h4 class="admin-subheading" data-i18n="admin.importedDatasets">Imported datasets</h4>
+      <div class="table-scroll">
         <table>
           <thead><tr><th>Dataset</th><th>Type / Format</th><th>License / Provenance</th><th>Imported / Errors</th><th>Actions</th></tr></thead>
           <tbody id="admin-gis-datasets-body"></tbody>
         </table>
       </div>
     </article>
-
-    <article class="panel admin-section">
+    <article class="admin-section">
+      <div class="admin-section__header"><div><h3 id="gis-source-name"></h3><p id="gis-source-description"></p></div></div>
+      <a id="gis-source-link" target="_blank" rel="noreferrer" data-i18n="admin.mapSource">Open source documentation ↗</a>
+    </article>
+  </section>
+  <section class="admin-task" id="admin-panel-territories" role="tabpanel" aria-labelledby="admin-tab-territories" hidden>
+    <article class="admin-section">
       <div class="admin-section__header">
         <div>
           <h3 id="admin-terr-heading">Branches, Cities & Service Territories</h3>
@@ -562,47 +570,9 @@ export const adminExtrasMarkup = `
         </table>
       </div>
     </article>
-
-    <article class="panel admin-section">
-      <div class="admin-section__header">
-        <div>
-          <h3 id="admin-comm-providers-heading">Communication Channel Providers</h3>
-          <p id="admin-comm-providers-sub">Enable only the channels your utility uses. Disabled channels never break other workflows.</p>
-        </div>
-      </div>
-      <div id="admin-comm-providers-list" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
-    </article>
-
-    <article class="panel admin-section">
-      <div class="admin-section__header">
-        <div>
-          <h3 id="admin-tg-heading">Telegram Bot Adapter (Optional)</h3>
-          <p id="admin-tg-status-text">Configure optional resident Telegram intake (disabled, demo, autonomous polling, or webhook).</p>
-        </div>
-        <span class="technical-setting" id="admin-tg-enc-badge"></span>
-      </div>
-      <form id="admin-telegram-form" class="deployment-form">
-        <label><span id="admin-tg-mode-lbl">Delivery Mode</span>
-          <select name="mode">
-            <option value="disabled">Disabled</option>
-            <option value="demo">Demo simulator</option>
-            <option value="polling">Live Bot API (Autonomous Polling)</option>
-            <option value="webhook">Live Bot API (HTTPS Webhook)</option>
-          </select>
-        </label>
-        <label><span>Bot Token (@BotFather)</span><input name="botToken" type="password" placeholder="123456:ABC-DEF…" autocomplete="off" /></label>
-        <label><span>Webhook URL (HTTPS)</span><input name="webhookUrl" type="url" placeholder="https://ops.example.org/api/integrations/telegram/webhook/your-slug" /></label>
-        <label><span>Webhook Secret (min 12 chars)</span><input name="webhookSecret" type="password" placeholder="Secret token header" autocomplete="off" /></label>
-        <label><span>Poll Interval (ms)</span><input name="pollIntervalMs" type="number" min="2000" max="60000" value="5000" /></label>
-        <div class="inline-actions">
-          <button type="submit" class="button button--primary button--sm" data-i18n="admin.saveTelegram">Save Telegram config</button>
-          <button type="button" class="button button--secondary button--sm" id="admin-tg-poll">Poll now</button>
-          <button type="button" class="button button--ghost button--sm" id="admin-tg-flush">Flush outbox</button>
-        </div>
-      </form>
-    </article>
-
-    <article class="panel admin-section admin-section--wide">
+  </section>
+  <section class="admin-task" id="admin-panel-workflow" role="tabpanel" aria-labelledby="admin-tab-workflow" hidden>
+    <article class="admin-section">
       <div class="admin-section__header">
         <div>
           <h3 id="admin-wf-heading">Workflow Templates & Escalation Policy</h3>
@@ -687,8 +657,9 @@ export const adminExtrasMarkup = `
       </form>
       <div id="admin-templates-list" style="display:flex;flex-direction:column;gap:6px;margin-top:6px"></div>
     </article>
-
-    <article class="panel admin-section admin-section--wide">
+  </section>
+  <section class="admin-task" id="admin-panel-categories" role="tabpanel" aria-labelledby="admin-tab-categories" hidden>
+    <article class="admin-section">
       <div class="admin-section__header">
         <div>
           <h3 id="admin-cat-heading">Service Categories & SLA Targets</h3>
@@ -722,8 +693,48 @@ export const adminExtrasMarkup = `
         </table>
       </div>
     </article>
-
-    <article class="panel admin-section admin-section--wide">
+  </section>
+  <section class="admin-task" id="admin-panel-providers" role="tabpanel" aria-labelledby="admin-tab-providers" hidden>
+    <article class="admin-section">
+      <div class="admin-section__header">
+        <div>
+          <h3 id="admin-comm-providers-heading">Communication Channel Providers</h3>
+          <p id="admin-comm-providers-sub">Enable only the channels your utility uses. Disabled channels never break other workflows.</p>
+        </div>
+      </div>
+      <div id="admin-comm-providers-list" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
+    </article>
+    <article class="admin-section">
+      <div class="admin-section__header">
+        <div>
+          <h3 id="admin-tg-heading">Telegram Bot Adapter (Optional)</h3>
+          <p id="admin-tg-status-text">Configure optional resident Telegram intake (disabled, demo, autonomous polling, or webhook).</p>
+        </div>
+        <span class="technical-setting" id="admin-tg-enc-badge"></span>
+      </div>
+      <form id="admin-telegram-form" class="deployment-form">
+        <label><span id="admin-tg-mode-lbl">Delivery Mode</span>
+          <select name="mode">
+            <option value="disabled">Disabled</option>
+            <option value="demo">Demo simulator</option>
+            <option value="polling">Live Bot API (Autonomous Polling)</option>
+            <option value="webhook">Live Bot API (HTTPS Webhook)</option>
+          </select>
+        </label>
+        <label><span>Bot Token (@BotFather)</span><input name="botToken" type="password" placeholder="123456:ABC-DEF…" autocomplete="off" /></label>
+        <label><span>Webhook URL (HTTPS)</span><input name="webhookUrl" type="url" placeholder="https://ops.example.org/api/integrations/telegram/webhook/your-slug" /></label>
+        <label><span>Webhook Secret (min 12 chars)</span><input name="webhookSecret" type="password" placeholder="Secret token header" autocomplete="off" /></label>
+        <label><span>Poll Interval (ms)</span><input name="pollIntervalMs" type="number" min="2000" max="60000" value="5000" /></label>
+        <div class="inline-actions">
+          <button type="submit" class="button button--primary button--sm" data-i18n="admin.saveTelegram">Save Telegram config</button>
+          <button type="button" class="button button--secondary button--sm" id="admin-tg-poll">Poll now</button>
+          <button type="button" class="button button--ghost button--sm" id="admin-tg-flush">Flush outbox</button>
+        </div>
+      </form>
+    </article>
+  </section>
+  <section class="admin-task" id="admin-panel-audit" role="tabpanel" aria-labelledby="admin-tab-audit" hidden>
+    <article class="admin-section">
       <div class="admin-section__header">
         <div>
           <h3 id="admin-audit-heading">Organization Audit Log Explorer</h3>
@@ -747,14 +758,14 @@ export const adminExtrasMarkup = `
           <button type="button" class="button button--ghost button--sm" id="admin-audit-refresh">Refresh log</button>
         </div>
       </div>
-      <div class="table-scroll" style="max-height:280px">
+      <div class="table-scroll" >
         <table>
           <thead><tr id="admin-audit-head"><th>Time</th><th>Actor</th><th>Entity</th><th>Action</th><th>Details</th></tr></thead>
           <tbody id="admin-audit-body"></tbody>
         </table>
       </div>
     </article>
-  </div>
+  </section>
 `;
 
 export function mountAdminExtras(root, { onToast }) {
@@ -931,7 +942,7 @@ export function mountAdminExtras(root, { onToast }) {
 
   async function refresh() {
     const ru = getLang() === 'ru';
-    root.querySelector('#admin-gis-heading').textContent = ru ? 'Универсальный менеджер ГИС и адресных данных' : 'Universal GIS & Address Dataset Manager';
+    root.querySelector('#admin-gis-heading').textContent = ru ? 'ГИС и адресные данные' : 'GIS and address data';
     root.querySelector('#admin-terr-heading').textContent = ru ? 'Филиалы, города и территории обслуживания' : 'Branches, Cities & Service Territories';
     root.querySelector('#admin-comm-providers-heading').textContent = ru ? 'Подключаемые каналы связи' : 'Communication Channel Providers';
     root.querySelector('#admin-tg-heading').textContent = ru ? 'Адаптер Telegram-бота (опционально)' : 'Telegram Bot Adapter (Optional)';
@@ -1318,60 +1329,58 @@ export function renderSvgDailyTrend(container, daily = []) {
   `;
 }
 
-export async function openAnalyticsDrilldown(metric, title, filters, { onOpenWorkOrder, onToast }) {
+let drilldownRequest = 0;
+export async function openAnalyticsDrilldown(metric, title, filters, { openRecord, onToast }) {
+  const request = ++drilldownRequest;
   const ru = getLang() === 'ru';
   try {
     const data = await getAnalyticsDrilldown(metric, filters);
+    if (request !== drilldownRequest) return;
     let dialog = document.querySelector('#analytics-drilldown-dialog');
     if (!dialog) {
       dialog = document.createElement('dialog');
       dialog.id = 'analytics-drilldown-dialog';
-      dialog.className = 'modal';
+      dialog.className = 'modal analytics-record-dialog';
+      dialog.setAttribute('aria-labelledby', 'drilldown-title');
       dialog.innerHTML = `
-        <form method="dialog">
-          <header>
-            <div><span class="eyebrow" id="drilldown-eyebrow">Metric Drill-down</span><h2 id="drilldown-title"></h2></div>
-            <button type="button" class="icon-button" id="drilldown-close" aria-label="Close">×</button>
-          </header>
-          <p id="drilldown-meta" class="muted-copy" style="margin:0 0 10px"></p>
-          <div class="table-scroll" style="max-height:360px">
-            <table><thead><tr id="drilldown-head"><th>Reference / Code</th><th>Details</th><th>Location</th><th>Status</th></tr></thead><tbody id="drilldown-body"></tbody></table>
-          </div>
-        </form>
+        <header>
+          <h2 id="drilldown-title"></h2>
+          <button type="button" class="icon-button" id="drilldown-close" aria-label="Close">×</button>
+        </header>
+        <div class="table-scroll">
+          <table><thead><tr id="drilldown-head"></tr></thead><tbody id="drilldown-body"></tbody></table>
+        </div>
       `;
       document.body.appendChild(dialog);
       dialog.querySelector('#drilldown-close').addEventListener('click', () => dialog.close());
     }
-    dialog.querySelector('#drilldown-eyebrow').textContent = ru ? 'Детализация показателя' : 'Metric Drill-down';
-    dialog.querySelector('#drilldown-title').textContent = `${title} (${data.total})`;
-    dialog.querySelector('#drilldown-meta').textContent = ru
-      ? `Отображены точные записи (${data.total}) из базы данных, формирующие показатель.`
-      : `Showing exact contributing ${data.entityType.replace('_', ' ')} records from the live database.`;
+    dialog.querySelector('#drilldown-close').ariaLabel = ru ? 'Закрыть' : 'Close';
+    dialog.querySelector('#drilldown-title').textContent = `${title} · ${new Intl.NumberFormat(ru ? 'ru-RU' : 'en-US').format(data.total)}`;
     dialog.querySelector('#drilldown-head').innerHTML = (ru
       ? ['Номер / Код', 'Описание', 'Адрес', 'Статус']
       : ['Reference / Code', 'Details', 'Location', 'Status']
-    ).map((h) => `<th>${esc(h)}</th>`).join('');
+    ).map((heading) => `<th>${esc(heading)}</th>`).join('');
     const tbody = dialog.querySelector('#drilldown-body');
-    tbody.innerHTML = (data.items || []).length
-      ? data.items.map((item) => `
-          <tr data-drill-id="${esc(item.id)}" style="cursor:pointer">
-            <td class="mono"><strong>${esc(item.reference || item.code || item.id.slice(0, 8))}</strong></td>
-            <td>${esc(item.category || item.title || item.name || '')}</td>
-            <td>${esc(item.address || '')}${item.district ? ` · ${esc(item.district)}` : ''}</td>
-            <td><span class="badge">${esc(item.status || item.condition || '')}</span></td>
-          </tr>
-        `).join('')
-      : `<tr><td colspan="4" class="muted-copy" style="text-align:center;padding:20px">${esc(ru ? 'Записей по этому показателю нет.' : 'No contributing records for this metric.')}</td></tr>`;
-    if (data.entityType === 'work_order') {
-      tbody.querySelectorAll('[data-drill-id]').forEach((row) => {
-        row.addEventListener('click', () => {
-          dialog.close();
-          onOpenWorkOrder?.(row.dataset.drillId);
-        });
+    const open = openRecord?.[data.entityType];
+    tbody.innerHTML = data.items?.length
+      ? data.items.map((item) => {
+          const reference = esc(item.reference || item.code || item.id.slice(0, 8));
+          return `<tr>
+            <td class="mono">${open ? `<button type="button" class="text-button" data-drill-id="${esc(item.id)}">${reference}</button>` : reference}</td>
+            <td>${esc(item.title || item.name || localizedCategory(item.category) || '')}</td>
+            <td>${esc([item.address, item.district].filter(Boolean).join(' · '))}</td>
+            <td>${esc(t(`${data.entityType === 'incident' ? 'incident.status' : data.entityType === 'outage' ? 'outage.status' : 'status'}.${item.status}`, item.status || item.condition || ''))}</td>
+          </tr>`;
+        }).join('')
+      : `<tr><td colspan="4" class="analytics-empty">${esc(ru ? 'Нет записей по этому показателю.' : 'No contributing records for this metric.')}</td></tr>`;
+    for (const button of tbody.querySelectorAll('[data-drill-id]')) {
+      button.addEventListener('click', () => {
+        dialog.close();
+        open(button.dataset.drillId);
       });
     }
-    dialog.showModal();
-  } catch (e) {
-    onToast?.(e.message, true);
+    if (!dialog.open) dialog.showModal();
+  } catch (error) {
+    if (request === drilldownRequest) onToast?.(error.message, true);
   }
 }

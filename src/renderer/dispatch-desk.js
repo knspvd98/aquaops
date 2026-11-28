@@ -4,11 +4,9 @@ import { appConfig } from './config.js';
 import { mountReportLog, reportLogMarkup } from './report-log.js';
 import {
   PRIORITIES,
-  PRIORITY_LABELS,
-  STATUS_LABELS,
   formatRelativeTime
 } from './domain.js';
-import { formatOrgDateTime, getLang, localizedDomain, localizedStatus, localizedWorkType, t } from './i18n.js';
+import { formatOrgDateTime, getLang, localizedCategory, localizedPriority, localizedDomain, localizedStatus, localizedWorkType, t } from './i18n.js';
 import {
   addWorkOrderChecklistItem,
   createFollowUpWorkOrder,
@@ -50,7 +48,7 @@ export const deskMarkup = `
       <div class="desk-list" id="desk-list"></div>
     </section>
 
-    <div class="desk-resizer" data-resize="queue" role="separator" aria-orientation="vertical" aria-label="Resize queue panel"></div>
+    <div class="desk-resizer" data-resize="queue" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize queue panel"></div>
 
     <section class="desk-map-pane" aria-label="Operational service map">
       <div class="desk-addr360-bar">
@@ -58,28 +56,30 @@ export const deskMarkup = `
           <input id="desk-addr360-input" type="search" data-i18n-placeholder="desk.addressLookupPlaceholder" placeholder="Street and building number" aria-label="Find a service address" />
           <button type="submit" class="button button--secondary button--sm" data-i18n="desk.addressLookupBtn">Inspect address</button>
         </form>
-        <div id="desk-addr360-card" class="desk-addr360-card" hidden></div>
-      </div>
-      <div class="desk-map-bar">
-        <div class="desk-map-layers" aria-label="Map layers">
+        <div class="desk-map-tools">
+          <details class="desk-layer-menu">
+            <summary data-i18n="desk.layers">Layers</summary>
+            <div class="desk-map-layers" aria-label="Map layers">
           <label><input type="checkbox" data-desk-layer="workOrders" checked /><span data-i18n="desk.mapOrders">Orders</span></label>
           <label><input type="checkbox" data-desk-layer="outages" checked /><span data-i18n="nav.outages">Outages</span></label>
           <label><input type="checkbox" data-desk-layer="crews" checked /><span data-i18n="desk.mapCrews">Crews</span></label>
           <label><input type="checkbox" data-desk-layer="assets" /><span data-i18n="desk.mapAssets">Assets</span></label>
-        </div>
-        <div class="inline-actions">
-          <select id="desk-district-filter" class="desk-map-district" aria-label="Filter map by district">
-            <option value="">All districts</option>
-          </select>
-          <button class="desk-map-expand" type="button" id="desk-expand" data-i18n="desk.expandMap">Expand map</button>
+              <label for="desk-district-filter" data-i18n="region.districtLabel">District</label>
+              <select id="desk-district-filter" class="desk-map-district">
+                <option value="">All districts</option>
+              </select>
+            </div>
+          </details>
+          <button class="desk-map-expand" type="button" id="desk-expand" aria-pressed="false" data-i18n="desk.expandMap">Expand map</button>
         </div>
       </div>
       <div class="desk-map" id="desk-map" aria-label="Map of open work orders"></div>
     </section>
 
-    <div class="desk-resizer" data-resize="inspector" role="separator" aria-orientation="vertical" aria-label="Resize inspector panel"></div>
+    <div class="desk-resizer" data-resize="inspector" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize inspector panel"></div>
 
-    <section class="desk-detail" aria-label="Selected work order inspector">
+    <section class="desk-detail" aria-label="Dispatch inspector">
+      <section id="desk-addr360-card" class="desk-addr360-card" aria-label="Address inspection" tabindex="-1" hidden></section>
       <div class="desk-empty" id="desk-empty-inspector" hidden>Select a work order from the queue or map to inspect details.</div>
       <div class="desk-file" id="desk-file">
         <div>
@@ -89,13 +89,15 @@ export const deskMarkup = `
           </div>
           <h2 id="desk-title"></h2>
           <p class="desk-address" id="desk-address"></p>
-          <div class="desk-coords" id="desk-coords"></div>
+          <details class="desk-location-data">
+            <summary data-i18n="desk.locationDetails">Location details</summary>
+            <div class="desk-coords" id="desk-coords"></div>
+          </details>
         </div>
 
         <p id="desk-description"></p>
-        <div class="desk-work-context" id="desk-work-context"></div>
 
-        <div class="desk-assignment">
+        <div class="desk-assignment" id="desk-assignment">
           <div>
             <label for="desk-crew" data-i18n="desk.fieldCrew">Field crew</label>
             <select id="desk-crew"></select>
@@ -114,6 +116,7 @@ export const deskMarkup = `
           <button class="button button--secondary button--sm" id="desk-rework-btn" type="button" data-i18n="desk.rework">Request rework</button>
         </div>
 
+        <div class="desk-work-context" id="desk-work-context"></div>
         <div id="desk-duplicate-suggestions" hidden></div>
 
         <div class="desk-section" id="desk-checklist-section">
@@ -157,7 +160,7 @@ function isOverdue(order) {
 function escapeHtml(text) {
   const node = document.createElement('span');
   node.textContent = String(text || '');
-  return node.innerHTML;
+  return node.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
 export function mountDispatchDesk(section, { assign, edit, thread, openIncidents, onRefresh, getCurrentUserId, onCreateAtAddress, onToast, getUserRole }) {
@@ -168,6 +171,9 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
   const search = find('search');
   const districtFilter = find('district-filter');
   const selectReportLog = mountReportLog(section.querySelector('.report-log'));
+  const addr360Form = find('addr360-form');
+  const addr360Input = find('addr360-input');
+  const addr360Card = find('addr360-card');
 
   let orders = [];
   let latestQueue = [];
@@ -188,41 +194,48 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
   let detailKey = '';
   let listKey = '';
   let inspectorOrderId = '';
+  let addressRequest = 0;
+  let addressMarker = null;
   const layerState = { workOrders: true, outages: true, crews: true, assets: false };
 
   // Resizable panels (Queue & Inspector)
   section.querySelectorAll('.desk-resizer').forEach((handle) => {
+    const queueHandle = handle.dataset.resize === 'queue';
+    const property = queueHandle ? '--desk-queue-width' : '--desk-inspector-width';
+    const paneWidth = () => handle[queueHandle ? 'previousElementSibling' : 'nextElementSibling'].getBoundingClientRect().width;
+    const resize = (width) => {
+      const limits = queueHandle ? [205, 440] : [245, 480];
+      layout.style.setProperty(property, `${Math.max(limits[0], Math.min(limits[1], width))}px`);
+      handle.setAttribute('aria-valuenow', String(Math.round(paneWidth())));
+    };
+    handle.addEventListener('focus', () => handle.setAttribute('aria-valuenow', String(Math.round(paneWidth()))));
+    handle.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      resize(paneWidth() + (event.key === 'ArrowRight' ? 12 : -12) * (queueHandle ? 1 : -1));
+    });
     handle.addEventListener('pointerdown', (event) => {
       event.preventDefault();
       handle.classList.add('is-dragging');
-      const target = handle.dataset.resize;
-      const startX = event.clientX;
-      const currentVal = parseInt(
-        getComputedStyle(layout).getPropertyValue(target === 'queue' ? '--desk-queue-width' : '--desk-inspector-width') || (target === 'queue' ? '320' : '360'),
-        10
-      );
-      const onMove = (e) => {
-        const delta = e.clientX - startX;
-        const next = target === 'queue'
-          ? Math.max(250, Math.min(440, currentVal + delta))
-          : Math.max(280, Math.min(480, currentVal - delta));
-        layout.style.setProperty(target === 'queue' ? '--desk-queue-width' : '--desk-inspector-width', `${next}px`);
-        map?.invalidateSize();
-      };
+      handle.setPointerCapture(event.pointerId);
+      const start = event.clientX;
+      const initialWidth = paneWidth();
+      const onMove = (next) => resize(initialWidth + (next.clientX - start) * (queueHandle ? 1 : -1));
       const onUp = () => {
         handle.classList.remove('is-dragging');
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointermove', onMove);
       };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('lostpointercapture', onUp, { once: true });
     });
   });
 
   const expand = find('expand');
   expand.onclick = () => {
     const active = section.classList.toggle('desk-map-expanded');
-    expand.textContent = active ? 'Back to 3-pane' : 'Expand map';
+    expand.dataset.i18n = active ? 'desk.restorePanes' : 'desk.expandMap';
+    expand.textContent = t(expand.dataset.i18n);
+    expand.setAttribute('aria-pressed', String(active));
     setTimeout(() => map?.invalidateSize(), 60);
   };
 
@@ -250,7 +263,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input,textarea,select,[contenteditable]')) return;
     if (event.key === '/') { event.preventDefault(); search.focus(); }
     if (event.key === 'Escape' && section.classList.contains('desk-map-expanded')) expand.click();
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && list.contains(event.target)) {
       const rows = [...list.querySelectorAll('[data-order]')];
       const current = rows.findIndex((row) => row.dataset.order === selected);
       const next = rows[current + (event.key === 'ArrowDown' ? 1 : -1)];
@@ -262,9 +275,21 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     }
   });
 
+  function closeAddress(restoreFocus = false) {
+    addressRequest += 1;
+    addr360Card.hidden = true;
+    addressMarker?.remove();
+    addressMarker = null;
+    lastFocus = '';
+    mapSignature = '';
+    draw();
+    if (restoreFocus) addr360Input.focus();
+  }
+
   function choose(id) {
     selected = id;
-    draw();
+    if (!addr360Card.hidden) closeAddress();
+    else draw();
   }
 
   async function loadInspectorExtras(order) {
@@ -527,14 +552,16 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
 
   function draw() {
     if (!section.classList.contains('is-active')) return;
-    const open = orders.filter((item) => !['resolved', 'closed'].includes(item.status));
+    const canReview = ['admin', 'supervisor'].includes(getUserRole?.());
+    const open = orders.filter((item) => !['resolved', 'closed'].includes(item.status)
+      || canReview && item.status === 'resolved' && item.supervisorReviewStatus === 'pending');
 
     // Populate district filter choices dynamically (compare actual values, not just count)
     const districts = [...new Set(open.map((o) => o.district).filter(Boolean))].sort();
     const currentDistrict = districtFilter.value;
     const existingDistrictValues = [...districtFilter.options].slice(1).map((o) => o.value).join('\0');
     if (existingDistrictValues !== districts.join('\0')) {
-      const districtOptions = [new Option('All districts', ''), ...districts.map((d) => new Option(d, d))];
+      const districtOptions = [new Option(t('desk.allDistricts'), ''), ...districts.map((d) => new Option(d, d))];
       districtFilter.replaceChildren(...districtOptions);
       districtFilter.value = districts.includes(currentDistrict) ? currentDistrict : '';
     }
@@ -563,7 +590,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     find('count').textContent = String(queue.length);
 
     const rowsKey = JSON.stringify([
-      selected,
+      selected, getLang(),
       queue.map((r) => [r.id, r.address, r.category, r.reference, r.priority, r.status, r.assignedCrewId, r.updatedAt, r.checklistCompleted, r.checklistTotal]),
       crews.map((c) => [c.id, c.name])
     ]);
@@ -581,17 +608,17 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         const meta = el('span', '', 'desk-row-meta');
         meta.append(
           el('span', row.reference, 'desk-row-ref'),
-          el('span', PRIORITY_LABELS[row.priority] || row.priority, `desk-priority ${row.priority}`)
+          el('span', localizedPriority(row.priority), `desk-priority ${row.priority}`)
         );
         const foot = el('span', '', 'desk-row-foot');
-        const crewName = crews.find((c) => c.id === row.assignedCrewId)?.name || 'Unassigned';
+        const crewName = crews.find((c) => c.id === row.assignedCrewId)?.name || t('desk.waiting');
         foot.append(
-          el('span', `${STATUS_LABELS[row.status] || row.status} · ${crewName}`),
-          isOverdue(row) ? el('span', 'Overdue', 'desk-row-overdue') : el('span', formatRelativeTime(row.updatedAt))
+          el('span', `${localizedStatus(row.status)} · ${crewName}`),
+          isOverdue(row) ? el('span', t('desk.overdue'), 'desk-row-overdue') : el('span', formatRelativeTime(row.updatedAt, Date.now(), getLang()))
         );
         button.append(
           meta,
-          el('strong', row.category),
+          el('strong', localizedCategory(row.category)),
           el('span', [row.address, row.district].filter(Boolean).join(' · '), 'desk-row-address'),
           foot
         );
@@ -601,21 +628,21 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       list.replaceChildren(...rows);
       if (focusedId) rows.find((row) => row.dataset.order === focusedId)?.focus({ preventScroll: true });
       if (!queue.length) {
-        list.append(el('p', open.length ? 'No matching work orders.' : 'No open work orders.', 'desk-empty'));
+        list.append(el('p', open.length ? t('desk.noMatching') : t('desk.noOpen'), 'desk-empty'));
       }
     }
 
-    find('file').hidden = !item;
-    find('empty-inspector').hidden = Boolean(item);
+    find('file').hidden = !item || !addr360Card.hidden;
+    find('empty-inspector').hidden = Boolean(item) || !addr360Card.hidden;
 
     latestQueue = queue;
     if (!map) {
       map = L.map(find('map'), { scrollWheelZoom: true, zoomControl: false }).setView(appConfig.city.center, appConfig.city.zoom);
       L.control.zoom({ position: 'bottomright' }).addTo(map);
-      L.tileLayer(appConfig.map.tileUrl, {
-        maxZoom: 19,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
-      }).addTo(map);
+      L.tileLayer(appConfig.map.tileUrl, { maxZoom: 19, attribution: escapeHtml(appConfig.map.tileAttribution) }).addTo(map);
+      map.attributionControl.setPrefix(false);
+      const mapSize = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+      mapSize.observe(find('map'));
       outageLayer = L.layerGroup().addTo(map);
       assetLayer = L.layerGroup().addTo(map);
       orderLayer = L.layerGroup().addTo(map);
@@ -637,7 +664,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       mapSignature = spatialKey;
       renderMapLayers(queue);
       const focus = JSON.stringify([selected, item?.location]);
-      if (focus !== lastFocus) {
+      if (focus !== lastFocus && addr360Card.hidden) {
         lastFocus = focus;
         if (item?.location) map.setView([item.location.lat, item.location.lng], 15, { animate: false });
         else map.setView(appConfig.city.center, appConfig.city.zoom, { animate: false });
@@ -653,7 +680,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     find('ref').textContent = item.reference;
     find('ref').title = `${t('desk.revision', 'Revision')} ${item.revision || 1}`;
     find('status').textContent = `${localizedStatus(item.status)} · ${formatRelativeTime(item.updatedAt, Date.now(), getLang())}`;
-    find('title').textContent = item.category;
+    find('title').textContent = localizedCategory(item.category);
     find('address').textContent = [item.address, item.district].filter(Boolean).join(' · ');
     find('coords').textContent = item.location
       ? `${item.location.lat.toFixed(5)}, ${item.location.lng.toFixed(5)}`
@@ -674,15 +701,19 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     const reviewBar = find('review-bar');
     if (reviewBar) {
       const role = getUserRole?.() || 'dispatcher';
-      reviewBar.hidden = !(['supervisor', 'admin'].includes(role) && item.status === 'resolved');
+      reviewBar.hidden = !(['supervisor', 'admin'].includes(role) && item.status === 'resolved' && item.supervisorReviewStatus === 'pending');
     }
 
-    const key = JSON.stringify([item.id, item.assignedCrewId, item.revision, crews.map((c) => [c.id, c.name, c.status])]);
+    find('assignment').hidden = item.status === 'resolved';
+    find('assign').classList.toggle('button--primary', !item.assignedCrewId);
+    find('assign').classList.toggle('button--secondary', Boolean(item.assignedCrewId));
+    find('assign').textContent = t(item.assignedCrewId ? 'desk.reassignCrew' : 'desk.assignCrew');
+    const key = JSON.stringify([item.id, item.assignedCrewId, item.revision, getLang(), crews.map((c) => [c.id, c.name, c.status])]);
     if (key !== detailKey) {
       detailKey = key;
-      crew.replaceChildren(new Option('Select a field crew', ''));
+      crew.replaceChildren(new Option(t('desk.selectCrew'), ''));
       for (const c of crews.filter((c) => c.status !== 'offline' || c.id === item.assignedCrewId)) {
-        const option = new Option(`${c.name} · ${c.status.replaceAll('_', ' ')}`, c.id);
+        const option = new Option(`${c.name} · ${localizedStatus(c.status)}`, c.id);
         option.disabled = c.status === 'offline';
         crew.add(option);
       }
@@ -738,29 +769,40 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     } catch (e) { onToast?.(e.message, 'error'); }
   };
 
-  // 360-degree Rudny Address Lookup Omnibox (canonical, ambiguous-aware, partial-restoration-safe)
-  const addr360Form = find('addr360-form');
-  const addr360Input = find('addr360-input');
-  const addr360Card = find('addr360-card');
+  function showAddressResult() {
+    addr360Card.hidden = false;
+    find('file').hidden = true;
+    find('empty-inspector').hidden = true;
+    if (section.classList.contains('desk-map-expanded')) expand.click();
+    addr360Card.querySelector('#addr360-close')?.addEventListener('click', () => closeAddress(true));
+    addr360Card.focus();
+  }
 
   async function inspectAddress360({ address, gisAddressId = '', district = '' }) {
+    const request = ++addressRequest;
     const ru = getLang() === 'ru';
     try {
       const ctx = await getGisAddressContext({ address, gisAddressId, district });
+      if (request !== addressRequest || !section.classList.contains('is-active')) return;
       const activeOut = ctx.activeOutages?.[0] || null;
       const restoredOut = ctx.restoredOutages?.[0] || null;
+      addressMarker?.remove();
+      addressMarker = null;
       if (ctx.location && map) {
-        map.setView([ctx.location.lat, ctx.location.lng], 16);
+        const coordinates = [ctx.location.lat, ctx.location.lng];
+        addressMarker = L.circleMarker(coordinates, { radius: 10, color: '#fff', weight: 2, fillColor: '#176b87', fillOpacity: 1 })
+          .bindTooltip(el('span', ctx.catalogAddress?.address || address)).addTo(map);
+        map.setView(coordinates, 16);
       }
 
       if (ctx.ambiguous && (ctx.ambiguousMatches || []).length > 1) {
         addr360Card.innerHTML = `
           <div class="addr360-head">
             <div>
-              <strong>${escapeHtml(ru ? 'Уточните район (неоднозначный адрес)' : 'Disambiguate address (multiple districts)')}</strong>
+              <strong>${escapeHtml(ru ? 'Уточните район (неоднозначный адрес)' : 'Choose a service address')}</strong>
               <small>${escapeHtml(address)}</small>
             </div>
-            <button type="button" class="icon-button" id="addr360-close" aria-label="Close">×</button>
+            <button type="button" class="icon-button" id="addr360-close" aria-label="${ru ? 'Закрыть' : 'Close'}">×</button>
           </div>
           <div class="addr360-ambiguous">
             ${ctx.ambiguousMatches.map((m) => `
@@ -770,8 +812,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
             `).join('')}
           </div>
         `;
-        addr360Card.hidden = false;
-        addr360Card.querySelector('#addr360-close')?.addEventListener('click', () => { addr360Card.hidden = true; });
+        showAddressResult();
         addr360Card.querySelectorAll('[data-pick-gis]').forEach((btn) => {
           btn.addEventListener('click', () => inspectAddress360({
             address: btn.dataset.pickAddr,
@@ -791,15 +832,15 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         <div class="addr360-head">
           <div>
             <strong>${escapeHtml(ctx.catalogAddress?.address || address)}</strong>
-            <small>${escapeHtml(ctx.district || appConfig.city.name || (ru ? 'Территория обслуживания' : 'Service area'))}${ctx.catalogAddress ? ` · ${escapeHtml(ctx.catalogAddress.districtGroup || '')} · ${escapeHtml(ctx.catalogAddress.coordinateQuality)}` : ''}</small>
+            <small>${escapeHtml(ctx.district || appConfig.city.name || (ru ? 'Территория обслуживания' : 'Service area'))}</small>
           </div>
-          <button type="button" class="icon-button" id="addr360-close" aria-label="Close">×</button>
+          <button type="button" class="icon-button" id="addr360-close" aria-label="${ru ? 'Закрыть' : 'Close'}">×</button>
         </div>
         ${activeOut ? `
           <div class="addr360-outage-alert">
             <strong>${escapeHtml(activeOut.title)}</strong>
             <div>${escapeHtml(ru ? 'Восстановление' : 'Restoration')} · ${escapeHtml(restoreAt ? formatOrgDateTime(restoreAt, appConfig.timezone) : (ru ? 'Уточняется' : 'Time pending'))}${activeOut.waterTankerSchedule ? ` · ${escapeHtml(activeOut.waterTankerSchedule)}` : ''}</div>
-            <button type="button" class="button button--secondary button--sm" id="addr360-log-enq">${escapeHtml(ru ? 'Записать обращение по отключению' : 'Log outage enquiry')}</button>
+            <button type="button" class="button button--primary button--sm" id="addr360-log-enq">${escapeHtml(ru ? 'Записать обращение по отключению' : 'Log outage enquiry')}</button>
           </div>
         ` : restoredOut ? `
           <div class="addr360-restored">
@@ -807,7 +848,9 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
             <small>${escapeHtml(restoredOut.title)}${restoredOut.buildingRestoredAt ? ` · ${escapeHtml(formatOrgDateTime(restoredOut.buildingRestoredAt, appConfig.timezone))}` : ''}</small>
           </div>
         ` : `<div class="addr360-ok">✓ ${escapeHtml(ru ? 'По этому зданию активных отключений нет.' : 'No active outage affecting this building.')}</div>`}
-        <div class="addr360-meta">
+        <details class="addr360-more">
+          <summary>${ru ? 'История и связанные записи' : 'Address history and related records'}</summary>
+          <div class="addr360-meta">
           <span>${escapeHtml(ru ? 'Открытые наряды' : 'Open orders')}: <b>${ctx.activeWorkOrders?.length || 0}</b></span>
           <span>${escapeHtml(ru ? 'История дома' : 'Past orders')}: <b>${histWoCount}</b></span>
           <span>${escapeHtml(ru ? 'Инциденты' : 'Incidents')}: <b>${ctx.incidents?.length || 0}</b></span>
@@ -816,12 +859,12 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
           ${nearbyWoCount ? `<span>${escapeHtml(ru ? 'Рядом' : 'Nearby')} ≤${escapeHtml(formatQuantity(150, 'distance', appConfig.measurementSystem, getLang()))}: <b>${nearbyWoCount}</b></span>` : ''}
           ${districtOutCount ? `<span>${escapeHtml(ru ? 'По району' : 'District-wide')}: <b>${districtOutCount}</b></span>` : ''}
         </div>
-        <div class="inline-actions" style="margin-top:8px">
-          <button type="button" class="button button--secondary button--sm" id="addr360-create-wo">${escapeHtml(ru ? 'Создать заявку по адресу' : 'Create work order here')}</button>
+        </details>
+        <div class="inline-actions addr360-actions">
+          <button type="button" class="button ${activeOut ? 'button--secondary' : 'button--primary'} button--sm" id="addr360-create-wo">${escapeHtml(ru ? 'Создать заявку по адресу' : 'Create work order here')}</button>
         </div>
       `;
-      addr360Card.hidden = false;
-      addr360Card.querySelector('#addr360-close')?.addEventListener('click', () => { addr360Card.hidden = true; });
+      showAddressResult();
       addr360Card.querySelector('#addr360-log-enq')?.addEventListener('click', async () => {
         if (!activeOut) return;
         try {
@@ -836,7 +879,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         } catch (e) { onToast?.(e.message, 'error'); }
       });
       addr360Card.querySelector('#addr360-create-wo')?.addEventListener('click', () => {
-        addr360Card.hidden = true;
+        closeAddress();
         onCreateAtAddress?.({
           address: ctx.catalogAddress?.address || address,
           district: ctx.district || '',
@@ -851,7 +894,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
   addr360Form?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const q = addr360Input.value.trim();
-    if (q.length < 2) { addr360Card.hidden = true; return; }
+    if (q.length < 2) { closeAddress(); return; }
     await inspectAddress360({ address: q });
   });
   find('assign').onclick = async (event) => {
@@ -876,7 +919,12 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
       draw();
     },
     selectOrder(id) {
-      selected = id;
+      search.value = '';
+      districtFilter.value = '';
+      section.querySelector('[data-scope="all"]').click();
+      choose(id);
+    },
+    localize() {
       draw();
     }
   };

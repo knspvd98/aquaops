@@ -1,199 +1,218 @@
 import L from 'leaflet';
 import { localDateTime, localDateTimeToIso } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
-import { formatOrgDateTime } from './i18n.js';
+import { formatNumber, formatOrgDateTime, getLang, localizedCategory, localizedPriority, localizedStatus, t } from './i18n.js';
 import {
   INCIDENT_STATUS_LABELS,
   PRIORITIES,
-  PRIORITY_LABELS,
   WORK_ORDER_CATEGORIES,
   formatRelativeTime
 } from './domain.js';
+import { mountWorkspaceTabs } from './workspace-tabs.js';
 import { getIncidentDetail, getIncidentsList, mutateIncident } from './data-store.js';
 
 export const incidentWorkspaceMarkup = `
   <div class="incident-workspace" id="incident-workspace">
-    <aside class="incident-list-pane" aria-label="Incident register list">
+    <aside class="incident-list-pane" aria-label="Incident register list" data-i18n-aria-label="incident.registerLabel">
       <header class="incident-list-head">
-        <h2>Incidents</h2>
-        <button type="button" class="button button--primary button--sm" id="inc-new-toggle">New incident</button>
+        <h2 data-i18n="incident.register">Incident register</h2>
+        <button type="button" class="button button--primary button--sm" id="inc-new-toggle" data-i18n="incident.new">New incident</button>
       </header>
       <div class="incident-list-filters">
-        <input type="search" id="inc-search" placeholder="Search ref, title, address, district…" aria-label="Search incidents" />
+        <input type="search" id="inc-search" placeholder="Search ref, title, address, district…" data-i18n-placeholder="incident.filterSearch" aria-label="Search incidents" data-i18n-aria-label="incident.searchName" />
         <div class="incident-list-filters__row">
-          <select id="inc-filter-status" aria-label="Filter by status">
-            <option value="active">Active</option>
-            <option value="all">All statuses</option>
-            <option value="reported">Reported</option>
-            <option value="verified">Verified</option>
-            <option value="assigned">Assigned</option>
-            <option value="in_progress">In progress</option>
-            <option value="awaiting_resources">Awaiting resources</option>
-            <option value="resolved">Resolved</option>
-            <option value="closed">Closed</option>
-            <option value="reopened">Reopened</option>
-            <option value="cancelled">Cancelled</option>
+          <select id="inc-filter-status" aria-label="Filter by status" data-i18n-aria-label="incident.filterStatus">
+            <option value="active" data-i18n="incident.active">Active</option>
+            <option value="all" data-i18n="incident.allStatuses">All statuses</option>
+            <option value="reported" data-i18n="incident.status.reported">Reported</option>
+            <option value="verified" data-i18n="incident.status.verified">Verified</option>
+            <option value="assigned" data-i18n="incident.status.assigned">Assigned</option>
+            <option value="in_progress" data-i18n="incident.status.in_progress">In progress</option>
+            <option value="awaiting_resources" data-i18n="incident.status.awaiting_resources">Awaiting resources</option>
+            <option value="resolved" data-i18n="incident.status.resolved">Resolved</option>
+            <option value="closed" data-i18n="incident.status.closed">Closed</option>
+            <option value="reopened" data-i18n="incident.status.reopened">Reopened</option>
+            <option value="cancelled" data-i18n="incident.status.cancelled">Cancelled</option>
           </select>
-          <select id="inc-filter-priority" aria-label="Filter by priority">
-            <option value="all">All priorities</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="normal">Normal</option>
-            <option value="low">Low</option>
+          <select id="inc-filter-priority" aria-label="Filter by priority" data-i18n-aria-label="incident.filterPriority">
+            <option value="all" data-i18n="incident.allPriorities">All priorities</option>
+            <option value="critical" data-i18n="priority.critical">Critical</option>
+            <option value="high" data-i18n="priority.high">High</option>
+            <option value="normal" data-i18n="priority.normal">Normal</option>
+            <option value="low" data-i18n="priority.low">Low</option>
           </select>
         </div>
         <div class="incident-list-filters__row">
-          <select id="inc-filter-assignee" aria-label="Filter by dispatcher">
-            <option value="all">All dispatchers</option>
+          <select id="inc-filter-assignee" aria-label="Filter by dispatcher" data-i18n-aria-label="incident.filterDispatcher">
+            <option value="all" data-i18n="incident.allDispatchers">All dispatchers</option>
           </select>
-          <input type="date" id="inc-filter-from" aria-label="From date" />
+          <input type="date" id="inc-filter-from" aria-label="From date" data-i18n-aria-label="incident.filterDate" />
         </div>
       </div>
 
-      <form id="inc-create-form" class="incident-card" style="margin:10px;border-color:var(--accent-border)" hidden>
-        <h3>Open new incident</h3>
-        <label class="field"><span>Incident title</span><input name="title" required maxlength="160" placeholder="e.g. Distribution main repair" /></label>
-        <div class="incident-list-filters__row">
-          <label class="field"><span>Category</span><select name="category"></select></label>
-          <label class="field"><span>Priority</span><select name="priority"></select></label>
-        </div>
-        <label class="field"><span>Location / Address</span><input name="address" maxlength="240" placeholder="Primary affected address" /></label>
-        <label class="field"><span>Description</span><textarea name="description" rows="2" maxlength="2000" placeholder="Operational summary"></textarea></label>
-        <div class="inline-actions">
-          <button type="submit" class="button button--primary button--sm">Open incident</button>
-          <button type="button" class="button button--ghost button--sm" id="inc-create-cancel">Cancel</button>
-        </div>
-      </form>
-
       <div id="inc-suggest-banner" class="draft-banner" hidden></div>
+      <p id="inc-list-status" class="incident-list-status" role="status"></p>
       <div class="incident-list" id="inc-list"></div>
     </aside>
 
-    <section class="incident-detail-pane" id="inc-detail-pane" aria-label="Incident workspace details">
+    <section class="incident-detail-pane" id="inc-detail-pane" aria-label="Incident workspace details" data-i18n-aria-label="incident.detailLabel">
+      <p role="status" id="inc-status-msg" class="incident-status-message"></p>
       <div class="empty-state" id="inc-empty">
-        <strong>Select or open an incident</strong>
-        <p>Coordinate linked work orders, service interruptions, per-address restoration, and shift handovers here.</p>
+        <strong data-i18n="incident.select">Select or open an incident</strong>
+
       </div>
 
       <div id="inc-detail-body" hidden>
         <div class="conflict-banner" id="inc-conflict-banner" hidden>
-          <strong>Concurrent update detected</strong>
+          <strong data-i18n="incident.conflict">Concurrent update detected</strong>
           <span id="inc-conflict-text"></span>
           <div class="conflict-banner__actions">
-            <button type="button" class="button button--secondary button--sm" id="inc-conflict-reload">Reload latest state</button>
+            <button type="button" class="button button--secondary button--sm" id="inc-conflict-reload" data-i18n="incident.reload">Reload latest state</button>
           </div>
         </div>
 
-        <article class="incident-header-card">
-          <div class="incident-header-card__top">
-            <div>
-              <div class="inline-actions" style="margin-bottom:4px">
-                <span id="inc-ref" class="mono" style="font-size:12px;color:var(--muted-strong)"></span>
-                <span id="inc-status-pill" class="status-pill"></span>
-                <span id="inc-priority-pill" class="priority-pill"></span>
-                <span id="inc-rev" class="mono" style="font-size:11px;color:var(--muted)"></span>
-              </div>
-              <h2 id="inc-title"></h2>
+        <header class="incident-heading">
+          <div class="incident-heading__record">
+            <div class="incident-identifier">
+              <span id="inc-ref" class="mono"></span>
+              <span id="inc-status-pill"></span>
+              <span id="inc-priority-pill"></span>
             </div>
-            <div class="inline-actions">
-              <span role="status" aria-live="polite" id="inc-status-msg" style="font-size:11.5px;color:var(--muted)"></span>
-              <button type="button" class="button button--ghost button--sm" id="inc-refresh">Refresh</button>
-            </div>
+            <h2 id="inc-title"></h2>
+            <p id="inc-summary-line"></p>
           </div>
-          <p id="inc-summary-line" style="margin:0;color:var(--muted-strong);font-size:12.5px"></p>
-          <div class="incident-lifecycle-bar" id="inc-lifecycle-bar" aria-label="Lifecycle actions"></div>
-        </article>
-
-        <div class="incident-grid">
-          <div class="incident-col">
-            <article class="incident-card">
-              <div class="desk-section__head">
-                <h3>Operational details & resolution</h3>
+          <div class="incident-heading__actions">
+            <div class="incident-lifecycle-bar" id="inc-lifecycle-bar" aria-label="Lifecycle actions" data-i18n-aria-label="incident.statusActions"></div>
+            <button type="button" class="text-button" id="inc-edit" data-i18n="incident.edit">Edit details</button>
+            <button type="button" class="text-button" id="inc-refresh" data-i18n="topbar.refresh">Refresh</button>
+          </div>
+        </header>
+        <dl class="incident-facts">
+          <div><dt data-i18n="incident.dispatcher">Responsible dispatcher</dt><dd id="inc-dispatcher"></dd></div>
+          <div><dt data-i18n="incident.eta">Estimated resolution</dt><dd id="inc-estimate"></dd></div>
+          <div><dt data-i18n="incident.revision">Revision</dt><dd id="inc-rev" class="mono"></dd></div>
+        </dl>
+        <div class="workspace-tabs incident-tabs" role="tablist" aria-label="Incident details" data-i18n-aria-label="incident.detailTabs">
+          <button type="button" id="inc-tab-situation" role="tab" aria-controls="inc-situation" aria-selected="true" data-i18n="incident.situation">Situation</button>
+          <button type="button" id="inc-tab-records" role="tab" aria-controls="inc-records" aria-selected="false" data-i18n="incident.records">Linked records</button>
+          <button type="button" id="inc-tab-activity" role="tab" aria-controls="inc-activity" aria-selected="false" data-i18n="incident.activity">Activity and handover</button>
+        </div>
+        <div id="inc-situation" role="tabpanel" aria-labelledby="inc-tab-situation">
+          <div class="incident-situation">
+            <figure class="incident-map-figure">
+              <div class="incident-mini-map" id="inc-mini-map" aria-label="Incident and work order locations" data-i18n-aria-label="incident.mapLabel"></div>
+              <figcaption><span class="incident-map-key incident-map-key--incident" data-i18n="incident.mapIncident">Incident</span><span class="incident-map-key" data-i18n="incident.mapWork">Work site</span></figcaption>
+            </figure>
+            <section class="incident-restoration" aria-labelledby="inc-restoration-heading">
+              <h3 id="inc-restoration-heading" data-i18n="incident.impact">Restoration progress</h3>
+              <div id="inc-impact"></div>
+              <div id="inc-next-warning" class="incident-decision" hidden></div>
+            </section>
+          </div>
+          <section class="incident-section">
+              <div class="incident-section__head">
+                <h3 data-i18n="incident.restoration">Service restoration</h3>
+                <button type="button" class="text-button" id="inc-outage-toggle" aria-expanded="false" aria-controls="inc-outage-form" data-i18n="incident.reportInterruption">Report interruption</button>
               </div>
-              <form id="inc-meta-form" class="form-grid" style="padding:0">
-                <label class="field"><span>Category</span><select name="category"></select></label>
-                <label class="field"><span>Priority</span><select name="priority"></select></label>
-                <label class="field"><span>Responsible dispatcher</span><select name="responsibleDispatcherId"></select></label>
-                <label class="field"><span>Est. resolution</span><input name="estimatedResolutionAt" type="datetime-local" /></label>
-                <label class="field field--wide"><span>Location / Address</span><input name="address" maxlength="240" /></label>
-                <label class="field field--wide"><span>Description</span><textarea name="description" rows="2" maxlength="4000"></textarea></label>
-                <label class="field field--wide"><span>Root cause</span><input name="rootCause" maxlength="1000" placeholder="Document root cause once identified" /></label>
-                <label class="field field--wide"><span>Resolution summary</span><textarea name="resolutionSummary" rows="2" maxlength="2000" placeholder="Required operational summary for closure audit"></textarea></label>
+              <form id="inc-outage-form" class="form-grid incident-interruption-form" hidden>
+                <label class="field field--wide"><span data-i18n="incident.interruptionTitle">Interruption title</span><input name="title" required maxlength="120" placeholder="e.g. Main isolation" data-i18n-placeholder="incident.interruptionHint" /></label>
+                <label class="field"><span data-i18n="incident.type">Type</span><select name="outageType"><option value="emergency" data-i18n="incident.workTypeEmergency">Emergency</option><option value="planned" data-i18n="incident.workTypePlanned">Planned</option></select></label>
+                <label class="field"><span data-i18n="incident.gisDistrict">Include GIS district</span><select name="district"></select></label>
+                <label class="field field--wide"><span data-i18n="incident.additionalAddresses">Additional addresses (one per line)</span><textarea name="addresses" rows="2" placeholder="Street and building number" data-i18n-placeholder="incident.addressesHint"></textarea></label>
+                <label class="field"><span data-i18n="incident.estRestoration">Est. restoration</span><input name="estimatedRestoreAt" type="datetime-local" /></label>
+                <label class="field"><span data-i18n="incident.reason">Reason / Guidance</span><input name="reason" maxlength="500" /></label>
                 <div class="field--wide inline-actions">
-                  <button type="submit" class="button button--secondary button--sm">Save details</button>
-                  <span id="inc-timestamps" style="font-size:11px;color:var(--muted)"></span>
-                </div>
-              </form>
-            </article>
-
-            <article class="incident-card">
-              <div class="desk-section__head">
-                <h3>Service interruptions & per-address restoration</h3>
-                <button type="button" class="button button--secondary button--sm" id="inc-outage-toggle">Report interruption</button>
-              </div>
-              <form id="inc-outage-form" class="form-grid" style="padding:10px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:var(--radius-sm)" hidden>
-                <label class="field field--wide"><span>Interruption title</span><input name="title" required maxlength="120" placeholder="e.g. Main isolation" /></label>
-                <label class="field"><span>Type</span><select name="outageType"><option value="emergency">Emergency</option><option value="planned">Planned</option></select></label>
-                <label class="field"><span>Include GIS district</span><select name="district"></select></label>
-                <label class="field field--wide"><span>Additional addresses (one per line)</span><textarea name="addresses" rows="2" placeholder="Street and building number"></textarea></label>
-                <label class="field"><span>Est. restoration</span><input name="estimatedRestoreAt" type="datetime-local" /></label>
-                <label class="field"><span>Reason / Guidance</span><input name="reason" maxlength="500" /></label>
-                <div class="field--wide inline-actions">
-                  <button type="submit" class="button button--primary button--sm">Record interruption</button>
-                  <button type="button" class="button button--ghost button--sm" id="inc-outage-cancel">Cancel</button>
+                  <button type="submit" class="button button--primary button--sm" data-i18n="incident.recordInterruption">Record interruption</button>
+                  <button type="button" class="button button--ghost button--sm" id="inc-outage-cancel" data-i18n="incident.cancel">Cancel</button>
                 </div>
               </form>
               <div id="inc-outages-list"></div>
-            </article>
-
-            <article class="incident-card">
-              <div class="desk-section__head">
-                <h3>Linked work orders</h3>
+          </section>
+          <section class="incident-section" id="inc-notes-section" hidden>
+            <h3 data-i18n="incident.fieldNotes">Operational notes</h3>
+            <div id="inc-notes"></div>
+          </section>
+        </div>
+        <div id="inc-records" role="tabpanel" aria-labelledby="inc-tab-records" hidden>
+            <article class="incident-section">
+              <div class="incident-section__head">
+                <h3 data-i18n="incident.workOrders">Linked work orders</h3>
               </div>
               <div id="inc-work-list"></div>
-              <form id="inc-link-order-form" class="inline-actions">
-                <select name="orderId" style="flex:1;height:30px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-xs)"></select>
-                <button type="submit" class="button button--secondary button--sm">Link work order</button>
+              <form id="inc-link-order-form" class="incident-link-form">
+                <select name="orderId" aria-label="Work order" data-i18n-aria-label="incident.orderSelect"></select>
+                <button type="submit" class="button button--secondary button--sm" data-i18n="incident.linkOrder">Link work order</button>
               </form>
             </article>
-
-            <article class="incident-card">
-              <div class="desk-section__head">
-                <h3>Shift handovers & resident reports</h3>
+            <article class="incident-section">
+              <h3 data-i18n="incident.linkedAssets">Affected infrastructure assets</h3>
+              <div id="inc-assets-list"></div>
+              <form id="inc-link-asset-form" class="incident-link-form">
+                <select name="assetId" aria-label="Asset" data-i18n-aria-label="incident.assetSelect"></select>
+                <button type="submit" class="button button--secondary button--sm" data-i18n="incident.linkAsset">Link asset</button>
+              </form>
+            </article>
+          <section class="incident-section">
+            <h3 data-i18n="incident.reports">Linked resident reports</h3>
+            <div id="inc-reports-list"></div>
+          </section>
+        </div>
+        <div id="inc-activity" role="tabpanel" aria-labelledby="inc-tab-activity" hidden>
+            <article class="incident-section">
+              <div class="incident-section__head">
+                <h3 data-i18n="incident.handovers">Shift handovers</h3>
               </div>
-              <div id="inc-reports-list"></div>
               <div id="inc-handovers-list"></div>
               <form id="inc-handover-form" class="field">
-                <span>Notes for the next shift</span>
-                <textarea name="note" rows="2" required maxlength="2000" placeholder="Document isolated valves, pending repairs, or customer commitments"></textarea>
-                <div><button type="submit" class="button button--secondary button--sm">Record handover</button></div>
+                <span data-i18n="incident.handoverNotes">Notes for the next shift</span>
+                <textarea name="note" rows="2" required maxlength="2000" placeholder="Document isolated valves, pending repairs, or customer commitments" data-i18n-placeholder="incident.handoverHint"></textarea>
+                <div><button type="submit" class="button button--secondary button--sm" data-i18n="incident.recordHandover">Record handover</button></div>
               </form>
             </article>
-          </div>
-
-          <div class="incident-col">
-            <article class="incident-card">
-              <h3>Contextual map</h3>
-              <div class="incident-mini-map" id="inc-mini-map"></div>
-            </article>
-
-            <article class="incident-card">
-              <h3>Affected infrastructure assets</h3>
-              <div id="inc-assets-list"></div>
-              <form id="inc-link-asset-form" class="inline-actions">
-                <select name="assetId" style="flex:1;height:30px;padding:0 8px;border:1px solid var(--border-strong);border-radius:var(--radius-xs)"></select>
-                <button type="submit" class="button button--secondary button--sm">Link asset</button>
-              </form>
-            </article>
-
-            <article class="incident-card">
-              <h3>Event timeline</h3>
-              <div class="timeline-list" id="inc-timeline"></div>
-            </article>
-          </div>
+          <section class="incident-section">
+            <h3 data-i18n="incident.timeline">Event timeline</h3>
+            <div class="timeline-list" id="inc-timeline"></div>
+          </section>
         </div>
       </div>
     </section>
+    <dialog class="modal incident-modal" id="inc-create-dialog" aria-labelledby="inc-create-title">
+      <form id="inc-create-form" class="incident-editor">
+        <h2 id="inc-create-title" data-i18n="incident.openTitle">Open new incident</h2>
+        <label class="field"><span data-i18n="incident.title">Incident title</span><input name="title" required maxlength="160" placeholder="e.g. Distribution main repair" data-i18n-placeholder="incident.titleHint" /></label>
+        <div class="form-grid incident-two-fields">
+          <label class="field"><span data-i18n="incident.category">Category</span><select name="category"></select></label>
+          <label class="field"><span data-i18n="incident.priority">Priority</span><select name="priority"></select></label>
+        </div>
+        <label class="field"><span data-i18n="incident.address">Location / Address</span><input name="address" maxlength="240" placeholder="Primary affected address" data-i18n-placeholder="incident.addressHint" /></label>
+        <label class="field"><span data-i18n="incident.description">Description</span><textarea name="description" rows="2" maxlength="2000" placeholder="Operational summary" data-i18n-placeholder="incident.summaryHint"></textarea></label>
+        <p class="form-error" id="inc-create-error" role="alert"></p>
+        <div class="modal-actions">
+          <button type="submit" class="button button--primary button--sm" data-i18n="incident.open">Open incident</button>
+          <button type="button" class="button button--ghost button--sm" id="inc-create-cancel" data-i18n="incident.cancel">Cancel</button>
+        </div>
+      </form>
+
+    </dialog>
+    <dialog class="modal incident-modal" id="inc-meta-dialog" aria-labelledby="inc-meta-title">
+              <form id="inc-meta-form" class="form-grid incident-editor">
+                <h2 class="field--wide" id="inc-meta-title" data-i18n="incident.edit">Edit details</h2>
+                <label class="field"><span data-i18n="incident.category">Category</span><select name="category"></select></label>
+                <label class="field"><span data-i18n="incident.priority">Priority</span><select name="priority"></select></label>
+                <label class="field"><span data-i18n="incident.dispatcher">Responsible dispatcher</span><select name="responsibleDispatcherId"></select></label>
+                <label class="field"><span data-i18n="incident.estResolution">Est. resolution</span><input name="estimatedResolutionAt" type="datetime-local" /></label>
+                <label class="field field--wide"><span data-i18n="incident.address">Location / Address</span><input name="address" maxlength="240" /></label>
+                <label class="field field--wide"><span data-i18n="incident.description">Description</span><textarea name="description" rows="2" maxlength="4000"></textarea></label>
+                <label class="field field--wide"><span data-i18n="incident.rootCause">Root cause</span><input name="rootCause" maxlength="1000" placeholder="Document root cause once identified" data-i18n-placeholder="incident.rootHint" /></label>
+                <label class="field field--wide"><span data-i18n="incident.resolutionSummary">Resolution summary</span><textarea name="resolutionSummary" rows="2" maxlength="2000" placeholder="Required operational summary for closure audit" data-i18n-placeholder="incident.resolutionHint"></textarea></label>
+                <p class="field--wide form-error" id="inc-meta-error" role="alert"></p>
+                <div class="field--wide modal-actions">
+                  <button type="button" class="button button--ghost" id="inc-meta-cancel" data-i18n="incident.cancel">Cancel</button>
+                  <button type="submit" class="button button--primary" data-i18n="incident.saveDetails">Save details</button>
+                  <span id="inc-timestamps"></span>
+                </div>
+              </form>
+    </dialog>
   </div>`;
 
 function el(tag, text, className) {
@@ -203,16 +222,32 @@ function el(tag, text, className) {
   return node;
 }
 
-function toDateTimeLocal(value) {
-  return localDateTime(value, appConfig.timezone);
+const label = (key, ...values) => t(`incident.${key}`).replace(/\{(\d+)\}/g, (_, index) => values[index] ?? '');
+const incidentStatus = (status) => t(`incident.status.${status}`, INCIDENT_STATUS_LABELS[status] || status);
+
+const nextStage = {
+  reported: 'verified', verified: 'in_progress', assigned: 'in_progress',
+  awaiting_resources: 'in_progress', reopened: 'in_progress', in_progress: 'resolved', resolved: 'closed'
+};
+
+function identifier(node, selected) {
+  node.classList.toggle('is-active', selected);
+  if (selected) node.setAttribute('aria-current', 'true');
+  else node.removeAttribute('aria-current');
 }
 
-export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutated, onToast }) {
+export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutated, onToast, openOrder, openAsset }) {
   const q = (selector) => section.querySelector(selector);
   const listEl = q('#inc-list');
   const statusMsg = q('#inc-status-msg');
   const createForm = q('#inc-create-form');
   const metaForm = q('#inc-meta-form');
+  const createDialog = q('#inc-create-dialog');
+  const metaDialog = q('#inc-meta-dialog');
+  const createError = q('#inc-create-error');
+  const metaError = q('#inc-meta-error');
+  const nextMessage = q('#inc-next-warning');
+  const listStatus = q('#inc-list-status');
   const outageForm = q('#inc-outage-form');
   const linkOrderForm = q('#inc-link-order-form');
   const linkAssetForm = q('#inc-link-asset-form');
@@ -226,22 +261,43 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
   let miniMap = null;
   let miniMarkers = null;
 
-  // Populate static selects
-  [createForm.elements.category, metaForm.elements.category].forEach((sel) => {
-    sel.replaceChildren(...WORK_ORDER_CATEGORIES.map((c) => new Option(c, c)));
+  let listRequest = 0;
+  let detailRequest = 0;
+  let searchTimer = null;
+  const tabs = mountWorkspaceTabs(q('.incident-tabs'), {
+    change(tab) {
+      if (tab.id === 'inc-tab-situation' && current && section.classList.contains('is-active')) drawMiniMap(current);
+    }
   });
-  [createForm.elements.priority, metaForm.elements.priority].forEach((sel) => {
-    sel.replaceChildren(...PRIORITIES.map((p) => new Option(PRIORITY_LABELS[p], p)));
-    sel.value = 'normal';
-  });
+
+  function fillCategories(form, category = '') {
+    const names = new Set(WORK_ORDER_CATEGORIES);
+    if (category) names.add(category);
+    form.elements.category.replaceChildren(...[...names].filter(Boolean).map((name) => new Option(localizedCategory(name), name)));
+    form.elements.priority.replaceChildren(...PRIORITIES.map((priority) => new Option(localizedPriority(priority), priority)));
+  }
+
+  function showOutageForm(open) {
+    outageForm.hidden = !open;
+    q('#inc-outage-toggle').setAttribute('aria-expanded', String(open));
+    if (open) outageForm.elements.title.focus();
+  }
+
+  function textAction(text, handler, className = 'text-button') {
+    const button = el('button', text, className);
+    button.type = 'button';
+    button.onclick = handler;
+    return button;
+  }
 
   function drawMiniMap(record) {
     if (!miniMap) {
-      miniMap = L.map(q('#inc-mini-map'), { zoomControl: false, attributionControl: false }).setView(appConfig.city.center, appConfig.city.zoom);
-      L.tileLayer(appConfig.map.tileUrl, { maxZoom: 19 }).addTo(miniMap);
+      miniMap = L.map(q('#inc-mini-map'), { zoomControl: true, scrollWheelZoom: false }).setView(appConfig.city.center, appConfig.city.zoom);
+      L.tileLayer(appConfig.map.tileUrl, { maxZoom: 19, attribution: appConfig.map.tileAttribution }).addTo(miniMap);
+      miniMap.attributionControl.setPrefix(false);
       miniMarkers = L.layerGroup().addTo(miniMap);
     }
-    requestAnimationFrame(() => miniMap.invalidateSize());
+    miniMap.invalidateSize({ pan: false });
     miniMarkers.clearLayers();
     const coords = [];
     if (record.location) {
@@ -261,118 +317,141 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     else miniMap.setView(appConfig.city.center, appConfig.city.zoom, { animate: false });
   }
 
+  function fillMetadata(record) {
+    fillCategories(metaForm, record.category);
+    metaForm.elements.responsibleDispatcherId.replaceChildren(
+      new Option(label('unassigned'), ''),
+      ...(getWorkspace().dispatchers || []).map((d) => new Option(d.displayName, d.id))
+    );
+    for (const name of ['category', 'priority', 'responsibleDispatcherId', 'address', 'description', 'rootCause', 'resolutionSummary']) {
+      metaForm.elements[name].value = record[name] || '';
+    }
+    metaForm.elements.estimatedResolutionAt.value = localDateTime(record.estimatedResolutionAt, appConfig.timezone);
+    q('#inc-timestamps').textContent = label('opened', formatOrgDateTime(record.createdAt, appConfig.timezone));
+  }
+
   function renderDetail(record) {
+    const sameIncident = current?.id === record?.id;
     current = record;
     q('#inc-empty').hidden = Boolean(record);
     q('#inc-detail-body').hidden = !record;
     q('#inc-conflict-banner').hidden = true;
     if (!record) return;
+    if (!sameIncident) {
+      q('#inc-detail-pane').scrollTop = 0;
+      outageForm.reset();
+      handoverForm.reset();
+      showOutageForm(false);
+      tabs.select(contextOrderId ? 'inc-tab-records' : 'inc-tab-situation');
+    }
 
     const ws = getWorkspace();
     const isTerminal = ['closed', 'cancelled'].includes(record.status);
     q('#inc-ref').textContent = record.reference || record.id.slice(0, 8);
     const pill = q('#inc-status-pill');
-    pill.textContent = INCIDENT_STATUS_LABELS[record.status] || record.status;
+    pill.textContent = incidentStatus(record.status);
     pill.className = `status-pill status-pill--${record.status}`;
     const prio = q('#inc-priority-pill');
-    prio.textContent = PRIORITY_LABELS[record.priority] || record.priority;
+    prio.textContent = localizedPriority(record.priority);
     prio.className = `priority-pill priority-pill--${record.priority}`;
-    q('#inc-rev').textContent = `rev ${record.revision}`;
+    q('#inc-rev').textContent = formatNumber(record.revision);
     q('#inc-title').textContent = record.title;
+    q('#inc-summary-line').textContent = [localizedCategory(record.category), record.address || label('noAddress')].filter(Boolean).join(' · ');
+    q('#inc-dispatcher').textContent = record.responsibleDispatcherName || label('unassigned');
+    q('#inc-estimate').textContent = record.estimatedResolutionAt
+      ? formatOrgDateTime(record.estimatedResolutionAt, appConfig.timezone) : label('noEstimate');
+    q('#inc-edit').hidden = isTerminal;
 
-    const summary = record.affectedAddressesSummary || { total: 0, restored: 0, unrestored: 0 };
-    q('#inc-summary-line').textContent = [
-      record.category,
-      record.address || 'No primary address',
-      `${(record.work || []).length} work order${(record.work || []).length === 1 ? '' : 's'}`,
-      `${summary.unrestored} address${summary.unrestored === 1 ? '' : 'es'} awaiting restoration`
-    ].join(' · ');
-
-    // Valid backend lifecycle transitions
     const bar = q('#inc-lifecycle-bar');
-    bar.replaceChildren(el('span', 'Transition:', 'mono'));
-    (record.allowedTransitions || []).forEach((target) => {
-      const btn = el(
-        'button',
-        INCIDENT_STATUS_LABELS[target] || target,
-        `button button--sm ${target === 'closed' || target === 'resolved' ? 'button--primary' : target === 'cancelled' ? 'button--danger-soft' : 'button--secondary'}`
-      );
-      btn.type = 'button';
-      btn.onclick = () => void runMutation(record.id, {
-        action: 'transition',
-        status: target,
-        rootCause: metaForm.elements.rootCause.value,
-        resolutionSummary: metaForm.elements.resolutionSummary.value
-      });
-      bar.append(btn);
-    });
+    const allowed = record.allowedTransitions || [];
+    const primary = allowed.includes(nextStage[record.status]) ? nextStage[record.status] : allowed.find((status) => status !== 'cancelled');
+    const transitionButton = (target, css) => textAction(incidentStatus(target), () => {
+      if (target === 'cancelled' && !window.confirm(label('confirmCancel', record.reference))) return;
+      void runMutation(record.id, { action: 'transition', status: target });
+    }, css);
+    bar.replaceChildren();
+    if (primary) bar.append(transitionButton(primary, 'button button--sm button--primary'));
+    const otherStages = allowed.filter((status) => status !== primary);
+    if (otherStages.length) {
+      const disclosure = el('details', undefined, 'incident-stage-menu');
+      const options = el('div', undefined, 'incident-stage-menu__options');
+      options.append(...otherStages.map((stage) => transitionButton(stage, 'text-button')));
+      disclosure.append(el('summary', label('otherStages')), options);
+      bar.append(disclosure);
+    }
 
-    // Metadata form
-    const dispatchers = ws.dispatchers || [];
-    metaForm.elements.responsibleDispatcherId.replaceChildren(
-      new Option('Unassigned', ''),
-      ...dispatchers.map((d) => new Option(d.displayName, d.id))
+    const affected = (record.outages || []).filter((outage) => outage.status !== 'cancelled').flatMap((outage) => outage.addresses);
+    const restored = affected.filter((address) => address.restoredAt).length;
+    const summary = { total: affected.length, restored, unrestored: affected.length - restored };
+    const impact = q('#inc-impact');
+    impact.replaceChildren();
+    const progress = el('progress');
+    progress.max = Math.max(summary.total, 1);
+    progress.value = summary.restored;
+    progress.setAttribute('aria-label', label('impact'));
+    impact.append(
+      el('strong', formatNumber(summary.unrestored), 'incident-restoration__number'),
+      el('p', summary.total ? label('waitingAddresses') : label('noAddresses'), 'incident-restoration__caption')
     );
-    metaForm.elements.category.value = record.category || 'Leak';
-    metaForm.elements.priority.value = record.priority || 'normal';
-    metaForm.elements.responsibleDispatcherId.value = record.responsibleDispatcherId || '';
-    metaForm.elements.estimatedResolutionAt.value = toDateTimeLocal(record.estimatedResolutionAt);
-    metaForm.elements.address.value = record.address || '';
-    metaForm.elements.description.value = record.description || '';
-    metaForm.elements.rootCause.value = record.rootCause || '';
-    metaForm.elements.resolutionSummary.value = record.resolutionSummary || '';
-    [...metaForm.elements].forEach((ctrl) => { ctrl.disabled = isTerminal; });
-    q('#inc-timestamps').textContent = [
-      `Opened ${formatRelativeTime(record.createdAt)}`,
-      record.actualResolutionAt ? `Resolved ${formatRelativeTime(record.actualResolutionAt)}` : '',
-      record.closedAt ? `Closed ${formatRelativeTime(record.closedAt)}` : ''
-    ].filter(Boolean).join(' · ');
+    if (summary.total) {
+      impact.append(progress, el('p', label('restoredTotal', formatNumber(summary.restored), formatNumber(summary.total)), 'incident-restoration__legend'));
+    }
+    const openWork = (record.work || []).filter(({status}) => !['completed', 'resolved', 'closed', 'cancelled'].includes(status)).length;
+    nextMessage.hidden = !openWork;
+    nextMessage.textContent = label('openWork', formatNumber(openWork));
 
-    // Outages & Per-Address Restoration
-    outageForm.elements.district.replaceChildren(
-      new Option('Individual addresses only', ''),
-      ...districts.map((d) => new Option(d, d))
-    );
+    const notes = [
+      ['description', record.description], ['rootCause', record.rootCause], ['resolutionSummary', record.resolutionSummary]
+    ].filter(([, value]) => value);
+    q('#inc-notes-section').hidden = !notes.length;
+    q('#inc-notes').replaceChildren(...notes.map(([name, value]) => {
+      const note = el('div', undefined, 'incident-note');
+      note.append(el('h4', label(name)), el('p', value));
+      return note;
+    }));
+
+    const districtSelect = outageForm.elements.district;
+    const savedDistrict = districtSelect.value;
+    districtSelect.replaceChildren(new Option(label('individualAddresses'), ''), ...districts.map((d) => new Option(d, d)));
+    districtSelect.value = districts.includes(savedDistrict) ? savedDistrict : '';
     q('#inc-outage-toggle').hidden = isTerminal;
-    if (isTerminal) outageForm.hidden = true;
+    if (isTerminal) showOutageForm(false);
 
     const outagesWrap = q('#inc-outages-list');
-    if (!(record.outages || []).length) {
-      outagesWrap.replaceChildren(el('p', 'No service interruptions recorded on this incident.', 'report-log-feedback'));
+    const openOutages = new Set([...outagesWrap.querySelectorAll('details[open]')].map((node) => node.dataset.outage));
+    if (!record.outages?.length) {
+      outagesWrap.replaceChildren(el('p', label('noOutages'), 'incident-empty-note'));
     } else {
-      outagesWrap.replaceChildren(...record.outages.map((o) => {
-        const box = document.createElement('details');
-        box.open = true;
-        box.style.cssText = 'border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;margin-bottom:8px;background:var(--surface-subtle)';
-        const prog = o.restorationProgress || { restored: 0, total: o.addresses.length, percent: 0, partial: false };
-        const sum = document.createElement('summary');
-        sum.style.cssText = 'cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:12.5px';
-        sum.append(
-          el('span', `${o.title} (${o.outageType === 'planned' ? 'Planned' : 'Emergency'}) · ${prog.restored}/${prog.total} restored${prog.partial ? ' · Partial' : ''}`),
-          el('span', o.status, `outage-state outage-state--${o.status}`)
+      outagesWrap.replaceChildren(...record.outages.map((outage, index) => {
+        const box = el('details', undefined, 'incident-outage');
+        box.dataset.outage = outage.id;
+        box.open = openOutages.has(outage.id) || (!sameIncident && index === 0) || (record.outages.length === 1 && !outagesWrap.querySelector('details'));
+        const progress = outage.restorationProgress || { restored: 0, total: outage.addresses.length, percent: 0, partial: false };
+        const row = el('summary');
+        const headline = el('span');
+        headline.append(
+          el('strong', outage.title),
+          el('span', label('restorationCount', progress.restored, progress.total), 'incident-outage__count')
         );
-        box.append(sum);
-        const barWrap = el('div', undefined, 'progress-bar');
-        barWrap.style.margin = '6px 0';
-        const track = el('div', undefined, 'progress-bar__track');
-        const fill = el('div', undefined, 'progress-bar__fill');
-        fill.style.width = `${prog.percent}%`;
-        track.append(fill);
-        barWrap.append(track, el('span', `${prog.percent}%`, 'progress-bar__label'));
-        box.append(barWrap);
-        o.addresses.forEach((a) => {
-          const row = el('div', undefined, 'incident-address-row');
-          row.append(el('span', [a.district, a.address].filter(Boolean).join(' · ')));
-          if (a.restoredAt) {
-            row.append(el('span', `Restored ${formatOrgDateTime(a.restoredAt, appConfig.timezone)}`, 'status-pill status-pill--resolved'));
-          } else if (!isTerminal && o.status !== 'cancelled') {
-            const btn = el('button', 'Restore address', 'button button--secondary button--sm');
-            btn.type = 'button';
-            btn.onclick = () => void runMutation(record.id, { action: 'restore', addressId: a.id });
-            row.append(btn);
+        row.append(headline, el('span', t(`outage.status.${outage.status}`, outage.status), `outage-state outage-state--${outage.status}`));
+        box.append(row);
+        const eta = outage.revisedRestoreAt || outage.estimatedRestoreAt;
+        box.append(el('p', [
+          t(`workType.${outage.outageType}`, outage.outageType),
+          eta && label('restorationEta', formatOrgDateTime(eta, appConfig.timezone))
+        ].filter(Boolean).join(' · '), 'incident-outage__meta'));
+        for (const address of outage.addresses) {
+          const addressRow = el('div', undefined, 'incident-address-row');
+          addressRow.append(el('span', [address.address, address.district].filter(Boolean).join(' · ')));
+          if (address.restoredAt) {
+            addressRow.append(el('span', label('restoredAt', formatOrgDateTime(address.restoredAt, appConfig.timezone)), 'status-pill status-pill--resolved'));
+          } else if (!isTerminal && outage.status !== 'cancelled') {
+            addressRow.append(textAction(label('restoreAddress'), () => {
+              void runMutation(record.id, { action: 'restore', addressId: address.id });
+            }, 'button button--secondary button--sm'));
           }
-          box.append(row);
-        });
+          box.append(addressRow);
+        }
         return box;
       }));
     }
@@ -380,19 +459,20 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     // Linked Work Orders
     const workWrap = q('#inc-work-list');
     if (!(record.work || []).length) {
-      workWrap.replaceChildren(el('p', 'No work orders linked yet.', 'report-log-feedback'));
+      workWrap.replaceChildren(el('p', label('noWork'), 'report-log-feedback'));
     } else {
       workWrap.replaceChildren(...record.work.map((w) => {
         const row = el('div', undefined, 'incident-address-row');
         const left = el('div');
         left.append(
-          el('strong', `${w.reference} · ${w.category || 'Work order'}`),
+          openOrder ? textAction(`${w.reference} · ${localizedCategory(w.category)}`, () => openOrder(w.id))
+            : el('strong', `${w.reference} · ${localizedCategory(w.category)}`),
           el('div', `${w.address}${w.crewName ? ` · ${w.crewName}` : ''}`, 'report-log-feedback')
         );
         const right = el('div', undefined, 'inline-actions');
-        right.append(el('span', w.status.replaceAll('_', ' '), `status-pill status-pill--${w.status}`));
+        right.append(el('span', localizedStatus(w.status), `status-pill status-pill--${w.status}`));
         if (!isTerminal) {
-          const unlink = el('button', 'Unlink', 'text-button text-button--danger');
+          const unlink = el('button', label('unlink'), 'text-button text-button--danger');
           unlink.type = 'button';
           unlink.onclick = () => void runMutation(record.id, { action: 'unlink', orderId: w.id });
           right.append(unlink);
@@ -403,7 +483,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     }
     const availableOrders = (ws.workOrders || []).filter((w) => !(record.work || []).some((lw) => lw.id === w.id));
     linkOrderForm.elements.orderId.replaceChildren(
-      new Option('Select a work order to link…', ''),
+      new Option(label('chooseWork'), ''),
       ...availableOrders.map((w) => new Option(`${w.reference} · ${w.address} (${w.status})`, w.id))
     );
     if (contextOrderId && availableOrders.some((w) => w.id === contextOrderId)) {
@@ -414,15 +494,15 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     // Affected Assets
     const assetsWrap = q('#inc-assets-list');
     if (!(record.assets || []).length) {
-      assetsWrap.replaceChildren(el('p', 'No infrastructure assets linked.', 'report-log-feedback'));
+      assetsWrap.replaceChildren(el('p', label('noAssets'), 'report-log-feedback'));
     } else {
       assetsWrap.replaceChildren(...record.assets.map((a) => {
         const row = el('div', undefined, 'incident-address-row');
         row.append(
-          el('span', `${a.code} · ${a.name} (${a.condition})`),
+          openAsset ? textAction(`${a.code} · ${a.name}`, () => openAsset(a.id)) : el('span', `${a.code} · ${a.name}`),
           !isTerminal
             ? (() => {
-                const btn = el('button', 'Remove', 'text-button text-button--danger');
+                const btn = el('button', label('remove'), 'text-button text-button--danger');
                 btn.type = 'button';
                 btn.onclick = () => void runMutation(record.id, { action: 'unlink_asset', assetId: a.id });
                 return btn;
@@ -434,7 +514,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     }
     const availableAssets = (ws.assets || []).filter((a) => !(record.assets || []).some((la) => la.id === a.id));
     linkAssetForm.elements.assetId.replaceChildren(
-      new Option('Link network asset…', ''),
+      new Option(label('chooseAsset'), ''),
       ...availableAssets.map((a) => new Option(`${a.code} · ${a.name}`, a.id))
     );
     linkAssetForm.hidden = isTerminal || !availableAssets.length;
@@ -442,8 +522,8 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     // Resident Reports & Shift Handovers
     const reportsWrap = q('#inc-reports-list');
     reportsWrap.replaceChildren();
-    if ((record.reports || []).length) {
-      reportsWrap.append(el('strong', `Linked resident calls (${record.reports.length})`));
+    if (!record.reports?.length) reportsWrap.append(el('p', label('noReports'), 'incident-empty-note'));
+    else {
       record.reports.forEach((r) => {
         const row = el('div', undefined, 'incident-address-row');
         row.append(el('span', `${r.reference} · ${r.address}: ${r.summary}`));
@@ -454,7 +534,6 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     const handoversWrap = q('#inc-handovers-list');
     handoversWrap.replaceChildren();
     if ((record.handovers || []).length) {
-      handoversWrap.append(el('strong', `Shift handovers (${record.handovers.length})`));
       record.handovers.forEach((h) => {
         const row = el('div', undefined, 'incident-address-row');
         const info = el('div');
@@ -464,14 +543,14 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
         );
         row.append(info);
         if (h.acceptedBy) {
-          row.append(el('span', `Accepted by ${h.acceptedBy}`, 'status-pill status-pill--resolved'));
+          row.append(el('span', label('acceptedBy', h.acceptedBy), 'status-pill status-pill--resolved'));
         } else if (h.canAccept && !isTerminal) {
-          const btn = el('button', 'Accept handover', 'button button--secondary button--sm');
+          const btn = el('button', label('acceptHandover'), 'button button--secondary button--sm');
           btn.type = 'button';
           btn.onclick = () => void runMutation(record.id, { action: 'accept', handoverId: h.id });
           row.append(btn);
         } else {
-          row.append(el('span', 'Pending incoming shift', 'status-pill status-pill--awaiting_resources'));
+          row.append(el('span', label('pendingHandover'), 'status-pill status-pill--awaiting_resources'));
         }
         handoversWrap.append(row);
       });
@@ -481,20 +560,20 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     // Event Timeline
     const timelineWrap = q('#inc-timeline');
     if (!(record.timeline || []).length) {
-      timelineWrap.replaceChildren(el('p', 'No timeline events recorded.', 'report-log-feedback'));
+      timelineWrap.replaceChildren(el('p', label('noTimeline'), 'report-log-feedback'));
     } else {
       timelineWrap.replaceChildren(...record.timeline.map((ev) => {
         const item = el('div', undefined, 'timeline-item');
         const detailText = ev.details?.to ? `${ev.details.from} → ${ev.details.to}` : ev.details?.address || ev.details?.reference || '';
         item.append(
           el('strong', `${ev.action.replaceAll('_', ' ')}${detailText ? ` (${detailText})` : ''}`),
-          el('small', `${ev.actor?.displayName || 'System'} · ${formatOrgDateTime(ev.createdAt, appConfig.timezone)}`)
+          el('small', `${ev.actor?.displayName || label('system')} · ${formatOrgDateTime(ev.createdAt, appConfig.timezone)}`)
         );
         return item;
       }));
     }
 
-    drawMiniMap(record);
+    if (!q('#inc-situation').hidden) drawMiniMap(record);
   }
 
   function renderList() {
@@ -502,31 +581,33 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     const assigneeSelect = q('#inc-filter-assignee');
     const prevAssignee = assigneeSelect.value;
     assigneeSelect.replaceChildren(
-      new Option('All dispatchers', 'all'),
-      new Option('Unassigned', 'unassigned'),
+      new Option(label('allDispatchers'), 'all'),
+      new Option(label('unassigned'), 'unassigned'),
       ...(ws.dispatchers || []).map((d) => new Option(d.displayName, d.id))
     );
     assigneeSelect.value = prevAssignee || 'all';
 
     if (!incidents.length) {
-      listEl.replaceChildren(el('div', 'No incidents match these filters.', 'desk-empty'));
+      listEl.replaceChildren(el('div', label('noMatching'), 'desk-empty'));
       return;
     }
     listEl.replaceChildren(...incidents.map((item) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `incident-row${current?.id === item.id ? ' is-active' : ''}`;
+      btn.className = 'incident-row';
+      btn.dataset.incidentId = item.id;
+      identifier(btn, current?.id === item.id);
       const top = el('div', undefined, 'incident-row__top');
       top.append(
         el('span', item.reference || item.id.slice(0, 8), 'incident-row__ref'),
-        el('span', INCIDENT_STATUS_LABELS[item.status] || item.status, `status-pill status-pill--${item.status}`)
+        el('span', incidentStatus(item.status), `status-pill status-pill--${item.status}`)
       );
       const meta = el('div', undefined, 'incident-row__meta');
       meta.append(
-        el('span', PRIORITY_LABELS[item.priority] || item.priority, `desk-priority ${item.priority}`),
-        el('span', `${item.workCount ?? (item.work?.length || 0)} WO`),
-        el('span', `${item.unrestoredAddresses ?? 0} unrestored`),
-        el('span', formatRelativeTime(item.updatedAt || item.createdAt))
+        el('span', localizedPriority(item.priority), `desk-priority ${item.priority}`),
+        el('span', label('workInList', formatNumber(item.workCount ?? (item.work?.length || 0)))),
+        el('span', label('unrestoredInList', formatNumber(item.unrestoredAddresses ?? 0))),
+        el('span', formatRelativeTime(item.updatedAt || item.createdAt, Date.now(), getLang()))
       );
       btn.append(top, el('strong', item.title), meta);
       btn.onclick = () => void selectIncident(item.id);
@@ -534,20 +615,30 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     }));
   }
 
-  async function selectIncident(id) {
-    if (!id) { renderDetail(null); return; }
-    statusMsg.textContent = 'Loading…';
+  async function selectIncident(id, { background = false } = {}) {
+    const request = ++detailRequest;
+    if (!id) {
+      renderDetail(null);
+      statusMsg.textContent = '';
+      return;
+    }
+    if (!background) statusMsg.textContent = label('loading');
     try {
       const record = await getIncidentDetail(id);
+      if (request !== detailRequest) return;
+      if (background && (createDialog.open || metaDialog.open || !outageForm.hidden || handoverForm.elements.note.value.trim())) return;
+      if (background && current?.id === record.id && JSON.stringify(current) === JSON.stringify(record)) return;
       renderDetail(record);
-      renderList();
+      for (const row of listEl.children) identifier(row, row.dataset.incidentId === record.id);
       statusMsg.textContent = '';
     } catch (error) {
-      statusMsg.textContent = error.message;
+      if (request === detailRequest) statusMsg.textContent = error.message;
     }
   }
 
-  async function load(selectId = current?.id || '') {
+  async function load(selectId = current?.id || '', { background = false, retainSelection = false } = {}) {
+    const request = ++listRequest;
+    const detailAtStart = detailRequest;
     const params = {
       status: q('#inc-filter-status').value,
       priority: q('#inc-filter-priority').value,
@@ -558,77 +649,92 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     try {
       params.from = localDateTimeToIso(q('#inc-filter-from').value, appConfig.timezone);
       const data = await getIncidentsList(params);
+      if (request !== listRequest) return;
+      const oldList = incidents;
       incidents = data.items || [];
       districts = data.districts || [];
+      listStatus.textContent = label('resultCount', formatNumber(incidents.length));
       const suggest = q('#inc-suggest-banner');
-      if (contextOrderId && !data.linked && (data.candidates || []).length) {
-        const top = data.candidates[0];
-        suggest.hidden = false;
+      const candidate = contextOrderId && !data.linked && data.candidates?.[0];
+      suggest.hidden = !candidate;
+      if (candidate) {
         suggest.replaceChildren(
-          el('span', `Suggested match for selected order: ${top.reference} — ${top.title} (${top.reasons.join(', ')})`),
-          (() => {
-            const btn = el('button', 'Inspect', 'text-button');
-            btn.type = 'button';
-            btn.onclick = () => void selectIncident(top.id);
-            return btn;
-          })()
+          el('span', label('suggestedMatch', candidate.reference, candidate.title, candidate.reasons.join(', '))),
+          textAction(label('inspect'), () => void selectIncident(candidate.id))
         );
-      } else {
-        suggest.hidden = true;
       }
-      renderList();
-      const targetId = selectId && incidents.some((i) => i.id === selectId)
-        ? selectId
-        : data.linked && incidents.some((i) => i.id === data.linked)
-          ? data.linked
-          : incidents[0]?.id || '';
-      if (targetId) await selectIncident(targetId);
-      else renderDetail(null);
+      if (!background || JSON.stringify(incidents) !== JSON.stringify(oldList)) renderList();
+      if (detailAtStart !== detailRequest || background && (createDialog.open || metaDialog.open || !outageForm.hidden)) return;
+      const targetId = selectId && (retainSelection || incidents.some((item) => item.id === selectId))
+        ? selectId : incidents.find((item) => item.id === data.linked)?.id || incidents[0]?.id || '';
+      await selectIncident(targetId, { background });
     } catch (error) {
-      statusMsg.textContent = error.message;
+      if (request === listRequest) statusMsg.textContent = error.message;
     }
   }
 
-  async function runMutation(id, body, formToReset = null) {
+  async function runMutation(id, body, sourceForm = null) {
     if (busy) return;
     busy = true;
-    statusMsg.textContent = 'Saving…';
+    const formError = sourceForm === createForm ? createError : sourceForm === metaForm ? metaError : null;
+    if (formError) formError.textContent = '';
+    statusMsg.textContent = label('saving');
     try {
       const payload = id ? { ...body, revision: current?.revision } : body;
       const saved = await mutateIncident(id, payload);
-      formToReset?.reset();
-      if (formToReset === createForm) createForm.hidden = true;
-      if (formToReset === outageForm) outageForm.hidden = true;
+      if (sourceForm === createForm) {
+        createForm.reset();
+        createDialog.close();
+      }
+      if (sourceForm === metaForm) metaDialog.close();
+      if (sourceForm === outageForm) {
+        outageForm.reset();
+        showOutageForm(false);
+      }
+      if (sourceForm === handoverForm) handoverForm.reset();
       await onWorkspaceMutated?.();
-      await load(saved.id);
-      statusMsg.textContent = 'Saved.';
+      await load(saved.id, { retainSelection: true });
+      statusMsg.textContent = label('saved');
     } catch (error) {
+      let message = error.message;
       if (error.status === 409 && error.current) {
-        q('#inc-conflict-text').textContent = `${error.message} Latest server status: ${INCIDENT_STATUS_LABELS[error.current.status] || error.current.status} (rev ${error.current.revision}).`;
+        message = label('conflictDetail', error.message, incidentStatus(error.current.status), error.current.revision);
+        q('#inc-conflict-text').textContent = message;
         q('#inc-conflict-banner').hidden = false;
       }
-      statusMsg.textContent = error.message;
-      onToast?.(error.message, 'error');
+      (formError || statusMsg).textContent = message;
+      if (!formError) onToast?.(message, 'error');
     } finally {
       busy = false;
     }
   }
 
-  // Event wiring
   q('#inc-new-toggle').onclick = () => {
-    createForm.hidden = !createForm.hidden;
-    if (!createForm.hidden) createForm.elements.title.focus();
+    createError.textContent = '';
+    const category = createForm.elements.category.value;
+    const priority = createForm.elements.priority.value;
+    fillCategories(createForm, category);
+    createForm.elements.category.value = category || WORK_ORDER_CATEGORIES[0];
+    createForm.elements.priority.value = priority || 'normal';
+    createDialog.showModal();
+    createForm.elements.title.focus();
   };
-  q('#inc-create-cancel').onclick = () => { createForm.hidden = true; };
-  q('#inc-outage-toggle').onclick = () => { outageForm.hidden = !outageForm.hidden; };
-  q('#inc-outage-cancel').onclick = () => { outageForm.hidden = true; };
-  let metaDirty = false;
-  let searchTimer = null;
-  metaForm.addEventListener('input', () => { metaDirty = true; });
-  metaForm.addEventListener('change', () => { metaDirty = true; });
-
-  q('#inc-refresh').onclick = () => { metaDirty = false; void load(current?.id || ''); };
-  q('#inc-conflict-reload').onclick = () => { metaDirty = false; void load(current?.id || ''); };
+  q('#inc-create-cancel').onclick = () => { if (!busy) createDialog.close(); };
+  q('#inc-edit').onclick = () => {
+    if (!current) return;
+    fillMetadata(current);
+    metaError.textContent = '';
+    metaDialog.showModal();
+  };
+  q('#inc-meta-cancel').onclick = () => { if (!busy) metaDialog.close(); };
+  for (const dialog of [createDialog, metaDialog]) {
+    dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
+  }
+  q('#inc-outage-toggle').onclick = () => showOutageForm(outageForm.hidden);
+  q('#inc-outage-cancel').onclick = () => showOutageForm(false);
+  q('#inc-refresh').onclick = q('#inc-conflict-reload').onclick = () => {
+    void load(current?.id || '', { retainSelection: true });
+  };
 
   ['#inc-search', '#inc-filter-status', '#inc-filter-priority', '#inc-filter-assignee', '#inc-filter-from'].forEach((sel) => {
     q(sel).addEventListener(sel === '#inc-search' ? 'input' : 'change', () => {
@@ -655,14 +761,13 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
     try {
       data.estimatedResolutionAt = localDateTimeToIso(data.estimatedResolutionAt, appConfig.timezone, current.estimatedResolutionAt);
     } catch (error) {
-      statusMsg.textContent = error.message;
+      metaError.textContent = error.message;
       return;
     }
-    metaDirty = false;
     void runMutation(current.id, {
       action: 'update',
       ...data
-    });
+    }, metaForm);
   };
 
   outageForm.onsubmit = (e) => {
@@ -708,14 +813,19 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
   return {
     open(orderId = '', incidentId = '') {
       contextOrderId = orderId || '';
-      metaDirty = false;
-      void load(incidentId);
+      if (contextOrderId && current) tabs.select('inc-tab-records');
+      void load(incidentId, { retainSelection: Boolean(incidentId) });
+    },
+    localize() {
+      renderList();
+      if (current && !metaDialog.open && !createDialog.open && q('#inc-conflict-banner').hidden) renderDetail(current);
     },
     refresh() {
       // Do not clobber in-progress form edits or active conflict banners during 5s background sync
       if (!section.classList.contains('is-active')) return;
-      if (metaDirty || !q('#inc-conflict-banner').hidden || !createForm.hidden || !outageForm.hidden) return;
-      void load(current?.id || '');
+      if (busy || createDialog.open || metaDialog.open || !q('#inc-conflict-banner').hidden || !outageForm.hidden || handoverForm.elements.note.value.trim()) return;
+      if (current && !q('#inc-situation').hidden) requestAnimationFrame(() => miniMap?.invalidateSize({ pan: false }));
+      void load(current?.id || '', { background: true, retainSelection: true });
     }
   };
 }

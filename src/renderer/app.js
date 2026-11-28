@@ -1,6 +1,7 @@
 import './app.css';
 import './dispatch-desk.css';
 import { formatQuantity, localDateTime, localDateTimeToIso, quantityEditor } from '../../server/lib/regional.mjs';
+import { mountWorkspaceTabs } from './workspace-tabs.js';
 import { iconSvg } from './icons.js';
 import { mountWorkflowQueue, workflowQueueMarkup } from './workflow-queue.js';
 import {
@@ -9,6 +10,9 @@ import {
   formatOrgDateTime,
   getLang,
   localizeDom,
+  localizedCategory,
+  localizedStatus,
+  localeTag,
   onLangChange,
   setLang,
   setOrgDefaultLang,
@@ -23,7 +27,7 @@ import { commCenterMarkup, mountCommCenter } from './comm-center.js';
 import { shiftsViewMarkup, mountShiftsView } from './shifts-view.js';
 import { gisWorkstationMarkup, mountGisWorkstation } from './gis-workstation.js';
 import {
-  adminExtrasMarkup,
+  adminPanels,
   mountAdminExtras,
   mountPmPanel,
   openAnalyticsDrilldown,
@@ -225,12 +229,17 @@ function mountShell() {
           </div>
           <div class="topbar__actions">
             <button type="button" class="shift-pill" id="topbar-shift-pill" title="Open shifts & handover">${iconSvg('shifts', 13)}<span id="topbar-shift-label">Shift active</span></button>
-            <div class="lang-toggle" role="group" aria-label="Language">
-              <button type="button" data-lang-btn="en" class="is-active">EN</button>
-              <button type="button" data-lang-btn="ru">RU</button>
-            </div>
-            <button class="button button--ghost" id="refresh-button">${iconSvg('refresh', 14)}<span data-i18n="topbar.refresh">Refresh</span></button>
-            <button class="button button--secondary auth-action" id="auth-action">Sign in</button>
+            <details class="topbar-tools" id="topbar-tools">
+              <summary class="button button--ghost" data-i18n="topbar.more">Workspace</summary>
+              <div class="topbar-tools__actions">
+                <button class="text-button" id="refresh-button">${iconSvg('refresh', 14)}<span data-i18n="topbar.refresh">Refresh</span></button>
+                <div class="lang-toggle" role="group" aria-label="Language" data-i18n-aria-label="topbar.language">
+                  <button type="button" data-lang-btn="en" class="is-active" aria-label="English">EN</button>
+                  <button type="button" data-lang-btn="ru" aria-label="Русский">RU</button>
+                </div>
+                <button class="text-button auth-action" id="auth-action">Sign in</button>
+              </div>
+            </details>
             <button class="button button--primary" id="new-work-order">${iconSvg('plus', 14)}<span data-i18n="topbar.newWo">New work order</span></button>
           </div>
         </header>
@@ -332,8 +341,12 @@ function mountShell() {
 
           <section class="view view--map" data-section="network">${gisWorkstationMarkup}</section>
 
-          <section class="view" data-section="assets">
-            ${pmPanelMarkup}
+          <section class="view assets-view" data-section="assets">
+            <div class="workspace-tabs asset-workspace-tabs" id="asset-workspace-tabs" role="tablist" aria-label="Asset workspaces" data-i18n-aria-label="assets.workspaces">
+              <button type="button" id="asset-tab-register" role="tab" aria-controls="asset-register" aria-selected="true" data-i18n="assets.catalog">Asset register</button>
+              <button type="button" id="asset-tab-maintenance" role="tab" aria-controls="asset-maintenance" aria-selected="false" data-i18n="assets.maintenance">Maintenance planning</button>
+            </div>
+            <div id="asset-register" role="tabpanel" aria-labelledby="asset-tab-register">
             <div class="registry-summary" id="asset-summary" aria-live="polite"></div>
             <div class="toolbar toolbar--registry">
               <label class="search"><span>⌕</span><input id="asset-search" type="search" placeholder="Search asset code, name, or address" /></label>
@@ -346,6 +359,10 @@ function mountShell() {
               <div class="table-scroll"><table class="asset-table"><thead><tr><th>Asset</th><th>Type</th><th>Condition</th><th>Status</th><th>Location</th><th>Last inspection</th><th>Next service</th><th>History</th></tr></thead><tbody id="assets-table"></tbody></table></div>
               <div class="empty-state" id="assets-empty"><strong>No matching assets</strong><p>Register pipes, valves, hydrants, pumps, meters, and other network equipment.</p></div>
             </article>
+            </div>
+            <div id="asset-maintenance" role="tabpanel" aria-labelledby="asset-tab-maintenance" hidden>
+              ${pmPanelMarkup}
+            </div>
           </section>
 
           <section class="view" data-section="crews">
@@ -371,33 +388,66 @@ function mountShell() {
 
           <section class="view" data-section="analytics">
             <div class="analytics-toolbar">
-              <div><strong>Operational reporting</strong><div style="font-size:11.5px;color:var(--muted)" id="analytics-range">Loading reporting period…</div></div>
+              <div><h2 data-i18n="analytics.title">Operational reporting</h2><p id="analytics-range"></p></div>
               <div class="analytics-toolbar__controls">
-                <label class="filter"><span>Period</span><select id="analytics-period"><option value="1">Today</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></label>
-                <label class="filter"><span>Priority</span><select id="analytics-priority"><option value="all">All priorities</option><option value="critical">Critical</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option></select></label>
-                <label class="filter"><span>Category</span><select id="analytics-category"><option value="all">All categories</option></select></label>
-                <button type="button" class="button button--secondary button--sm" id="export-analytics-csv">${iconSvg('download', 13)}Export CSV</button>
-                <button type="button" class="button button--ghost button--sm" id="export-analytics-json">JSON</button>
+                <label class="filter"><span data-i18n="analytics.period">Period</span><select id="analytics-period"><option value="1" data-i18n="analytics.today">Today</option><option value="7" data-i18n="analytics.last7">Last 7 days</option><option value="30" selected data-i18n="analytics.last30">Last 30 days</option><option value="90" data-i18n="analytics.last90">Last 90 days</option></select></label>
+                <label class="filter"><span data-i18n="analytics.priority">Priority</span><select id="analytics-priority"><option value="all" data-i18n="analytics.allPriorities">All priorities</option><option value="critical" data-i18n="analytics.critical">Critical</option><option value="high" data-i18n="priority.high">High</option><option value="normal" data-i18n="priority.normal">Normal</option><option value="low" data-i18n="priority.low">Low</option></select></label>
+                <label class="filter"><span data-i18n="analytics.category">Category</span><select id="analytics-category"><option value="all" data-i18n="analytics.allCategories">All categories</option></select></label>
+                <button type="button" class="button button--secondary button--sm" id="export-analytics-csv">${iconSvg('download', 13)}<span data-i18n="analytics.csv">Export CSV</span></button>
+                <button type="button" class="button button--ghost button--sm" id="export-analytics-json" data-i18n="analytics.json">Export JSON</button>
               </div>
             </div>
-            <div class="analytics-kpis" id="analytics-kpis" aria-live="polite"></div>
-            <div class="analytics-layout">
-              <article class="panel analytics-trend">
-                <div class="panel__header"><div><h3>Reports received and resolved</h3><p>Daily operational volume across the selected filters</p></div><div class="chart-legend"><span><i class="chart-key chart-key--received"></i>Received</span><span><i class="chart-key chart-key--resolved"></i>Resolved</span></div></div>
+            <div id="analytics-status" class="analytics-status" role="status"></div>
+            <div id="analytics-content" class="analytics-workspace" hidden>
+              <div class="analytics-main">
+                <div class="workspace-tabs" id="analytics-tabs" role="tablist" aria-label="Reporting topics" data-i18n-aria-label="analytics.tabs">
+                  <button type="button" role="tab" id="analytics-tab-demand" aria-controls="analytics-demand" aria-selected="true" data-i18n="analytics.demand">Demand</button>
+                  <button type="button" role="tab" id="analytics-tab-response" aria-controls="analytics-response" aria-selected="false" data-i18n="analytics.response">Response and SLA</button>
+                  <button type="button" role="tab" id="analytics-tab-restoration" aria-controls="analytics-restoration" aria-selected="false" data-i18n="analytics.restoration">Service restoration</button>
+                  <button type="button" role="tab" id="analytics-tab-capacity" aria-controls="analytics-capacity" aria-selected="false" data-i18n="analytics.capacity">Crews and maintenance</button>
+                  <button type="button" role="tab" id="analytics-tab-geography" aria-controls="analytics-geography" aria-selected="false" data-i18n="analytics.geography">Service geography</button>
+                </div>
+                <div class="analytics-topic" id="analytics-demand" role="tabpanel" aria-labelledby="analytics-tab-demand">
+              <article class="analytics-report analytics-trend">
+                <div class="panel__header"><div><h3 data-i18n="analytics.volume">Work orders received and completed</h3><p data-i18n="analytics.dailyTimezone">Daily totals in the organization’s timezone</p></div><div class="chart-legend"><span><i class="chart-key chart-key--received"></i>Received</span><span><i class="chart-key chart-key--resolved"></i>Completed</span></div></div>
                 <div class="volume-chart" id="volume-chart"></div>
+                <details class="analytics-chart-data">
+                  <summary data-i18n="analytics.showDaily">View daily counts and records</summary>
+                  <div class="table-scroll"><table><thead><tr><th data-i18n="analytics.date">Date</th><th data-i18n="analytics.received">Received</th><th data-i18n="analytics.completed">Completed</th></tr></thead><tbody id="analytics-daily-table"></tbody></table></div>
+                </details>
               </article>
-              <article class="panel analytics-backlog">
-                <div class="panel__header"><div><h3>Backlog & asset maintenance</h3><p>Open work, overdue SLA breaches, and asset service status</p></div></div>
-                <div id="backlog-summary" style="padding:12px 14px"></div>
+              <article class="analytics-report analytics-demand"><div class="panel__header"><div><h3 data-i18n="analytics.categoryDemand">Demand by category</h3></div></div><div class="breakdown" id="category-breakdown"></div></article>
+                </div>
+                <div class="analytics-topic" id="analytics-response" role="tabpanel" aria-labelledby="analytics-tab-response" hidden>
+              <div class="analytics-metrics" id="analytics-response-metrics"></div>
+              <article class="analytics-report analytics-sla">
+                <div class="panel__header"><div><h3 data-i18n="analytics.slaPerformance">Service-level performance</h3><p data-i18n="analytics.slaHelp">Priority defaults shown. Configured category targets apply when available.</p></div></div>
+                <div class="table-scroll"><table><thead><tr><th data-i18n="analytics.priority">Priority</th><th data-i18n="analytics.target">Target</th><th data-i18n="analytics.received">Received</th><th data-i18n="analytics.completed">Completed</th><th data-i18n="analytics.withinTarget">Within target</th><th data-i18n="analytics.openBreaches">Open breaches</th></tr></thead><tbody id="sla-table"></tbody></table></div>
               </article>
-              <article class="panel analytics-sla">
-                <div class="panel__header"><div><h3>Service-level performance</h3><p>Resolution targets by priority</p></div></div>
-                <div class="table-scroll"><table><thead><tr><th>Priority</th><th>Target</th><th>Received</th><th>Completed</th><th>Within target</th><th>Open breaches</th></tr></thead><tbody id="sla-table"></tbody></table></div>
+                </div>
+                <div class="analytics-topic" id="analytics-restoration" role="tabpanel" aria-labelledby="analytics-tab-restoration" hidden>
+              <div class="analytics-metrics" id="analytics-restoration-metrics"></div>
+              <article class="analytics-report">
+                <div class="panel__header"><div><h3 data-i18n="analytics.incidentStatus">Incidents by status</h3></div></div>
+                <div class="breakdown" id="analytics-incident-breakdown"></div>
               </article>
-              <article class="panel analytics-demand"><div class="panel__header"><div><h3>Demand by category</h3><p>Report categories in selected period</p></div></div><div class="breakdown" id="category-breakdown"></div></article>
-              <article class="panel analytics-workload"><div class="panel__header"><div><h3>Field crew workload</h3><p>Active queue and completed work by crew</p></div></div><div class="table-scroll"><table><thead><tr><th>Crew</th><th>Shift</th><th>Status</th><th>Active</th><th>Resolved</th></tr></thead><tbody id="crew-workload-table"></tbody></table></div></article>
-              <article class="panel"><div class="panel__header"><div><h3>Repeated failure locations</h3><p>Addresses with 2 or more reports in the period</p></div></div><div class="table-scroll"><table><thead><tr><th>Address</th><th>District</th><th>Reports</th><th>Categories</th></tr></thead><tbody id="repeated-failures-table"></tbody></table></div></article>
-              <article class="panel"><div class="panel__header"><div><h3>Geographic distribution</h3><p>Operational volume by service district</p></div></div><div class="table-scroll"><table><thead><tr><th>District</th><th>Total</th><th>Open</th><th>Critical</th></tr></thead><tbody id="district-distribution-table"></tbody></table></div></article>
+                </div>
+                <div class="analytics-topic" id="analytics-capacity" role="tabpanel" aria-labelledby="analytics-tab-capacity" hidden>
+              <article class="analytics-report analytics-workload"><div class="panel__header"><div><h3 data-i18n="analytics.crewWorkload">Field crew workload</h3></div></div><div class="table-scroll"><table><thead><tr><th data-i18n="analytics.crew">Crew</th><th data-i18n="analytics.shift">Shift</th><th data-i18n="analytics.status">Status</th><th data-i18n="analytics.active">Active</th><th>Resolved</th></tr></thead><tbody id="crew-workload-table"></tbody></table></div></article>
+              <article class="analytics-report analytics-backlog">
+                <div class="panel__header"><div><h3 data-i18n="analytics.assetMaintenance">Asset maintenance</h3></div></div>
+                <div id="backlog-summary"></div>
+              </article>
+                </div>
+                <div class="analytics-topic" id="analytics-geography" role="tabpanel" aria-labelledby="analytics-tab-geography" hidden>
+              <article class="analytics-report"><div class="panel__header"><div><h3 data-i18n="analytics.geographic">Geographic distribution</h3><p data-i18n="analytics.geoHelp">Operational volume by service district</p></div></div><div class="table-scroll"><table><thead><tr><th data-i18n="analytics.district">District</th><th data-i18n="analytics.total">Total</th><th data-i18n="analytics.open">Open</th><th data-i18n="analytics.critical">Critical</th></tr></thead><tbody id="district-distribution-table"></tbody></table></div></article>
+              <article class="analytics-report"><div class="panel__header"><div><h3 data-i18n="analytics.repeated">Repeated failure locations</h3><p data-i18n="analytics.repeatedHelp">Addresses with 2 or more reports in the period</p></div></div><div class="table-scroll"><table><thead><tr><th data-i18n="analytics.address">Address</th><th data-i18n="analytics.district">District</th><th data-i18n="analytics.reports">Reports</th><th data-i18n="analytics.categories">Categories</th></tr></thead><tbody id="repeated-failures-table"></tbody></table></div></article>
+                </div>
+              </div>
+              <aside class="analytics-now" aria-labelledby="analytics-now-heading">
+                <h3 id="analytics-now-heading" data-i18n="analytics.now">Current operations</h3>
+                <div id="analytics-kpis"></div>
+              </aside>
             </div>
           </section>
 
@@ -439,8 +489,21 @@ function mountShell() {
 
           <section class="view" data-section="admin">
             <div class="admin-layout">
-              <article class="panel admin-section service-area-admin">
-                <div class="admin-section__header"><div><h3>Organization profile, region & map provider</h3><p>Configure territory, timezone, currency, measurement units, address format, and map tiles without modifying code.</p></div><span class="admin-only-label">Administrator only</span></div>
+              <div class="admin-task-nav" id="admin-task-nav" role="tablist" aria-label="Administration sections" aria-orientation="vertical" data-i18n-aria-label="admin.nav.label">
+                <button type="button" id="admin-tab-organization" role="tab" aria-controls="admin-panel-organization" aria-selected="true" data-i18n="admin.nav.organization">Organization and region</button>
+                <button type="button" id="admin-tab-access" role="tab" aria-controls="admin-panel-access" aria-selected="false" data-i18n="admin.nav.access">Users and access</button>
+                <button type="button" id="admin-tab-territories" role="tab" aria-controls="admin-panel-territories" aria-selected="false" data-i18n="admin.nav.territories">Service territories</button>
+                <button type="button" id="admin-tab-workflow" role="tab" aria-controls="admin-panel-workflow" aria-selected="false" data-i18n="admin.nav.workflow">Workflows and templates</button>
+                <button type="button" id="admin-tab-categories" role="tab" aria-controls="admin-panel-categories" aria-selected="false" data-i18n="admin.nav.categories">Categories and SLA</button>
+                <button type="button" id="admin-tab-datasets" role="tab" aria-controls="admin-panel-datasets" aria-selected="false" data-i18n="admin.nav.datasets">GIS and addresses</button>
+                <button type="button" id="admin-tab-providers" role="tab" aria-controls="admin-panel-providers" aria-selected="false" data-i18n="admin.nav.providers">Communication providers</button>
+                <button type="button" id="admin-tab-audit" role="tab" aria-controls="admin-panel-audit" aria-selected="false" data-i18n="admin.nav.audit">Audit history</button>
+                <button type="button" id="admin-tab-system" role="tab" aria-controls="admin-panel-system" aria-selected="false" data-i18n="admin.nav.system">Health and backup</button>
+              </div>
+              <div class="admin-task-content">
+                <section class="admin-task" id="admin-panel-organization" role="tabpanel" aria-labelledby="admin-tab-organization">
+                  <article class="admin-section service-area-admin">
+                <div class="admin-section__header"><div><h3 data-i18n="admin.nav.organization">Organization and region</h3><p data-i18n="admin.regionHelp">These defaults apply across the organization.</p></div></div>
                 <form id="deployment-form" class="deployment-form deployment-form--simple">
                   <label><span>Quick-start preset</span><select name="profile"><option value="custom">Custom service territory</option><option value="clearwater">Clearwater Basin · Pacific Coast (Fictional Demo)</option><option value="rudny">Rudny · Kostanay Region, Kazakhstan (Reference Demo)</option><option value="london">Thames District · London, UK</option><option value="berlin">Berlin-Mitte · Germany</option><option value="almaty">Almaty · Kazakhstan</option></select></label>
                   <label><span>Primary city / service area</span><input name="name" required maxlength="80" /></label>
@@ -472,8 +535,12 @@ function mountShell() {
                   <div class="deployment-form__actions"><span>Settings sync across all dispatchers and mobile clients for this organization.</span><button class="button button--primary" type="submit">Save organization settings</button></div>
                 </form>
               </article>
-              <article class="panel admin-section admin-users" id="admin-users-card" hidden><div><div class="admin-users__header"><div><h3>Users and access</h3><p>Create staff accounts, assign crew roles, reset credentials, and suspend access.</p></div><button class="button button--primary" id="new-staff-user" type="button">New staff account</button></div><div class="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Crew</th><th>Status</th><th>Sessions</th><th>Actions</th></tr></thead><tbody id="admin-users-table"></tbody></table></div></div></article>
-              ${adminExtrasMarkup}
+                </section>
+                <section class="admin-task" id="admin-panel-access" role="tabpanel" aria-labelledby="admin-tab-access" hidden>
+                  <article class="admin-section admin-users" id="admin-users-card" hidden><div><div class="admin-users__header"><div><h3>Users and access</h3><p>Create staff accounts, assign crew roles, reset credentials, and suspend access.</p></div><button class="button button--primary" id="new-staff-user" type="button">New staff account</button></div><div class="table-scroll"><table><thead><tr><th>User</th><th>Role</th><th>Crew</th><th>Status</th><th>Sessions</th><th>Actions</th></tr></thead><tbody id="admin-users-table"></tbody></table></div></div></article>
+                </section>
+                ${adminPanels}
+                <section class="admin-task" id="admin-panel-system" role="tabpanel" aria-labelledby="admin-tab-system" hidden>
               <div class="admin-system-grid">
                 <article class="panel admin-system-card" aria-labelledby="system-health-title">
                   <h3 id="system-health-title" data-i18n="diagnostics.title">System health</h3>
@@ -481,8 +548,13 @@ function mountShell() {
                   <dl class="system-health-list" id="system-health-list"></dl>
                   <button type="button" class="text-button" id="system-health-reload" data-i18n="diagnostics.refresh">Refresh health</button>
                 </article>
-                <article class="panel admin-system-card"><h3 id="gis-source-name"></h3><p id="gis-source-description"></p><a id="gis-source-link" target="_blank" rel="noreferrer">Open source documentation ↗</a></article>
-
+                <article class="admin-system-card">
+                  <h3 data-i18n="admin.backupTitle">Database backup</h3>
+                  <p data-i18n="admin.backupHelp">Download a consistent workspace database copy for restoration by your server operator.</p>
+                  <button type="button" class="button button--secondary" id="admin-download-backup" data-i18n="admin.downloadBackup">Download SQLite backup</button>
+                </article>
+              </div>
+                </section>
               </div>
             </div>
           </section>
@@ -1765,16 +1837,16 @@ async function sendActiveConversationMessage() {
   }
 }
 
-function renderBreakdown(container, entries) {
+function renderBreakdown(container, entries, emptyKey) {
   const maximum = Math.max(1, ...entries.map(([, count]) => count));
   if (!entries.length) {
-    container.replaceChildren(element('div', 'analytics-empty', 'No reports in this period.'));
+    container.replaceChildren(element('p', 'analytics-empty', reportText(emptyKey)));
     return;
   }
   container.replaceChildren(...entries.map(([label, count]) => {
     const row = element('div', 'breakdown-row');
     const heading = element('div');
-    heading.append(element('span', '', label), element('strong', '', String(count)));
+    heading.append(element('span', '', label), element('strong', '', formatNumber(count)));
     const track = element('div', 'breakdown-track');
     const bar = element('i');
     bar.style.width = `${Math.max(2, count / maximum * 100)}%`;
@@ -1784,195 +1856,266 @@ function renderBreakdown(container, entries) {
   }));
 }
 
-function formatDuration(minutes) {
-  if (minutes === null || !Number.isFinite(Number(minutes))) return 'Not enough data';
-  const value = Math.max(0, Math.round(Number(minutes)));
-  if (value < 60) return `${value} min`;
-  if (value < 1440) return `${Math.floor(value / 60)}h ${value % 60}m`;
-  return `${Math.floor(value / 1440)}d ${Math.round(value % 1440 / 60)}h`;
+function reportText(key, ...values) {
+  return t(`analytics.${key}`).replace(/\{(\d+)\}/g, (_, index) => values[index] ?? '');
 }
 
-function renderVolumeChart(entries) {
+function formatDuration(minutes) {
+  if (minutes === null || !Number.isFinite(Number(minutes))) return null;
+  const value = Math.max(0, Math.round(Number(minutes)));
+  if (value < 60) return `${formatNumber(value)} ${reportText('unitM')}`;
+  if (value < 1440) return `${formatNumber(Math.floor(value / 60))} ${reportText('unitH')} ${formatNumber(value % 60)} ${reportText('unitM')}`;
+  return `${formatNumber(Math.floor(value / 1440))} ${reportText('unitD')} ${formatNumber(Math.floor(value % 1440 / 60))} ${reportText('unitH')}`;
+}
+
+function inspectAnalyticsRecords(data, metric, title, day) {
+  void openAnalyticsDrilldown(metric, title, {
+    ...data.filters, from: data.range.from, to: data.range.to, day
+  }, {
+    openRecord: {
+      work_order(id) {
+        const item = state.workOrders.find((order) => order.id === id);
+        if (item) openWorkOrderDialog(item);
+      },
+      incident(id) {
+        showView('incidents');
+        incidentController?.open('', id);
+      },
+      outage(id) {
+        const item = state.outages.find((outage) => outage.id === id);
+        if (item) openOutageDialog(item);
+      },
+      asset(id) {
+        const item = state.assets.find((asset) => asset.id === id);
+        if (item) openAssetDialog(item);
+      }
+    },
+    onToast: (message, isError) => toast(message, isError ? 'error' : 'success')
+  });
+}
+
+function analyticsButton(text, click, css = 'text-button') {
+  const button = element('button', css, text);
+  button.type = 'button';
+  button.addEventListener('click', click);
+  return button;
+}
+
+function renderVolumeChart(data) {
   const chart = document.querySelector('#volume-chart');
-  if (!entries.length) {
-    chart.replaceChildren(element('div', 'analytics-empty', 'No report volume in this period.'));
+  const table = document.querySelector('#analytics-daily-table');
+  const entries = data.daily;
+  const dayLabel = new Intl.DateTimeFormat(localeTag(), { timeZone: 'UTC', month: 'short', day: 'numeric' });
+  const formatDay = (day) => dayLabel.format(new Date(`${day}T12:00:00Z`));
+  const hasVolume = entries.some((item) => item.received || item.resolved);
+  table.closest('details').hidden = !hasVolume;
+  if (!hasVolume) {
+    chart.replaceChildren(element('p', 'analytics-empty', reportText('emptyVolume')));
+    table.replaceChildren();
     return;
   }
-  const svgNamespace = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNamespace, 'svg');
-  svg.setAttribute('viewBox', '0 0 840 230');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', 'Reports received and resolved over the selected period');
-  svg.classList.add('trend-chart');
-  const width = 780;
-  const height = 170;
-  const left = 42;
-  const top = 14;
-  const maximum = Math.max(1, ...entries.flatMap((item) => [item.received, item.resolved]));
-  const roundedMaximum = Math.max(4, Math.ceil(maximum / 4) * 4);
-  const createSvg = (tag, attributes = {}) => {
-    const node = document.createElementNS(svgNamespace, tag);
-    Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
+
+  const top = 23;
+  const right = 930;
+  const bottom = 258;
+  const left = 46;
+  const height = bottom - top;
+  const slotWidth = (right - left) / entries.length;
+  const barWidth = Math.min(30, slotWidth * 0.34);
+  const maximum = Math.max(...entries.flatMap((item) => [item.received, item.resolved]));
+  const stepSize = Math.max(1, Math.ceil(maximum / 5));
+  const stepCount = Math.ceil(maximum / stepSize);
+  const scale = stepSize * stepCount;
+  function svgNode(tag, attributes = {}, text) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    if (text !== undefined) node.textContent = text;
     return node;
-  };
-  for (let step = 0; step <= 4; step += 1) {
-    const y = top + height - step / 4 * height;
-    svg.append(createSvg('line', { x1: left, y1: y, x2: left + width, y2: y, class: 'trend-chart__grid' }));
-    const label = createSvg('text', { x: left - 10, y: y + 4, 'text-anchor': 'end', class: 'trend-chart__axis' });
-    label.textContent = String(Math.round(roundedMaximum * step / 4));
-    svg.append(label);
   }
-  const pointsFor = (key) => entries.map((item, index) => {
-    const x = left + (entries.length === 1 ? width / 2 : index / (entries.length - 1) * width);
-    const y = top + height - Number(item[key] || 0) / roundedMaximum * height;
-    return { x, y, value: item[key], date: item.date };
+  const svg = svgNode('svg', {
+    viewBox: '0 0 950 294', role: 'img', class: 'analytics-chart',
+    'aria-label': reportText('volume')
   });
-  const receivedPoints = pointsFor('received');
-  const resolvedPoints = pointsFor('resolved');
-  const receivedArea = createSvg('polygon', {
-    points: `${left},${top + height} ${receivedPoints.map((point) => `${point.x},${point.y}`).join(' ')} ${left + width},${top + height}`,
-    class: 'trend-chart__area'
-  });
-  svg.append(receivedArea);
-  [['received', receivedPoints], ['resolved', resolvedPoints]].forEach(([series, points]) => {
-    const polyline = createSvg('polyline', {
-      points: points.map((point) => `${point.x},${point.y}`).join(' '),
-      class: `trend-chart__line trend-chart__line--${series}`
-    });
-    svg.append(polyline);
-    if (entries.length <= 7) points.forEach((point) => {
-      const dot = createSvg('circle', { cx: point.x, cy: point.y, r: 3.5, class: `trend-chart__dot trend-chart__dot--${series}` });
-      const title = createSvg('title');
-      title.textContent = `${series === 'received' ? 'Received' : 'Resolved'}: ${point.value}`;
-      dot.append(title);
-      svg.append(dot);
-    });
-  });
-  const labelEvery = entries.length <= 7 ? 1 : entries.length <= 30 ? 5 : 15;
+  for (let step = 0; step <= stepCount; step += 1) {
+    const y = bottom - step / stepCount * height;
+    svg.append(
+      svgNode('line', { x1: left, y1: y, x2: right, y2: y, class: 'analytics-chart__grid' }),
+      svgNode('text', { x: left - 10, y: y + 4, 'text-anchor': 'end', class: 'analytics-chart__axis' }, formatNumber(step * stepSize))
+    );
+  }
+  const labelEvery = Math.ceil(entries.length / 6);
   entries.forEach((item, index) => {
-    if (index % labelEvery !== 0 && index !== entries.length - 1) return;
-    const x = left + (entries.length === 1 ? width / 2 : index / (entries.length - 1) * width);
-    const label = createSvg('text', { x, y: 214, 'text-anchor': index === 0 ? 'start' : index === entries.length - 1 ? 'end' : 'middle', class: 'trend-chart__axis' });
-    label.textContent = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(`${item.date}T12:00:00Z`));
-    svg.append(label);
+    const x = left + (index + 0.5) * slotWidth;
+    const group = svgNode('g');
+    group.append(svgNode('title', {}, reportText('chartBar', formatDay(item.date), formatNumber(item.received), formatNumber(item.resolved))));
+    for (const [series, position] of [['received', x - barWidth], ['resolved', x + 1]]) {
+      if (!item[series]) continue;
+      const columnHeight = item[series] / scale * height;
+      group.append(svgNode('rect', {
+        x: position, y: bottom - columnHeight, width: barWidth, height: columnHeight, class: `analytics-chart__bar--${series}`
+      }));
+    }
+    svg.append(group);
+    if (index % labelEvery === 0 || index === entries.length - 1 && index % labelEvery > labelEvery / 2) {
+      const labelX = Math.min(right - 28, Math.max(left + 20, x));
+      svg.append(svgNode('text', { x: labelX, y: 283, 'text-anchor': 'middle', class: 'analytics-chart__axis' }, formatDay(item.date)));
+    }
   });
   chart.replaceChildren(svg);
+  table.replaceChildren(...[...entries].reverse().map((item) => {
+    const row = element('tr');
+    const date = formatDay(item.date);
+    row.append(element('td', '', date));
+    for (const metric of ['received', 'resolved']) {
+      const cell = element('td');
+      const value = formatNumber(item[metric]);
+      if (item[metric]) {
+        const title = `${reportText(metric)} · ${date}`;
+        const records = analyticsButton(value, () => inspectAnalyticsRecords(data, metric, title, item.date));
+        records.setAttribute('aria-label', `${title} · ${value} · ${reportText('viewRecords')}`);
+        cell.append(records);
+      } else {
+        cell.textContent = value;
+      }
+      row.append(cell);
+    }
+    return row;
+  }));
+}
+
+function reportRow(...cells) {
+  const row = element('tr');
+  row.append(...cells.map((cell) => cell instanceof HTMLElement ? cell : element('td', '', cell)));
+  return row;
+}
+
+function renderReportTable(selector, rows, columns, emptyKey) {
+  const body = document.querySelector(selector);
+  if (rows.length) {
+    body.replaceChildren(...rows);
+    return;
+  }
+  const empty = element('td', 'analytics-empty', reportText(emptyKey));
+  empty.colSpan = columns;
+  body.replaceChildren(reportRow(empty));
+}
+
+function renderReportStats(selector, rows, data) {
+  const container = document.querySelector(selector);
+  const list = element('dl', 'analytics-stats');
+  for (const [key, value, metric, tone] of rows) {
+    const entry = element('div', `analytics-stat${tone && value ? ` analytics-stat--${tone}` : ''}`);
+    const title = reportText(key);
+    const control = metric ? analyticsButton(title, () => inspectAnalyticsRecords(data, metric, title)) : title;
+    const term = element('dt');
+    term.append(control);
+    entry.append(term, element('dd', '', formatNumber(value)));
+    list.append(entry);
+  }
+  container.replaceChildren(list);
+}
+
+function renderReportMetrics(selector, rows, data) {
+  const container = document.querySelector(selector);
+  container.replaceChildren(...rows.map(([key, value, definition, unavailable, metric, sampleLabel]) => {
+    const article = element('article', 'analytics-metric');
+    const title = reportText(key);
+    article.append(element('h3', '', title));
+    if (value === null) {
+      article.append(element('p', 'analytics-metric__empty', reportText(unavailable)));
+    } else {
+      article.append(
+        element('strong', 'analytics-metric__value', value),
+        element('p', 'analytics-metric__sample', reportText(sampleLabel, formatNumber(definition?.sampleSize))),
+        analyticsButton(reportText('viewRecords'), () => inspectAnalyticsRecords(data, metric, title))
+      );
+    }
+    return article;
+  }));
 }
 
 function renderAnalytics() {
   const data = state.analytics;
-  const kpis = document.querySelector('#analytics-kpis');
-  if (!data) {
-    kpis.replaceChildren(...['Active incidents', 'Open / Overdue', 'Median response', 'Median resolution', 'Outage restoration', 'SLA compliance'].map((label) => {
-      const card = element('article', 'summary-tile');
-      card.append(element('small', '', label), element('strong', '', '—'));
-      return card;
-    }));
-    return;
-  }
-  const rangeStart = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(data.range.from));
-  const rangeEnd = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(data.range.to));
-  document.querySelector('#analytics-range').textContent = `${rangeStart} – ${rangeEnd} · ${data.summary.received} received / ${data.summary.resolved} resolved`;
-  const figures = [
-    ['Active incidents', data.summary.activeIncidents ?? 0, `${data.summary.activeOutages ?? 0} active outages · click to inspect`, (data.summary.activeIncidents ?? 0) > 0 ? 'warning' : '', 'active_incidents', 'Open non-cancelled incidents'],
-    ['Open / Overdue', `${data.summary.backlog} / ${data.summary.overdueWorkOrders ?? 0}`, `${data.summary.unassigned} unassigned · click for overdue`, (data.summary.overdueWorkOrders ?? 0) > 0 ? 'danger' : '', 'overdue', 'Open backlog vs SLA due date'],
-    ['Median response', formatDuration(data.summary.medianResponseMinutes), data.metricDefinitions?.medianResponseMinutes?.inputs || 'First staff dispatch action', '', 'backlog', data.metricDefinitions?.medianResponseMinutes?.formula || ''],
-    ['Median resolution', formatDuration(data.summary.medianResolutionMinutes), data.metricDefinitions?.medianResolutionMinutes?.inputs || 'Work order completion', '', 'resolved', data.metricDefinitions?.medianResolutionMinutes?.formula || ''],
-    ['Outage restoration', formatDuration(data.summary.medianOutageRestorationMinutes), `${data.summary.cancelledOutages ?? 0} cancelled excluded · click for active`, '', 'active_outages', data.metricDefinitions?.medianOutageRestorationMinutes?.formula || ''],
-    ['SLA compliance', data.summary.slaCompliance === null ? 'No cohort' : `${data.summary.slaCompliance}%`, data.metricDefinitions?.slaCompliance?.inputs || 'Resolved within target', data.summary.slaCompliance !== null && data.summary.slaCompliance >= 85 ? 'success' : '', 'resolved', data.metricDefinitions?.slaCompliance?.formula || '']
-  ];
-  kpis.replaceChildren(...figures.map(([label, value, detail, tone, metricKey, formula]) => {
-    const card = element('article', `summary-tile summary-tile--clickable${tone ? ` summary-tile--${tone}` : ''}`);
-    card.title = formula ? `Formula: ${formula}` : 'Click to drill down to contributing records';
-    card.tabIndex = 0;
-    card.append(element('small', '', label), element('strong', '', String(value)), element('span', '', detail));
-    card.addEventListener('click', () => openAnalyticsDrilldown(metricKey, label, {
-      priority: state.analyticsPriority, category: state.analyticsCategory
-    }, {
-      onOpenWorkOrder: (woId) => {
-        const item = state.workOrders.find((w) => w.id === woId);
-        if (item) openWorkOrderDialog(item);
-      },
-      onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success')
-    }));
-    return card;
-  }));
-  renderVolumeChart(data.daily);
+  const content = document.querySelector('#analytics-content');
+  content.hidden = !data;
+  if (!data) return;
+  const formatter = new Intl.DateTimeFormat(localeTag(), { dateStyle: 'medium', timeZone: data.range.timeZone || appConfig.timezone });
+  document.querySelector('#analytics-range').textContent = formatter.formatRange(new Date(data.range.from), new Date(data.range.to));
+  document.querySelector('#analytics-status').replaceChildren();
 
-  const breached = data.priorities.reduce((sum, item) => sum + item.openBreaches, 0);
-  const maint = data.maintenance || { totalAssets: 0, criticalAssets: 0, poorAssets: 0, overdueServices: 0, eventsInPeriod: 0 };
-  const backlogSummary = document.querySelector('#backlog-summary');
-  backlogSummary.replaceChildren(
-    element('p', '', `Open work orders: ${data.summary.backlog} (${data.summary.unassigned} unassigned, ${breached} SLA breach${breached === 1 ? '' : 'es'}).`),
-    element('p', '', `Asset health: ${maint.totalAssets} total · ${maint.criticalAssets} critical · ${maint.poorAssets} poor · ${maint.overdueServices} overdue service · ${maint.eventsInPeriod} maintenance events in period.`)
-  );
+  const summary = data.summary;
+  renderReportStats('#analytics-kpis', [
+    ['activeIncidents', summary.activeIncidents, 'active_incidents'],
+    ['activeOutages', summary.activeOutages, 'active_outages', 'warning'],
+    ['openWork', summary.backlog, 'backlog'],
+    ['overdue', summary.overdueWorkOrders, 'overdue', 'danger'],
+    ['unassigned', summary.unassigned, 'unassigned']
+  ], data);
 
-  const slaBody = document.querySelector('#sla-table');
-  slaBody.replaceChildren(...data.priorities.map((item) => {
-    const row = document.createElement('tr');
-    const priority = element('td'); priority.append(priorityPill(item.priority));
-    const compliance = item.compliance === null ? '—' : `${item.compliance}%`;
-    const within = item.completed ? `${item.completedWithinTarget} (${compliance})` : '—';
-    const breaches = element('td', item.openBreaches ? 'desk-row-overdue' : '', String(item.openBreaches));
-    row.append(priority, element('td', '', formatDuration(item.targetMinutes)), element('td', '', String(item.received)), element('td', '', String(item.completed)), element('td', '', within), breaches);
-    return row;
-  }));
-  renderBreakdown(document.querySelector('#category-breakdown'), data.categories.map((item) => [item.category, item.count]));
-  const crewBody = document.querySelector('#crew-workload-table');
-  crewBody.replaceChildren(...data.crewWorkload.map((crew) => {
-    const row = document.createElement('tr');
-    row.append(
-      element('td', '', crew.name),
-      element('td', '', crew.shiftName || 'Day shift'),
-      element('td', '', STATUS_LABELS[crew.status] || crew.status.replaceAll('_', ' ')),
-      element('td', crew.active >= 4 ? 'desk-row-overdue' : '', String(crew.active)),
-      element('td', '', String(crew.resolved))
-    );
-    return row;
-  }));
+  const definitions = data.metricDefinitions || {};
+  renderReportMetrics('#analytics-response-metrics', [
+    ['responseMedian', formatDuration(summary.medianResponseMinutes), definitions.medianResponseMinutes, 'responseNone', 'first_response', 'orderSample'],
+    ['resolutionMedian', formatDuration(summary.medianResolutionMinutes), definitions.medianResolutionMinutes, 'resolutionNone', 'resolved', 'orderSample'],
+    ['compliance', summary.slaCompliance == null ? null : new Intl.NumberFormat(localeTag(), { style: 'percent' }).format(summary.slaCompliance / 100),
+      definitions.slaCompliance, 'slaNone', 'sla_cohort', 'orderSample']
+  ], data);
+  renderReportMetrics('#analytics-restoration-metrics', [
+    ['outageMedian', formatDuration(summary.medianOutageRestorationMinutes), definitions.medianOutageRestorationMinutes, 'outageNone', 'restored_outages', 'outageSample']
+  ], data);
 
-  const repeatedBody = document.querySelector('#repeated-failures-table');
-  const repeated = data.repeatedFailures || [];
-  repeatedBody.replaceChildren(...(repeated.length
-    ? repeated.map((r) => {
-        const row = document.createElement('tr');
-        row.append(
-          element('td', '', r.address),
-          element('td', '', r.district || '—'),
-          element('td', 'mono', String(r.count)),
-          element('td', '', (r.categories || []).join(', '))
-        );
-        return row;
-      })
-    : [(() => { const tr = document.createElement('tr'); const td = element('td', 'report-log-feedback', 'No repeated failure locations in this period.'); td.colSpan = 4; tr.append(td); return tr; })()]));
+  renderVolumeChart(data);
+  const maintenance = data.maintenance || {};
+  renderReportStats('#backlog-summary', [
+    ['maintenanceAssets', maintenance.totalAssets],
+    ['maintenanceRisk', (maintenance.criticalAssets || 0) + (maintenance.poorAssets || 0), 'critical_assets', 'warning'],
+    ['maintenanceOverdue', maintenance.overdueServices],
+    ['maintenanceDue', maintenance.duePmSchedules],
+    ['maintenanceEvents', maintenance.eventsInPeriod]
+  ], data);
 
-  const distBody = document.querySelector('#district-distribution-table');
-  const geo = data.geographicDistribution || [];
-  distBody.replaceChildren(...(geo.length
-    ? geo.map((g) => {
-        const row = document.createElement('tr');
-        row.append(
-          element('td', '', g.district),
-          element('td', 'mono', String(g.workOrders)),
-          element('td', 'mono', String(g.open)),
-          element('td', g.critical ? 'desk-row-overdue mono' : 'mono', String(g.critical))
-        );
-        return row;
-      })
-    : [(() => { const tr = document.createElement('tr'); const td = element('td', 'report-log-feedback', 'No geographic data in this period.'); td.colSpan = 4; tr.append(td); return tr; })()]));
+  renderReportTable('#sla-table', data.priorities.map((item) => {
+    const priority = element('td');
+    priority.append(priorityPill(item.priority));
+    const within = item.completed ? `${formatNumber(item.completedWithinTarget)} (${formatNumber(item.compliance)}%)` : '—';
+    return reportRow(priority, formatDuration(item.targetMinutes) || '—', formatNumber(item.received), formatNumber(item.completed), within,
+      element('td', item.openBreaches ? 'desk-row-overdue' : '', formatNumber(item.openBreaches)));
+  }), 6, 'emptyVolume');
+  renderBreakdown(document.querySelector('#category-breakdown'),
+    data.categories.map((item) => [localizedCategory(item.category), item.count]), 'emptyCategory');
+  renderBreakdown(document.querySelector('#analytics-incident-breakdown'),
+    (data.incidentBreakdown?.byStatus || []).map((item) => [t(`incident.status.${item.status}`, item.status), item.count]), 'emptyIncidents');
+  renderReportTable('#crew-workload-table', data.crewWorkload.map((crew) => reportRow(
+    crew.name, crew.shiftName || '—', localizedStatus(crew.status), formatNumber(crew.active), formatNumber(crew.resolved)
+  )), 5, 'emptyCrews');
+  renderReportTable('#repeated-failures-table', (data.repeatedFailures || []).map((item) => reportRow(
+    item.address, item.district || '—', formatNumber(item.count), (item.categories || []).map(localizedCategory).join(', ')
+  )), 4, 'emptyRepeat');
+  renderReportTable('#district-distribution-table', (data.geographicDistribution || []).map((item) => reportRow(
+    item.district, formatNumber(item.workOrders), formatNumber(item.open),
+    element('td', item.critical ? 'desk-row-overdue' : '', formatNumber(item.critical))
+  )), 4, 'emptyDistrict');
 }
 
+let analyticsRequest = 0;
 async function loadAnalytics() {
+  const request = ++analyticsRequest;
   state.analytics = null;
   renderAnalytics();
+  document.querySelector('#analytics-range').textContent = '';
+  const status = document.querySelector('#analytics-status');
+  status.textContent = reportText('loading');
   try {
-    state.analytics = await getOperationsAnalytics(state.analyticsDays, {
+    const data = await getOperationsAnalytics(state.analyticsDays, {
       priority: state.analyticsPriority,
       category: state.analyticsCategory
     });
+    if (request !== analyticsRequest) return;
+    state.analytics = data;
     renderAnalytics();
   } catch (error) {
-    document.querySelector('#analytics-kpis').replaceChildren(element('div', 'form-error', error.message));
+    if (request !== analyticsRequest) return;
+    status.replaceChildren(element('p', '', reportText('loadError')), element('p', 'muted-copy', error.message),
+      analyticsButton(reportText('retry'), () => void loadAnalytics()));
   }
 }
 
@@ -2207,9 +2350,7 @@ function showView(view) {
     gisController?.open();
     gisController?.update(state);
   }
-  if (view === 'assets') {
-    pmController?.refresh();
-  }
+  if (view === 'assets' && !document.querySelector('#asset-maintenance').hidden) pmController?.refresh();
   if (view === 'admin') {
     adminExtrasController?.refresh();
     void refreshSystemHealth();
@@ -3223,7 +3364,19 @@ function setupControls() {
   document.querySelector('#new-outage').addEventListener('click', () => openOutageDialog());
   document.querySelector('#new-asset').addEventListener('click', () => openAssetDialog());
   document.querySelector('#new-crew').addEventListener('click', () => openCrewDialog());
-  document.querySelector('#refresh-button').addEventListener('click', refreshWorkspace);
+  const toolbarMenu = document.querySelector('#topbar-tools');
+  document.querySelector('#refresh-button').addEventListener('click', () => {
+    toolbarMenu.open = false;
+    void refreshWorkspace();
+  });
+  document.addEventListener('click', (event) => {
+    if (toolbarMenu.open && !toolbarMenu.contains(event.target)) toolbarMenu.open = false;
+  });
+  toolbarMenu.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !toolbarMenu.open) return;
+    toolbarMenu.open = false;
+    toolbarMenu.querySelector('summary').focus();
+  });
   document.querySelector('#system-health-reload').addEventListener('click', refreshSystemHealth);
   document.querySelector('#work-order-search').addEventListener('input', renderWorkOrders);
   document.querySelector('#work-order-status').addEventListener('change', renderWorkOrders);
@@ -3354,7 +3507,11 @@ function setupControls() {
     const hits = [];
     state.workOrders.forEach((w) => {
       if ([w.reference, w.address, w.category, w.description].join(' ').toLowerCase().includes(q)) {
-        hits.push({ kind: 'Order', title: `${w.reference} · ${w.category}`, sub: w.address, open: () => { showView('desk'); deskController?.selectOrder(w.id); } });
+        hits.push({ kind: 'Order', title: `${w.reference} · ${w.category}`, sub: w.address, open: () => {
+          if (['resolved', 'closed'].includes(w.status)) { openWorkOrderDialog(w); return; }
+          showView('desk');
+          deskController?.selectOrder(w.id);
+        } });
       }
     });
     (state.incidents || []).forEach((i) => {
@@ -3399,6 +3556,10 @@ function setupControls() {
       globalInput.select();
     } else if (e.key === 'Escape' && !globalResults.hidden) {
       globalResults.hidden = true;
+      globalInput.focus();
+    } else if (e.key === 'ArrowDown' && e.target === globalInput && !globalResults.hidden && globalResults.querySelector('button')) {
+      e.preventDefault();
+      globalResults.querySelector('button').focus();
     }
   });
   document.querySelector('#work-order-form').addEventListener('submit', submitWorkOrder);
@@ -3475,7 +3636,10 @@ function setupControls() {
     });
   });
   document.querySelector('#connect-button').addEventListener('click', handleAuthAction);
-  document.querySelector('#auth-action').addEventListener('click', handleAuthAction);
+  document.querySelector('#auth-action').addEventListener('click', () => {
+    toolbarMenu.open = false;
+    void handleAuthAction();
+  });
   document.querySelector('#profile-button').addEventListener('click', () => showView('settings'));
   document.querySelector('#analytics-period').addEventListener('change', (event) => {
     state.analyticsDays = Number(event.target.value);
@@ -3686,7 +3850,15 @@ async function start() {
   incidentController = mountIncidentWorkspace(document.querySelector('[data-section="incidents"]'), {
     getWorkspace: () => state,
     onWorkspaceMutated: async () => setWorkspace(await loadWorkspaceOnce()),
-    onToast: toast
+    onToast: toast,
+    openOrder(id) {
+      const order = state.workOrders.find((item) => item.id === id);
+      if (order) openWorkOrderDialog(order);
+    },
+    openAsset(id) {
+      const asset = state.assets.find((item) => item.id === id);
+      if (asset) openAssetDialog(asset);
+    }
   });
   commController = mountCommCenter(document.querySelector('#comm-pane-omnichannel'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
@@ -3757,6 +3929,11 @@ async function start() {
       if (item) openWorkOrderDialog(item);
     }
   });
+  mountWorkspaceTabs(document.querySelector('#admin-task-nav'));
+  mountWorkspaceTabs(document.querySelector('#analytics-tabs'));
+  mountWorkspaceTabs(document.querySelector('#asset-workspace-tabs'), {
+    change: (tab) => { if (tab.id === 'asset-tab-maintenance') pmController?.refresh(); }
+  });
   adminExtrasController = mountAdminExtras(document.querySelector('[data-section="admin"]'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success')
   });
@@ -3765,6 +3942,9 @@ async function start() {
   localizeDom(document);
   onLangChange(() => {
     document.querySelector('#view-title').textContent = t(viewMeta[state.activeView]);
+    renderAnalytics();
+    incidentController?.localize();
+    deskController?.localize();
   });
   for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
     attachAddressPicker(document.getElementById(id));

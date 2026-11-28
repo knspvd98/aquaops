@@ -1,7 +1,7 @@
 /* 3-Pane Resizable Desktop Dispatcher Workspace */
 .desk-layout {
   display: grid;
-  grid-template-columns: var(--desk-queue-width, 320px) 5px minmax(300px, 1fr) 5px var(--desk-inspector-width, 360px);
+  grid-template-columns: min(var(--desk-queue-width, 285px), 27%) 5px minmax(0, 1fr) 5px min(var(--desk-inspector-width, 320px), 31%);
   height: calc(100vh - var(--topbar-height));
   background: var(--surface);
   overflow: hidden;
@@ -11,9 +11,10 @@
   background: var(--border);
   cursor: col-resize;
   position: relative;
+  touch-action: none;
   transition: background 120ms ease;
 }
-.desk-resizer:hover, .desk-resizer.is-dragging {
+.desk-resizer:hover, .desk-resizer:focus-visible, .desk-resizer.is-dragging {
   background: var(--accent);
 }
 
@@ -147,41 +148,28 @@
 
 /* Pane 2: Central Interactive Map */
 .desk-map-pane {
-  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   height: 100%;
-  background: #E6ECEF;
+  background: #e6ecef;
 }
-.desk-map {
-  width: 100%;
-  height: 100%;
-  isolation: isolate;
-}
-.desk-map-bar {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  right: 10px;
-  z-index: 450;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  pointer-events: none;
-}
-.desk-map-bar > * { pointer-events: auto; }
+.desk-map { min-width: 0; min-height: 0; isolation: isolate; }
+.desk-map-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; }
+.desk-layer-menu { position: relative; font-size: 12px; }
+.desk-layer-menu summary { cursor: pointer; padding: 4px 0; }
 .desk-map-layers {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
+  position: absolute;
+  inset: calc(100% + 5px) auto auto 0;
+  width: max-content;
+  max-width: 210px;
+  display: grid;
   gap: 4px;
-  padding: 4px 6px;
+  padding: 8px;
   border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.95);
+  background: var(--surface);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-sm);
-  font-size: 11px;
 }
 .desk-map-layers label {
   display: inline-flex;
@@ -244,8 +232,9 @@
   font-size: 11px;
   color: var(--muted);
 }
-.desk-file h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.02em; color: var(--text); }
+.desk-file h2 { margin: 4px 0 0; font-size: 21px; font-weight: 650; letter-spacing: -0.02em; color: var(--text); }
 .desk-address { margin: 2px 0 0; font-size: 13px; color: var(--muted-strong); }
+.desk-location-data summary { width: fit-content; cursor: pointer; color: var(--muted-strong); font-size: 11px; margin-top: 5px; }
 .desk-coords { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 2px; }
 #desk-description { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 
@@ -336,50 +325,79 @@
 .report-log li p { margin: 2px 0; color: var(--muted-strong); }
 .report-log-feedback { font-size: 11.5px; color: var(--muted); margin: 6px 0; }
 
-/* Dedicated Full-Page Incident Workspace */
+/* Incident register and command workspace */
+.workspace-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.workspace-tabs > button {
+  padding: 10px 1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-strong);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.workspace-tabs > button:hover { color: var(--text); }
+.workspace-tabs > button[aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 650;
+}
 .incident-workspace {
   display: grid;
-  grid-template-columns: 330px minmax(0, 1fr);
+  grid-template-columns: clamp(225px, 21vw, 298px) minmax(0, 1fr);
   height: calc(100vh - var(--topbar-height));
-  background: var(--bg);
+  background: var(--surface);
   overflow: hidden;
 }
-
 .incident-list-pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   border-right: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-subtle);
   overflow: hidden;
 }
 .incident-list-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 14px 8px;
+  gap: 8px;
+  padding: 16px 14px 12px;
 }
-.incident-list-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
-.incident-list-filters {
-  display: grid;
-  gap: 6px;
-  padding: 0 14px 10px;
-  border-bottom: 1px solid var(--border);
-}
-.incident-list-filters input, .incident-list-filters select {
-  height: 30px;
-  padding: 0 8px;
+.incident-list-head h2 { margin: 0; font-size: 15px; }
+.incident-list-filters { display: grid; gap: 7px; padding: 0 14px 10px; }
+.incident-list-filters input, .incident-list-filters select, .incident-link-form select {
+  width: 100%;
+  min-width: 0;
+  height: 33px;
+  padding: 0 7px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
   background: var(--surface);
   font-size: 12px;
 }
-.incident-list-filters__row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.incident-list-filters__row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.incident-list-status {
+  margin: 0;
+  padding: 7px 14px;
+  color: var(--muted-strong);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.incident-list-status:empty { display: none; }
 .incident-list { flex: 1; overflow-y: auto; }
 .incident-row {
   width: 100%;
   display: grid;
-  gap: 4px;
-  padding: 11px 14px;
+  gap: 5px;
+  padding: 12px 14px;
   border: 0;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -388,80 +406,93 @@
 }
 .incident-row:hover { background: var(--surface-hover); }
 .incident-row.is-active { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-.incident-row__top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.incident-row__top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
 .incident-row__ref { font-family: var(--font-mono); font-size: 11px; color: var(--muted-strong); font-weight: 600; }
-.incident-row strong { font-size: 13px; color: var(--text); }
-.incident-row__meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); }
+.incident-row strong { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.incident-row__meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted-strong); }
 
 .incident-detail-pane {
+  min-width: 0;
   overflow-y: auto;
-  padding: 16px 20px 36px;
-  display: grid;
-  align-content: start;
-  gap: 14px;
+  padding: 22px clamp(15px, 2.2vw, 38px) 48px;
+  container-type: inline-size;
 }
-.incident-header-card {
-  padding: 16px 18px;
+.incident-detail-pane > * { max-width: 1500px; margin-inline: auto; }
+.incident-status-message { margin-block: 0 10px; font-size: 12px; color: var(--muted-strong); }
+.incident-status-message:empty { display: none; }
+.incident-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 12px 26px; }
+.incident-heading__record { min-width: 0; flex: 1 1 260px; }
+.incident-identifier { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; color: var(--muted-strong); font-size: 12px; }
+.incident-heading h2 { margin: 7px 0 4px; font-size: clamp(21px, 2vw, 29px); line-height: 1.16; overflow-wrap: anywhere; }
+.incident-heading p { margin: 0; color: var(--muted-strong); overflow-wrap: anywhere; }
+.incident-heading__actions, .incident-lifecycle-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.incident-stage-menu { position: relative; font-size: 12px; }
+.incident-stage-menu summary { padding: 7px 3px; color: var(--accent); cursor: pointer; }
+.incident-stage-menu__options {
+  position: absolute;
+  z-index: 600;
+  min-width: max-content;
+  inset: auto 0 auto auto;
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  display: grid;
-  gap: 10px;
+  box-shadow: var(--shadow-lg);
 }
-.incident-header-card__top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.incident-header-card h2 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.02em; }
-.incident-lifecycle-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-.incident-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.85fr);
-  gap: 14px;
-}
-.incident-col { display: grid; align-content: start; gap: 14px; }
-.incident-card {
-  padding: 14px 16px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  display: grid;
-  gap: 10px;
-}
-.incident-card h3 { margin: 0; font-size: 13px; font-weight: 650; }
-.incident-mini-map { height: 220px; border-radius: var(--radius-sm); border: 1px solid var(--border); overflow: hidden; }
-.incident-address-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-}
+.incident-stage-menu__options button { text-align: left; }
+.incident-facts { display: flex; flex-wrap: wrap; gap: 11px 34px; padding: 0; margin: 18px 0 10px; }
+.incident-facts div { min-width: 105px; }
+.incident-facts dt { color: var(--muted-strong); font-size: 11px; }
+.incident-facts dd { margin: 4px 0 0; font-weight: 600; font-size: 13px; }
+.incident-tabs { margin-bottom: 16px; }
+.incident-situation { display: grid; grid-template-columns: minmax(0, 1fr) minmax(165px, 0.44fr); gap: 17px; align-items: stretch; }
+.incident-map-figure { min-width: 0; margin: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.incident-mini-map { height: clamp(216px, 29vh, 390px); background: var(--surface-subtle); }
+.incident-map-figure figcaption { display: flex; flex-wrap: wrap; gap: 7px 16px; padding: 8px 11px; font-size: 11px; color: var(--muted-strong); }
+.incident-map-key::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: #176b87; }
+.incident-map-key--incident::before { background: #b42318; }
+.incident-restoration { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-subtle); }
+.incident-restoration h3, .incident-section h3 { margin: 0; font-size: 15px; }
+.incident-restoration__number { display: block; margin: 13px 0 0; font-size: 40px; font-weight: 680; font-variant-numeric: tabular-nums; line-height: 1; }
+.incident-restoration__caption { margin: 5px 0 13px; color: var(--muted-strong); font-size: 13px; }
+.incident-restoration progress { width: 100%; height: 9px; accent-color: var(--accent); }
+.incident-restoration__legend { margin: 3px 0 0; font-size: 12px; }
+.incident-decision { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--border); font-size: 12px; }
+.incident-section { margin-top: 15px; padding: 13px 0 9px; border-top: 1px solid var(--border); }
+.incident-section__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 5px; }
+.incident-section .incident-interruption-form { max-width: 640px; padding: 12px; margin-bottom: 10px; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.incident-empty-note { margin: 7px 0; font-size: 12px; color: var(--muted-strong); }
+.incident-outage { border-top: 1px solid var(--border); }
+.incident-outage summary { display: list-item; padding: 10px 2px; font-size: 13px; cursor: pointer; }
+.incident-outage summary .outage-state { float: right; margin-left: 7px; }
+.incident-outage__count { margin-left: 9px; color: var(--muted-strong); font-size: 12px; }
+.incident-outage__meta { margin: 1px 0 7px; color: var(--muted-strong); font-size: 12px; }
+.incident-address-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 10px; padding: 7px 3px; border-bottom: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
 .incident-address-row:last-child { border-bottom: 0; }
-.timeline-list { display: grid; gap: 8px; }
-.timeline-item {
-  padding-left: 10px;
-  border-left: 2px solid var(--border-strong);
-  font-size: 12px;
-}
+.incident-link-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: min(100%, 520px); margin-top: 9px; }
+.incident-section #inc-handover-form { width: min(100%, 620px); margin-top: 9px; }
+.incident-note h4 { margin: 11px 0 4px; font-size: 12px; }
+.incident-note p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.incident-modal { width: min(560px, 94vw); }
+.incident-modal > .incident-editor { display: grid; gap: 12px; padding: 19px; overflow-y: auto; }
+.incident-editor h2 { margin: 0 0 5px; font-size: 18px; }
+.incident-editor .modal-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+.incident-editor .form-error:empty { display: none; }
+.incident-editor #inc-timestamps { font-size: 11px; color: var(--muted-strong); }
+.timeline-list { display: grid; gap: 8px; margin-top: 7px; }
+.timeline-item { padding-left: 10px; border-left: 2px solid var(--border-strong); font-size: 12px; }
 .timeline-item strong { display: block; font-size: 12px; }
 .timeline-item small { color: var(--muted); font-size: 11px; }
 
-/* Responsive Desk & Incident Workspace */
-@media (max-width: 1180px) {
-  .desk-layout {
-    grid-template-columns: 280px 4px minmax(260px, 1fr) 4px 310px;
-  }
-  .incident-grid { grid-template-columns: 1fr; }
+@container (max-width: 460px) {
+  .incident-situation { grid-template-columns: minmax(0, 1fr); }
+  .incident-heading__actions { width: 100%; }
 }
 
-@media (max-width: 960px) {
+/* Responsive Desk & Incident Workspace */
+@media (max-width: 880px) {
   .desk-layout {
     grid-template-columns: 1fr;
     height: auto;

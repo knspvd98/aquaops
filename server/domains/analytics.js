@@ -52,11 +52,10 @@ function registerAnalyticsRoutes(app, ctx) {
     );
   }
 
-  function computeAnalytics(organizationId, query = {}) {
+  function reportRange(organizationId, query, now) {
     const allowedDays = new Set([1, 7, 30, 90]);
     const requestedDays = Number(query.days);
     const days = allowedDays.has(requestedDays) ? requestedDays : 30;
-    const now = new Date();
     const settings = getRegionalSettings(db, organizationId);
     const timeZone = settings.timezone || 'UTC';
     const localDay = (timestamp) => localDateTime(timestamp, timeZone).slice(0, 10);
@@ -68,6 +67,40 @@ function registerAnalyticsRoutes(app, ctx) {
     const from = query.from && !Number.isNaN(new Date(query.from).getTime())
       ? new Date(query.from)
       : localDayStart(defaultStart, timeZone);
+    return { days, settings, timeZone, localDay, lastDay, from, to };
+  }
+
+  function readOrders(organizationId) {
+    return db.prepare(`
+      SELECT work_orders.*,
+        (SELECT MIN(created_at) FROM audit_events
+          WHERE entity_type = 'work_order' AND entity_id = work_orders.id
+            AND organization_id = work_orders.organization_id
+            AND action IN ('updated', 'auto_assigned', 'crew_dispatched')) AS first_response_at
+      FROM work_orders
+      WHERE work_orders.organization_id = ? ORDER BY work_orders.created_at DESC
+    `).all(organizationId);
+  }
+
+  const closedWork = (item) => ['resolved', 'closed'].includes(item.status);
+  const completionTime = (item) => item.resolved_at || item.updated_at;
+  const restoringMinutes = (outage) => (new Date(outage.actual_restore_at || outage.updated_at) - new Date(outage.actual_start_at || outage.start_at)) / 60_000;
+  const responseTime = (item) => item.first_response_at ? (Date.parse(item.first_response_at) - Date.parse(item.created_at)) / 60_000 : NaN;
+  const durationIsValid = (value) => Number.isFinite(value) && value >= 0;
+
+  function readIncidents(organizationId, query) {
+    const priority = Object.hasOwn(DEFAULT_SLA_MINUTES, query.priority) ? query.priority : '';
+    const category = typeof query.category === 'string' && query.category !== 'all' ? query.category : '';
+    const district = typeof query.district === 'string' && query.district !== 'all' ? query.district.toLowerCase() : '';
+    return db.prepare('SELECT * FROM incidents WHERE organization_id = ? ORDER BY created_at DESC').all(organizationId)
+      .filter((incident) => (!priority || incident.priority === priority)
+        && (!category || incident.category === category)
+        && (!district || (incident.district || '').toLowerCase() === district));
+  }
+
+  function computeAnalytics(organizationId, query = {}) {
+    const now = new Date();
+    const { days, settings, timeZone, localDay, lastDay, from, to } = reportRange(organizationId, query, now);
     const spanMs = Math.max(86_400_000, to.getTime() - from.getTime());
     const prevFromIso = new Date(from.getTime() - spanMs).toISOString();
     const fromIso = from.toISOString();
@@ -84,17 +117,7 @@ function registerAnalyticsRoutes(app, ctx) {
       : Date.parse(item.created_at) + slaTargetForOrder(item, categorySlaMap, prioritySla) * 60_000;
     const withinSla = (item) => Date.parse(item.resolved_at || item.updated_at) <= deadlineForOrder(item);
 
-    const rawOrders = db.prepare(`
-      SELECT work_orders.*,
-        (SELECT MIN(created_at) FROM audit_events
-          WHERE entity_type = 'work_order' AND entity_id = work_orders.id
-            AND organization_id = work_orders.organization_id
-            AND action IN ('updated', 'auto_assigned', 'crew_dispatched')) AS first_response_at
-      FROM work_orders
-      WHERE work_orders.organization_id = ?
-    `).all(organizationId);
-
-    const allOrders = filterOrders(rawOrders, query);
+    const allOrders = filterOrders(readOrders(organizationId), query);
     const periodOrders = allOrders.filter((item) => item.created_at >= fromIso && item.created_at <= toIso);
     const prevOrders = allOrders.filter((item) => item.created_at >= prevFromIso && item.created_at < fromIso);
 
@@ -111,10 +134,7 @@ function registerAnalyticsRoutes(app, ctx) {
     const backlog = allOrders.filter((item) => !['resolved', 'closed'].includes(item.status));
     const overdueWorkOrders = backlog.filter(isOverdueOrder);
 
-    const responseMinutes = periodOrders
-      .filter((item) => item.first_response_at)
-      .map((item) => (new Date(item.first_response_at) - new Date(item.created_at)) / 60_000)
-      .filter((value) => Number.isFinite(value) && value >= 0);
+    const responseMinutes = periodOrders.map(responseTime).filter(durationIsValid);
 
     const resolutionMinutes = resolvedInPeriod
       .map((item) => (new Date(item.resolved_at || item.updated_at) - new Date(item.created_at)) / 60_000)
@@ -184,13 +204,7 @@ function registerAnalyticsRoutes(app, ctx) {
     }));
 
     // Incidents analytics (exclude cancelled from active/resolution metrics)
-    const allIncidents = db.prepare(`
-      SELECT * FROM incidents WHERE organization_id = ?
-    `).all(organizationId).filter((inc) =>
-      (!priorityFilter || inc.priority === priorityFilter) &&
-      (!categoryFilter || inc.category === categoryFilter) &&
-      (!districtFilter || (inc.district || '').toLowerCase() === districtFilter.toLowerCase())
-    );
+    const allIncidents = readIncidents(organizationId, query);
     const activeIncidents = allIncidents.filter((inc) => !['closed', 'cancelled'].includes(inc.status));
     const incidentCategories = new Map();
     const incidentStatuses = new Map();
@@ -229,8 +243,7 @@ function registerAnalyticsRoutes(app, ctx) {
     const periodOutages = allOutages.filter((o) => o.created_at >= fromIso && o.created_at <= toIso && o.status !== 'cancelled');
     const restoredOutageMinutes = periodOutages
       .filter((o) => o.status === 'resolved' && (o.actual_restore_at || o.updated_at))
-      .map((o) => (new Date(o.actual_restore_at || o.updated_at) - new Date(o.actual_start_at || o.start_at)) / 60_000)
-      .filter((v) => Number.isFinite(v) && v >= 0);
+      .map(restoringMinutes).filter(durationIsValid);
 
     // Geographic distribution by district
     const districtMap = new Map();
@@ -245,7 +258,7 @@ function registerAnalyticsRoutes(app, ctx) {
     const geographicDistribution = [...districtMap.values()].sort((a, b) => b.workOrders - a.workOrders);
 
     // Asset maintenance & PM metrics
-    const todayIso = now.toISOString().slice(0, 10);
+    const todayIso = localDay(now);
     const assets = db.prepare('SELECT * FROM network_assets WHERE organization_id = ?').all(organizationId);
     const overdueServices = assets.filter((a) => a.next_service_at && a.next_service_at < todayIso && a.status !== 'retired').length;
     const duePmSchedules = db.prepare(`
@@ -271,7 +284,7 @@ function registerAnalyticsRoutes(app, ctx) {
     const prevSlaCompliance = prevResolvedCohort.length ? Math.round((prevWithinSla / prevResolvedCohort.length) * 100) : null;
 
     return {
-      range: { days, from: fromIso, to: toIso, previousFrom: prevFromIso },
+      range: { days, from: fromIso, to: toIso, previousFrom: prevFromIso, timeZone },
       filters: {
         priority: priorityFilter || 'all',
         category: categoryFilter || 'all',
@@ -303,6 +316,7 @@ function registerAnalyticsRoutes(app, ctx) {
       metricDefinitions: {
         slaCompliance: {
           title: 'SLA Compliance (%)',
+          sampleSize: resolvedCohort.length,
           formula: 'resolved_within_target / resolved_in_cohort * 100',
           inputs: `${resolvedWithinSla} of ${resolvedCohort.length} resolved orders from this period`,
           exclusions: 'Open orders still within SLA are excluded from the denominator; targets use organization category SLA rules or priority defaults.',
@@ -310,18 +324,21 @@ function registerAnalyticsRoutes(app, ctx) {
         },
         medianResponseMinutes: {
           title: 'Median First Response Time (min)',
+          sampleSize: responseMinutes.length,
           formula: 'median(first_staff_audit_action_at - created_at)',
           inputs: `${responseMinutes.length} work orders with recorded staff triage/dispatch action`,
           exclusions: 'Orders with no staff action yet are excluded.'
         },
         medianResolutionMinutes: {
           title: 'Median Resolution Time (min)',
+          sampleSize: resolutionMinutes.length,
           formula: 'median(resolved_at - created_at)',
           inputs: `${resolutionMinutes.length} work orders resolved/closed during the selected window`,
           exclusions: 'Currently open backlog is excluded.'
         },
         medianOutageRestorationMinutes: {
           title: 'Median Outage Restoration (min)',
+          sampleSize: restoredOutageMinutes.length,
           formula: 'median(actual_restore_at - actual_start_at)',
           inputs: `${restoredOutageMinutes.length} restored outages in period`,
           exclusions: 'Cancelled and still-active outages are excluded.'
@@ -366,31 +383,38 @@ function registerAnalyticsRoutes(app, ctx) {
   app.get('/api/analytics/drilldown', authenticate, requireStaff, (req, res) => {
     const metric = String(req.query.metric || 'backlog');
     const orgId = req.user.organization_id;
-    const categorySlaMap = loadCategorySlaMap(orgId);
-    const now = Date.now();
-    const rawOrders = db.prepare('SELECT * FROM work_orders WHERE organization_id = ? ORDER BY created_at DESC LIMIT 1000').all(orgId);
-    const filtered = filterOrders(rawOrders, req.query);
+    const now = new Date();
+    const { from, to, settings, localDay } = reportRange(orgId, req.query, now);
+    const fromIso = from.toISOString();
+    const toIso = to.toISOString();
+    const inRange = (value) => value >= fromIso && value <= toIso;
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.day || '')) ? req.query.day : '';
+    const inBucket = (value) => inRange(value) && (!day || localDay(value) === day);
+    const filtered = filterOrders(readOrders(orgId), req.query);
 
+    const sendOrders = (items) => res.json({
+      metric, entityType: 'work_order', total: items.length, items: items.map(serialize.workOrder)
+    });
     if (metric === 'overdue') {
-      const items = filtered.filter((item) => {
-        if (['resolved', 'closed'].includes(item.status)) return false;
-        const target = slaTargetForOrder(item, categorySlaMap);
-        const deadline = item.due_at ? new Date(item.due_at).getTime() : new Date(item.created_at).getTime() + target * 60_000;
-        return now > deadline;
-      }).map(serialize.workOrder);
-      return res.json({ metric, entityType: 'work_order', total: items.length, items });
+      const prioritySla = { ...DEFAULT_SLA_MINUTES, ...settings.workflowPolicy?.prioritySlaMinutes };
+      const categorySlaMap = loadCategorySlaMap(orgId);
+      return sendOrders(filtered.filter((item) => {
+        if (closedWork(item)) return false;
+        const target = slaTargetForOrder(item, categorySlaMap, prioritySla);
+        const deadline = item.due_at ? Date.parse(item.due_at) : Date.parse(item.created_at) + target * 60_000;
+        return now.getTime() > deadline;
+      }));
     }
-    if (metric === 'unassigned') {
-      const items = filtered.filter((i) => !['resolved', 'closed'].includes(i.status) && !i.assigned_crew_id).map(serialize.workOrder);
-      return res.json({ metric, entityType: 'work_order', total: items.length, items });
-    }
-    if (metric === 'backlog') {
-      const items = filtered.filter((i) => !['resolved', 'closed'].includes(i.status)).map(serialize.workOrder);
-      return res.json({ metric, entityType: 'work_order', total: items.length, items });
-    }
-    if (metric === 'resolved') {
-      const items = filtered.filter((i) => ['resolved', 'closed'].includes(i.status)).map(serialize.workOrder);
-      return res.json({ metric, entityType: 'work_order', total: items.length, items });
+    if (metric === 'unassigned') return sendOrders(filtered.filter((item) => !closedWork(item) && !item.assigned_crew_id));
+    if (metric === 'backlog') return sendOrders(filtered.filter((item) => !closedWork(item)));
+    if (metric === 'received') return sendOrders(filtered.filter((item) => inBucket(item.created_at)));
+    if (metric === 'first_response') return sendOrders(filtered.filter((item) => inRange(item.created_at) && durationIsValid(responseTime(item))));
+    if (metric === 'resolved') return sendOrders(filtered.filter((item) => closedWork(item) && inBucket(completionTime(item))));
+    if (metric === 'sla_cohort') return sendOrders(filtered.filter((item) => closedWork(item) && inRange(item.created_at)));
+    if (metric === 'restored_outages') {
+      const items = db.prepare("SELECT * FROM outages WHERE organization_id = ? AND status = 'resolved' AND ((actual_restore_at IS NOT NULL AND actual_restore_at != '') OR (updated_at IS NOT NULL AND updated_at != '')) ORDER BY created_at DESC")
+        .all(orgId).filter((item) => inRange(item.created_at) && durationIsValid(restoringMinutes(item))).map(serialize.outage);
+      return res.json({ metric, entityType: 'outage', total: items.length, items });
     }
     if (metric === 'active_outages') {
       const items = db.prepare("SELECT * FROM outages WHERE organization_id = ? AND status = 'active' ORDER BY start_at DESC")
@@ -398,8 +422,7 @@ function registerAnalyticsRoutes(app, ctx) {
       return res.json({ metric, entityType: 'outage', total: items.length, items });
     }
     if (metric === 'active_incidents') {
-      const items = db.prepare("SELECT * FROM incidents WHERE organization_id = ? AND status NOT IN ('closed', 'cancelled') ORDER BY created_at DESC")
-        .all(orgId);
+      const items = readIncidents(orgId, req.query).filter((item) => !['closed', 'cancelled'].includes(item.status));
       return res.json({ metric, entityType: 'incident', total: items.length, items });
     }
     if (metric === 'critical_assets') {
