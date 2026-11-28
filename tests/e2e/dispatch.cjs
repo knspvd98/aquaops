@@ -227,6 +227,14 @@ test('full operational lifecycle: intake, verified address, incident lifecycle, 
     await page.locator('[data-view="analytics"]').click();
     await page.locator('[data-section="analytics"].is-active').waitFor();
     await page.locator('#analytics-kpis').getByText('Active incidents').waitFor();
+    await page.getByText('View daily counts and records').click();
+    await page.locator('#analytics-daily-table button').first().click();
+    const sourceRecords = page.locator('#analytics-drilldown-dialog[open]');
+    await sourceRecords.getByRole('button', { name: activeJob.reference }).click();
+    await page.locator('#work-order-dialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('tab', { name: 'Demand' }).press('ArrowRight');
+    await page.getByRole('heading', { name: 'Service-level performance' }).waitFor();
 
     assert.deepEqual(errors, []);
   } finally {

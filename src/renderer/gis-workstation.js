@@ -462,6 +462,18 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
       loadImportedFeaturesInViewport();
       setTimeout(() => map?.invalidateSize(), 80);
     },
+    focusOutage(item) {
+      ensureMap();
+      if (!visible.outages) section.querySelector('[data-gis-layer="outages"]').click();
+      requestAnimationFrame(() => {
+        map.invalidateSize({ pan: false });
+        if (Array.isArray(item.polygon) && item.polygon.length >= 3) {
+          map.fitBounds(L.latLngBounds(item.polygon), { maxZoom: 17, padding: [28, 28] });
+        } else if (item.location) {
+          map.setView([item.location.lat, item.location.lng], 16);
+        }
+      });
+    },
     recenter() {
       if (map) {
         map.setView(appConfig.city.center, appConfig.city.zoom);

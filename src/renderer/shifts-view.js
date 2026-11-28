@@ -1,5 +1,6 @@
 import { formatRelativeTime, PRIORITY_LABELS } from './domain.js';
 import { getLang, t } from './i18n.js';
+import { mountWorkspaceTabs } from './workspace-tabs.js';
 import {
   acknowledgeShiftHandover,
   exportShiftHandover,
@@ -18,6 +19,7 @@ export const shiftsViewMarkup = `
       </div>
       <div class="inline-actions">
         <span class="muted-copy" id="shift-tz-badge"></span>
+        <button type="button" class="button button--primary button--sm" id="shift-write-btn" data-i18n="shifts.record" hidden>Record handover</button>
         <button type="button" class="button button--primary button--sm" id="shift-start-btn" data-i18n="shifts.startNew">Start new shift</button>
       </div>
     </div>
@@ -30,50 +32,24 @@ export const shiftsViewMarkup = `
       <button type="button" class="button button--primary button--sm" id="shift-ack-btn" data-i18n="shifts.acknowledge">Acknowledge handover</button>
     </div>
 
-    <dl class="shifts-briefing-counts" id="shifts-snapshot-kpis"></dl>
-
-    <div class="shifts-columns">
-      <article class="panel shifts-form-panel">
-        <div class="panel__header">
-          <div>
-            <h3 data-i18n="shifts.submitHandover">Submit shift handover</h3>
-            <p id="shift-form-sub">The current briefing is saved with your handover.</p>
-          </div>
-        </div>
-        <form id="shift-handover-form" class="shifts-form">
-          <label class="field">
-            <span id="shift-incoming-label">Designated incoming dispatcher (optional)</span>
-            <select name="expectedIncomingUserId" id="shift-incoming-select"></select>
-          </label>
-          <label class="field">
-            <span data-i18n="shifts.outgoingNotes">Outgoing shift notes & operational summary</span>
-            <textarea name="outgoingNotes" rows="3" required minlength="5" placeholder="Summarize valve operations, active excavation status, pressure observations, and water tanker schedules…"></textarea>
-          </label>
-          <label class="field">
-            <span data-i18n="shifts.priorities">Priority actions for incoming shift (one per line)</span>
-            <textarea name="priorities" rows="3" placeholder="Verify pressure restoration on affected streets&#10;Confirm scheduled pump station PM completion"></textarea>
-          </label>
-          <label class="field">
-            <span data-i18n="shifts.pendingDecisions">Pending engineering / supervisory decisions</span>
-            <textarea name="pendingDecisions" rows="2" placeholder="Excavation permit approvals, spare parts orders, supervisory sign-off…"></textarea>
-          </label>
-          <div class="shifts-form__actions">
-            <button type="submit" class="button button--primary" id="shift-submit-btn" data-i18n="shifts.submitHandover">Submit shift handover</button>
-          </div>
-        </form>
-      </article>
-
+    <div class="workspace-tabs" id="shift-tabs" role="tablist" aria-label="Shift workspace" data-i18n-aria-label="shifts.tabs">
+      <button type="button" role="tab" id="shift-tab-live" aria-controls="shift-live" aria-selected="true" data-i18n="shifts.snapshot">Operational briefing</button>
+      <button type="button" role="tab" id="shift-tab-log" aria-controls="shift-log" aria-selected="false" data-i18n="shifts.history">Handover log</button>
+    </div>
+    <div class="shift-briefing" id="shift-live" role="tabpanel" aria-labelledby="shift-tab-live">
       <article class="panel shifts-live-items">
         <div class="panel__header">
           <div>
-            <h3 data-i18n="shifts.snapshot">Operational briefing</h3>
+            <h3 data-i18n="shifts.priorityRecords">Priority records</h3>
             <p id="shift-snap-sub">Open records included in the handover</p>
           </div>
         </div>
         <div id="shifts-snapshot-details" class="shifts-snapshot-details"></div>
       </article>
-    </div>
 
+      <aside class="panel shift-briefing__counts"><h3 data-i18n="shifts.openCounts">Current workload</h3><dl class="shifts-briefing-counts" id="shifts-snapshot-kpis"></dl></aside>
+    </div>
+    <div id="shift-log" role="tabpanel" aria-labelledby="shift-tab-log" hidden>
     <article class="panel table-panel">
       <div class="table-heading">
         <strong data-i18n="shifts.history">Handover log</strong>
@@ -95,6 +71,35 @@ export const shiftsViewMarkup = `
         </table>
       </div>
     </article>
+    </div>
+      <dialog class="modal shift-editor" id="shift-editor" aria-labelledby="shift-editor-title">
+        <header>
+          <div><h2 id="shift-editor-title" data-i18n="shifts.record">Record handover</h2><p id="shift-form-sub"></p></div>
+          <button type="button" class="icon-button" id="shift-editor-close" aria-label="Close" data-i18n-aria-label="connection.close">×</button>
+        </header>
+        <form id="shift-handover-form" class="shifts-form">
+          <label class="field">
+            <span id="shift-incoming-label">Designated incoming dispatcher (optional)</span>
+            <select name="expectedIncomingUserId" id="shift-incoming-select"></select>
+          </label>
+          <label class="field">
+            <span data-i18n="shifts.outgoingNotes">Outgoing shift notes & operational summary</span>
+            <textarea name="outgoingNotes" rows="3" required minlength="5" placeholder="Summarize valve operations, active excavation status, pressure observations, and water tanker schedules…"></textarea>
+          </label>
+          <label class="field">
+            <span data-i18n="shifts.priorities">Priority actions for incoming shift (one per line)</span>
+            <textarea name="priorities" rows="3" placeholder="Verify pressure restoration on affected streets&#10;Confirm scheduled pump station PM completion"></textarea>
+          </label>
+          <label class="field">
+            <span data-i18n="shifts.pendingDecisions">Pending engineering / supervisory decisions</span>
+            <textarea name="pendingDecisions" rows="2" placeholder="Excavation permit approvals, spare parts orders, supervisory sign-off…"></textarea>
+          </label>
+          <p class="form-error" id="shift-editor-error" role="alert"></p>
+          <div class="shifts-form__actions">
+            <button type="submit" class="button button--primary" id="shift-submit-btn" data-i18n="shifts.submitHandover">Submit shift handover</button>
+          </div>
+        </form>
+      </dialog>
   </div>
 `;
 
@@ -120,6 +125,21 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
   const incomingSelect = section.querySelector('#shift-incoming-select');
   const submitBtn = section.querySelector('#shift-submit-btn');
   const startBtn = section.querySelector('#shift-start-btn');
+  const writeBtn = section.querySelector('#shift-write-btn');
+  const editor = section.querySelector('#shift-editor');
+  const editorError = section.querySelector('#shift-editor-error');
+  mountWorkspaceTabs(section.querySelector('#shift-tabs'));
+  let handoverShift = null;
+  let submitting = false;
+  writeBtn.onclick = () => {
+    if (!activeShift) return;
+    handoverShift = activeShift;
+    editorError.textContent = '';
+    editor.showModal();
+    handoverForm.elements.outgoingNotes.focus();
+  };
+  section.querySelector('#shift-editor-close').onclick = () => { if (!submitting) editor.close(); };
+  editor.addEventListener('cancel', (event) => { if (submitting) event.preventDefault(); });
 
   let pendingHandover = null;
   let activeShift = null;
@@ -176,14 +196,14 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
           ? `Старший диспетчер: ${activeShift.leadDispatcherName || 'Дежурный'} · Открыта ${activeShift.startedAtLocal || formatRelativeTime(activeShift.startedAt, Date.now(), 'ru')}${activeShift.summaryNotes ? ` · ${activeShift.summaryNotes}` : ''}`
           : `Lead: ${activeShift.leadDispatcherName || 'Duty Dispatcher'} · Started ${activeShift.startedAtLocal || formatRelativeTime(activeShift.startedAt, Date.now(), 'en')}${activeShift.summaryNotes ? ` · ${activeShift.summaryNotes}` : ''}`;
         startBtn.className = 'button button--secondary button--sm';
-        submitBtn.disabled = false;
+        writeBtn.hidden = false;
       } else {
         nameEl.textContent = ru ? 'Активная смена не открыта' : 'No active shift open';
         metaEl.textContent = ru
           ? 'Откройте смену или примите передачу от предыдущего диспетчера.'
           : 'Start a shift or accept the previous operator’s handover.';
         startBtn.className = 'button button--primary button--sm';
-        submitBtn.disabled = true;
+        writeBtn.hidden = true;
       }
 
       pendingHandover = current?.pendingHandover || null;
@@ -324,20 +344,28 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
     const priorities = String(fd.get('priorities') || '').split('\n').map((s) => s.trim()).filter(Boolean);
     const pendingDecisions = String(fd.get('pendingDecisions') || '').trim();
     const expectedIncomingUserId = String(fd.get('expectedIncomingUserId') || '').trim();
+    if (submitting || !handoverShift) return;
+    submitting = true;
+    submitBtn.disabled = true;
+    editorError.textContent = '';
     try {
       await submitShiftHandover({
-        shiftId: activeShift?.id || '',
-        expectedRevision: activeShift?.revision,
+        shiftId: handoverShift.id,
+        expectedRevision: handoverShift.revision,
         expectedIncomingUserId: expectedIncomingUserId || undefined,
         outgoingNotes,
         priorities,
         pendingDecisions
       });
       handoverForm.reset();
+      editor.close();
       onToast?.(ru ? 'Передача смены оформлена с актуальным срезом обстановки.' : 'Shift handover submitted and locked with live snapshot.');
       await refresh();
     } catch (err) {
-      onToast?.(err.message, true);
+      editorError.textContent = err.message;
+    } finally {
+      submitting = false;
+      submitBtn.disabled = false;
     }
   });
 
@@ -355,7 +383,8 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
 
   startBtn.addEventListener('click', async () => {
     const ru = getLang() === 'ru';
-    const defaultName = suggestedShiftName || (ru ? 'Дневная смена АДС (08:00–20:00)' : 'Day Shift (08:00–20:00)');
+    const defaultName = suggestedShiftName || (ru ? 'Оперативная смена' : 'Operations shift');
+    if (activeShift && !window.confirm(t('shifts.confirmReplace'))) return;
     try {
       await startNewShift({ shiftName: defaultName, forceCloseCurrent: Boolean(activeShift) });
       onToast?.(ru ? `Смена открыта: ${defaultName}` : `Started shift: ${defaultName}`);

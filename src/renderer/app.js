@@ -136,6 +136,8 @@ const state = {
   mapInitialized: false,
   crewMapInitialized: false,
   selectedCrewId: '',
+  selectedRegisterOrderId: '',
+  selectedRegisterOutageId: '',
   dispatchPreviewWorkOrderId: '',
   pendingWorkOrderConflict: null,
   pendingOutageConflict: null,
@@ -277,11 +279,14 @@ function mountShell() {
               <label class="filter"><span>Priority</span><select id="work-order-priority"><option value="all">All priorities</option></select></label>
               <button type="button" class="button button--secondary" data-workflow-queue data-i18n="workflow.queue">Workflow queue</button>
             </div>
-            <article class="panel table-panel">
-              <div class="table-heading"><strong id="work-order-result-count">0 work orders</strong><span>Click a row to review or update</span></div>
-              <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Issue</th><th>Location</th><th>Priority</th><th>Status</th><th>Crew</th><th>Owner</th><th>Updated</th></tr></thead><tbody id="work-orders-table"></tbody></table></div>
-              <div class="empty-state" id="work-orders-empty"><span>⌕</span><strong>No matching work orders</strong><p>Adjust the filters or create a new report.</p></div>
-            </article>
+            <div class="record-register">
+              <article class="panel table-panel">
+                <div class="table-heading"><strong id="work-order-result-count"></strong></div>
+                <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Issue and location</th><th>Priority</th><th>Status</th><th class="record-column-secondary">Crew</th><th class="record-column-secondary">Updated</th></tr></thead><tbody id="work-orders-table"></tbody></table></div>
+                <div class="empty-state" id="work-orders-empty"><strong>No matching work orders</strong><p>Adjust the filters or create a new report.</p></div>
+              </article>
+              <aside class="record-inspector" id="work-order-inspector" aria-label="Selected work order"></aside>
+            </div>
           </section>
 
           <section class="view" data-section="messages">
@@ -329,12 +334,27 @@ function mountShell() {
           </section>
 
           <section class="view" data-section="outages">
-            <div class="section-actions"><p>Track emergency and planned interruptions, partial address restoration, and resident notifications.</p><button class="button button--primary" id="new-outage">New outage</button></div>
-            <article class="panel table-panel">
-              <div class="table-heading"><strong id="outage-result-count">0 outages</strong><span>Click a row to manage restoration, schedule, or cancel</span></div>
-              <div class="table-scroll"><table class="outage-table"><thead><tr><th>Status</th><th>Type</th><th>Interruption</th><th>Affected area</th><th>Restoration</th><th>Customers</th><th>Start</th><th>Est. / Revised ETA</th></tr></thead><tbody id="outages-table"></tbody></table></div>
-              <div class="empty-state" id="outages-empty"><strong>No outages published</strong><p>Create an outage when customers need an interruption notice.</p></div>
-            </article>
+            <div class="toolbar">
+              <label class="filter"><span data-i18n="register.interruptionStatus">Interruption status</span><select id="outage-register-filter">
+                <option value="current" data-i18n="register.currentOutages">Active and scheduled</option>
+                <option value="active" data-i18n="outage.status.active">Active</option>
+                <option value="scheduled" data-i18n="outage.status.scheduled">Scheduled</option>
+                <option value="history" data-i18n="register.outageHistory">Restored and cancelled</option>
+                <option value="all" data-i18n="register.allOutages">All interruptions</option>
+              </select></label>
+              <button class="button button--primary" id="new-outage" data-i18n="register.newOutage">New outage</button>
+            </div>
+            <div class="record-register outage-register">
+              <article class="panel table-panel">
+                <div class="table-heading"><strong id="outage-result-count"></strong></div>
+                <div class="table-scroll"><table class="outage-table"><thead><tr>
+                  <th data-i18n="register.interruption">Interruption</th><th data-i18n="register.status">Status</th>
+                  <th data-i18n="register.restorationEta">Restoration time</th><th data-i18n="register.addresses">Addresses</th>
+                </tr></thead><tbody id="outages-table"></tbody></table></div>
+                <div class="empty-state" id="outages-empty"><strong data-i18n="register.noOutages">No interruptions in this view</strong></div>
+              </article>
+              <aside class="record-inspector outage-inspector" id="outage-inspector" aria-label="Selected interruption"></aside>
+            </div>
           </section>
 
           <section class="view" data-section="shifts">${shiftsViewMarkup}</section>
@@ -1026,32 +1046,155 @@ function filteredWorkOrders() {
   });
 }
 
+function registerLabel(key, ...values) {
+  return t(`register.${key}`).replace(/\{(\d+)\}/g, (_, index) => values[index] ?? '');
+}
+
+function recordAction(text, click, className = 'text-button') {
+  const button = element('button', className, text);
+  button.type = 'button';
+  button.onclick = click;
+  return button;
+}
+
+function recordFacts(rows) {
+  const facts = element('dl', 'record-facts');
+  for (const [name, value] of rows) {
+    if (value === '' || value === undefined || value === null) continue;
+    const row = element('div');
+    row.append(element('dt', '', name), element('dd', '', value));
+    facts.append(row);
+  }
+  return facts;
+}
+
+function recordDisclosure(title, rows) {
+  const facts = recordFacts(rows);
+  if (!facts.children.length) return null;
+  const panel = element('details', 'record-disclosure');
+  panel.append(element('summary', '', title), facts);
+  return panel;
+}
+
+function focusSelectedRecord(body) {
+  body.querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
+}
+
+function renderWorkOrderInspector(item) {
+  const panel = document.querySelector('#work-order-inspector');
+  const key = JSON.stringify([item, getLang(), crewName(item?.assignedCrewId), dispatcherName(item?.assignedDispatcherId)]);
+  if (panel.dataset.renderKey === key) return;
+  panel.dataset.renderKey = key;
+  const disclosures = new Set([...panel.querySelectorAll('details[open]')].map((control) => control.querySelector('summary').textContent));
+  panel.replaceChildren();
+  if (!item) {
+    panel.append(element('p', 'record-inspector__empty', registerLabel('chooseWork')));
+    return;
+  }
+  const title = element('div', 'record-inspector__context');
+  title.append(element('span', 'mono', item.reference), statusPill(item.status), priorityPill(item.priority));
+  const crew = item.assignedCrewId ? crewName(item.assignedCrewId) : registerLabel('unassigned');
+  const dispatcher = item.assignedDispatcherId ? dispatcherName(item.assignedDispatcherId) : registerLabel('unassigned');
+  const buttons = element('div', 'record-inspector__actions');
+  const actionable = !['closed', 'resolved'].includes(item.status);
+  buttons.append(recordAction(registerLabel('openOrder'), () => openWorkOrderDialog(item),
+    actionable && !item.assignedCrewId ? 'text-button' : 'button button--primary button--sm'));
+  if (actionable) {
+    buttons.prepend(recordAction(registerLabel(item.assignedCrewId ? 'inspectDispatch' : 'dispatchOrder'), () => {
+      showView('desk');
+      deskController?.selectOrder(item.id);
+    }, item.assignedCrewId ? 'text-button' : 'button button--primary button--sm'));
+  }
+  if (item.incidentId) buttons.append(recordAction(registerLabel('inspectIncident'), () => {
+    showView('incidents');
+    incidentController?.open('', item.incidentId);
+  }));
+  if (item.outageId && state.outages.some((outage) => outage.id === item.outageId)) {
+    buttons.append(recordAction(registerLabel('inspectOutage'), () => {
+      document.querySelector('#outage-register-filter').value = 'all';
+      state.selectedRegisterOutageId = item.outageId;
+      showView('outages');
+    }));
+  }
+  panel.append(title, element('h2', '', item.address || localizedCategory(item.category)),
+    element('p', 'record-inspector__subtitle', [localizedCategory(item.category), item.district].filter(Boolean).join(' · ')), buttons);
+  if (item.holdReason) panel.append(element('p', 'record-inspector__warning', t(`desk.hold.${item.holdReason}`, item.holdReason)));
+  if (item.supervisorReviewStatus === 'pending') panel.append(element('p', 'record-inspector__warning', t('workflow.awaiting')));
+  if (item.followUpRequired) panel.append(element('p', 'record-inspector__warning', t('desk.followUpFlagged')));
+  if (item.description) panel.append(element('p', 'record-inspector__copy', item.description));
+  panel.append(recordFacts([
+    [registerLabel('crew'), crew], [registerLabel('owner'), dispatcher],
+    [registerLabel('slaDue'), item.dueAt && formatOperationalDate(item.dueAt)],
+    [registerLabel('plannedStart'), item.plannedStartAt && formatOperationalDate(item.plannedStartAt)],
+    [registerLabel('checks'), item.checklistTotal > 0 ? `${item.checklistCompleted}/${item.checklistTotal}` : ''],
+    [registerLabel('attachments'), item.attachmentCount > 0 ? formatNumber(item.attachmentCount) : '']
+  ]));
+  for (const disclosure of [
+    recordDisclosure(registerLabel('requirements'), [
+      [registerLabel('skills'), item.requiredSkills?.join(', ')], [registerLabel('equipment'), item.equipmentRequired],
+      [registerLabel('materials'), item.requiredMaterials?.join(', ')]
+    ]),
+    recordDisclosure(registerLabel('fieldNotes'), [
+      [registerLabel('findings'), item.fieldObservations], [registerLabel('materialsUsed'), item.materialsUsed],
+      [registerLabel('resolution'), item.resolutionNotes], [registerLabel('reviewNotes'), item.supervisorReviewNotes],
+      [registerLabel('followUp'), item.followUpNotes]
+    ])
+  ].filter(Boolean)) {
+    disclosure.open = disclosures.has(disclosure.firstElementChild.textContent);
+    panel.append(disclosure);
+  }
+}
+
 function renderWorkOrders() {
   const items = filteredWorkOrders();
   const body = document.querySelector('#work-orders-table');
+  const selected = items.find((item) => item.id === state.selectedRegisterOrderId) || items[0];
+  state.selectedRegisterOrderId = selected?.id || '';
+  const applySelection = (item) => {
+    state.selectedRegisterOrderId = item.id;
+    for (const row of body.rows) {
+      const active = row.dataset.recordId === item.id;
+      row.classList.toggle('is-selected', active);
+      const button = row.querySelector('button');
+      if (active) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
+    renderWorkOrderInspector(item);
+  };
+  const previouslyFocused = body.contains(document.activeElement) ? document.activeElement.closest('tr')?.dataset.recordId : '';
   body.replaceChildren(...items.map((item) => {
-    const row = document.createElement('tr');
+    const row = element('tr', 'record-row is-clickable');
+    row.dataset.recordId = item.id;
     const reference = element('td');
     const unread = state.conversations.find((conversation) => conversation.workOrder.id === item.id)?.unreadCount || 0;
-    reference.append(
-      element('strong', 'table-reference', item.reference),
-      element('small', unread ? 'table-unread' : '', unread ? `${item.source} · ${unread} unread` : item.source)
-    );
+    reference.append(recordAction(item.reference, () => applySelection(item), 'text-button table-reference'));
+    const source = t(`desk.source.${item.source}`, item.source);
+    if (source) reference.append(element('small', unread ? 'table-unread' : '', unread ? `${source} · ${registerLabel('unread', unread)}` : source));
     const issue = element('td');
-    issue.append(element('strong', '', item.category), element('small', '', item.reporterName || 'Internal report'));
-    const address = element('td', 'table-address', item.address);
-    const priority = element('td'); priority.append(priorityPill(item.priority));
-    const status = element('td'); status.append(statusPill(item.status));
-    const crew = element('td', '', crewName(item.assignedCrewId));
-    const owner = element('td', '', dispatcherName(item.assignedDispatcherId));
-    const updated = element('td', 'table-time', formatRelativeTime(item.updatedAt));
-    row.append(reference, issue, address, priority, status, crew, owner, updated);
-    row.tabIndex = 0;
-    row.addEventListener('click', () => openWorkOrderDialog(item));
-    row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openWorkOrderDialog(item); });
+    issue.append(element('strong', '', localizedCategory(item.category)), element('small', '', item.address));
+    const priority = element('td');
+    priority.append(priorityPill(item.priority));
+    const status = element('td');
+    status.append(statusPill(item.status));
+    row.append(reference, issue, priority, status,
+      element('td', 'record-column-secondary', item.assignedCrewId ? crewName(item.assignedCrewId) : registerLabel('unassigned')),
+      element('td', 'table-time record-column-secondary', formatRelativeTime(item.updatedAt, Date.now(), getLang())));
+    row.onclick = (event) => {
+      if (!event.target.closest('button')) {
+        applySelection(item);
+        row.querySelector('button').focus({ preventScroll: true });
+      }
+    };
     return row;
   }));
-  document.querySelector('#work-order-result-count').textContent = `${items.length} work order${items.length === 1 ? '' : 's'}`;
+  if (selected) applySelection(selected);
+  else renderWorkOrderInspector();
+  if (previouslyFocused) {
+    const previous = [...body.rows].find((row) => row.dataset.recordId === previouslyFocused);
+    if (previous) previous.querySelector('button').focus({ preventScroll: true });
+    else focusSelectedRecord(body);
+  }
+  document.querySelector('#work-order-result-count').textContent = registerLabel('workCount', formatNumber(items.length));
   document.querySelector('#work-orders-empty').classList.toggle('is-visible', items.length === 0);
 }
 
@@ -1338,62 +1481,229 @@ function scheduleCustomerSearch() {
   scheduleCustomerSearch.timer = setTimeout(() => loadCustomerDirectory(1), 250);
 }
 
-function renderOutages() {
-  const ru = getLang() === 'ru';
-  const body = document.querySelector('#outages-table');
-  const items = [...state.outages].sort((a, b) => {
-    const rank = { active: 0, scheduled: 1, resolved: 2, cancelled: 3 };
-    return (rank[a.status] ?? 4) - (rank[b.status] ?? 4) || new Date(b.startAt) - new Date(a.startAt);
-  });
-  const svcNames = ru
-    ? { cold_water: 'ХВС', hot_water: 'ГВС', sewer: 'Канализация', both: 'ХВС+Канал.' }
-    : { cold_water: 'Cold Water', hot_water: 'Hot Water', sewer: 'Sewer', both: 'Water+Sewer' };
-  body.replaceChildren(...items.map((item) => {
-    const row = document.createElement('tr');
-    row.className = 'is-clickable';
-    const status = element('td'); status.append(outageState(item.status));
-    const type = element('td');
-    type.append(
-      element('span', 'pill', item.outageType === 'planned' ? (ru ? 'Плановое' : 'Planned') : (ru ? 'Аварийное' : 'Emergency')),
-      element('small', '', ` ${svcNames[item.affectedService] || item.affectedService || 'ХВС'}`)
-    );
-    const incident = element('td');
-    const extras = [];
-    if (item.waterTankerRequired) extras.push(ru ? 'Подвоз воды' : 'Water tanker');
-    if (item.enquiryCount > 0) extras.push(ru ? `Обращений: ${item.enquiryCount}` : `Enquiries: ${item.enquiryCount}`);
-    incident.append(
-      element('strong', '', item.title),
-      element('small', '', [item.reason || (ru ? 'Без комментария' : 'No customer guidance'), ...extras].join(' · '))
-    );
-    const address = element('td', 'table-address', item.address);
-    const progCell = element('td');
-    const prog = item.restorationProgress;
-    if (prog && prog.total > 0) {
-      const wrap = element('div', 'progress-bar');
-      const track = element('div', 'progress-bar__track');
-      const fill = element('div', 'progress-bar__fill');
-      fill.style.width = `${prog.percent}%`;
-      track.append(fill);
-      wrap.append(track, element('span', 'progress-bar__label', `${prog.restored}/${prog.total}${prog.partial ? (ru ? ' част.' : ' partial') : ''}`));
-      progCell.append(wrap);
-    } else {
-      progCell.textContent = item.status === 'resolved' ? '100%' : item.status === 'cancelled' ? (ru ? 'Отменено' : 'Cancelled') : (ru ? 'Ожидается' : 'Pending');
+function outageEta(item) {
+  const estimate = item.revisedRestoreAt || item.estimatedRestoreAt;
+  if (item.actualRestoreAt) return [registerLabel('completedAt'), formatOperationalDate(item.actualRestoreAt)];
+  return [registerLabel(item.revisedRestoreAt ? 'revisedEta' : 'restorationEta'), estimate ? formatOperationalDate(estimate) : registerLabel('noEta')];
+}
+
+function openLinkedIncident(id) {
+  showView('incidents');
+  incidentController?.open('', id);
+}
+
+let outageInspection = null;
+let outageDetailRequest = 0;
+function inspectOutageAddresses(item) {
+  const addresses = document.querySelector('#outage-inspector-addresses');
+  if (!addresses) return;
+  addresses.hidden = false;
+  if (!outageInspection || outageInspection.id !== item.id) {
+    addresses.replaceChildren();
+    return;
+  }
+  const detail = outageInspection.detail;
+  const status = element('p', 'record-inspector__empty');
+  status.setAttribute('role', 'status');
+  addresses.replaceChildren();
+  if (!detail) {
+    status.textContent = outageInspection.error || registerLabel('loading');
+    addresses.append(status);
+    if (outageInspection.error) addresses.append(recordAction(registerLabel('retry'), () => void loadOutageInspection(item)));
+    return;
+  }
+  if (outageInspection.error) {
+    status.className = 'record-inspector__warning';
+    status.textContent = outageInspection.error;
+    addresses.append(status);
+  }
+  if (!detail.addresses?.length) {
+    addresses.append(element('p', 'record-inspector__empty', registerLabel('noAddresses')));
+    return;
+  }
+
+  const pending = detail.addresses.filter((address) => !address.restoredAt);
+  const completed = detail.addresses.filter((address) => address.restoredAt);
+  function group(rows, title, collapsible) {
+    if (!rows.length) return;
+    const block = element(collapsible ? 'details' : 'section', 'record-outage-address-group');
+    block.append(element(collapsible ? 'summary' : 'h3', '', `${title} · ${formatNumber(rows.length)}`));
+    const list = element('ul', 'record-outage-addresses');
+    for (const address of rows) {
+      const row = element('li');
+      const description = element('div');
+      description.append(element('strong', '', address.address));
+      if (address.district) description.append(element('small', '', address.district));
+      row.append(description);
+      if (address.restoredAt) {
+        row.append(element('small', 'record-outage-address__time', formatOperationalDate(address.restoredAt)));
+      } else if (detail.status === 'active' && !detail.incidentId) {
+        const restore = recordAction(registerLabel('restoreHere'), async () => {
+          if (outageInspection?.saving) return;
+          const current = outageInspection;
+          current.saving = true;
+          restore.disabled = true;
+          try {
+            const updated = await restoreOutageAddress(detail.id, address.id, detail.revision);
+            if (outageInspection === current) {
+              outageInspection = { id: detail.id, revision: updated.revision, detail: updated, error: '' };
+              inspectOutageAddresses(updated);
+            }
+            toast(registerLabel('outageRestored', address.address));
+            setWorkspace(await loadWorkspaceOnce());
+          } catch (error) {
+            if (outageInspection !== current) return;
+            if (error.status === 409 && error.current) {
+              outageInspection = { id: detail.id, revision: error.current.revision, detail: error.current, error: registerLabel('outageConflict') };
+              inspectOutageAddresses(error.current);
+              return;
+            }
+            toast(error.message, 'error');
+          } finally {
+            current.saving = false;
+            restore.disabled = false;
+          }
+        });
+        restore.setAttribute('aria-label', `${registerLabel('restoreHere')} · ${address.address}`);
+        row.append(restore);
+      }
+      list.append(row);
     }
-    const customers = element('td', 'table-number', Number(item.impactedCustomers || 0).toLocaleString());
-    const start = element('td', 'table-time', formatOperationalDate(item.actualStartAt || item.scheduledStartAt || item.startAt));
-    const eta = item.revisedRestoreAt || item.estimatedRestoreAt;
-    const restoration = element('td', 'table-time', item.actualRestoreAt
-      ? `${ru ? 'Восст.' : 'Restored'} ${formatOperationalDate(item.actualRestoreAt)}`
-      : eta ? `${item.revisedRestoreAt ? (ru ? 'Уточн. ' : 'Rev ') : ''}${formatOperationalDate(eta)}` : (ru ? 'Ожидается' : 'Pending'));
-    row.append(status, type, incident, address, progCell, customers, start, restoration);
-    row.tabIndex = 0;
-    row.addEventListener('click', () => openOutageDialog(item));
-    row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openOutageDialog(item); });
+    block.append(list);
+    addresses.append(block);
+  }
+  group(pending, detail.status === 'active' ? registerLabel('remaining') : registerLabel('affected'), false);
+  group(completed, registerLabel('restored'), Boolean(pending.length));
+}
+
+async function loadOutageInspection(item) {
+  const request = ++outageDetailRequest;
+  outageInspection = { id: item.id, revision: item.revision, detail: null, error: '' };
+  inspectOutageAddresses(item);
+  try {
+    const detail = await getOutageDetails(item.id);
+    if (request !== outageDetailRequest || state.selectedRegisterOutageId !== item.id) return;
+    outageInspection.detail = detail;
+    if (!detail) outageInspection.error = registerLabel('noAddresses');
+  } catch (error) {
+    if (request !== outageDetailRequest || state.selectedRegisterOutageId !== item.id) return;
+    outageInspection.error = error.message;
+  }
+  inspectOutageAddresses(item);
+}
+
+function renderOutageInspector(item) {
+  const panel = document.querySelector('#outage-inspector');
+  const key = JSON.stringify([item, getLang()]);
+  if (panel.dataset.renderKey !== key) {
+    panel.dataset.renderKey = key;
+    panel.replaceChildren();
+    if (!item) {
+      panel.append(element('p', 'record-inspector__empty', registerLabel('chooseOutage')));
+      return;
+    }
+    const context = element('div', 'record-inspector__context');
+    context.append(outageState(item.status), element('span', '', registerLabel(item.outageType === 'planned' ? 'planned' : 'emergency')),
+      element('span', '', t(`register.${item.affectedService}`, item.affectedService || '')));
+    const buttons = element('div', 'record-inspector__actions');
+    const linked = item.incidentId;
+    const terminal = ['resolved', 'cancelled'].includes(item.status);
+    buttons.append(recordAction(registerLabel(terminal ? 'viewOutage' : 'manageOutage'), () => openOutageDialog(item),
+      linked ? 'text-button' : 'button button--primary button--sm'));
+    if (linked) {
+      buttons.prepend(recordAction(registerLabel('inspectIncident'), () => openLinkedIncident(linked), 'button button--primary button--sm'));
+    }
+    if (item.location || item.polygon?.length) {
+      buttons.append(recordAction(registerLabel('gis'), () => {
+        showView('network');
+        gisController?.focusOutage(item);
+      }));
+    }
+    const linkedOrder = state.workOrders.find((order) => order.id === item.linkedWorkOrderId);
+    if (linkedOrder) buttons.append(recordAction(linkedOrder.reference, () => openWorkOrderDialog(linkedOrder)));
+    panel.append(context, element('h2', '', item.title), element('p', 'record-inspector__subtitle',
+      [item.address, ...new Set(item.affectedDistricts || [])].filter(Boolean).join(' · ')), buttons);
+
+    const progress = item.restorationProgress;
+    if (progress?.total && item.status !== 'cancelled') {
+      const status = element('section', 'record-outage-progress');
+      const track = document.createElement('progress');
+      track.max = progress.total;
+      track.value = progress.restored;
+      track.setAttribute('aria-label', registerLabel('restored'));
+      status.append(element('strong', 'record-outage-progress__value', String(progress.remaining)),
+        element('p', '', registerLabel(item.status === 'scheduled' ? 'affected' : 'remaining')), track,
+        element('small', '', t('incident.restorationCount').replace('{0}', progress.restored).replace('{1}', progress.total)));
+      panel.append(status);
+    }
+    panel.append(recordFacts([
+      outageEta(item),
+      [registerLabel('started'), formatOperationalDate(item.actualStartAt || item.scheduledStartAt || item.startAt)],
+      [registerLabel('customers'), formatNumber(item.impactedCustomers)],
+      [registerLabel('enquiries'), item.enquiryCount > 0 ? formatNumber(item.enquiryCount) : ''],
+      [registerLabel('tanker'), item.waterTankerSchedule || '']
+    ]));
+    if (item.reason) panel.append(element('p', 'record-inspector__copy', item.reason));
+    const addresses = element('div', 'record-outage-addresses-pane');
+    addresses.id = 'outage-inspector-addresses';
+    panel.append(addresses);
+    if (outageInspection?.id === item.id) inspectOutageAddresses(item);
+  }
+  if (item && state.activeView === 'outages' &&
+      (outageInspection?.id !== item.id || outageInspection.revision !== item.revision && !outageInspection.saving)) {
+    void loadOutageInspection(item);
+  }
+}
+
+function renderOutages() {
+  const body = document.querySelector('#outages-table');
+  const filter = document.querySelector('#outage-register-filter').value;
+  const history = (item) => ['resolved', 'cancelled'].includes(item.status);
+  const rank = { active: 0, scheduled: 1, resolved: 2, cancelled: 3 };
+  const items = state.outages.filter((item) => filter === 'all' || filter === item.status ||
+    filter === 'current' && !history(item) || filter === 'history' && history(item)).sort((first, second) => {
+    return (rank[first.status] ?? 4) - (rank[second.status] ?? 4) || Date.parse(second.startAt) - Date.parse(first.startAt);
+  });
+  const selected = items.find((item) => item.id === state.selectedRegisterOutageId) || items[0];
+  state.selectedRegisterOutageId = selected?.id || '';
+  const applySelection = (item) => {
+    state.selectedRegisterOutageId = item.id;
+    for (const row of body.rows) {
+      const active = row.dataset.recordId === item.id;
+      row.classList.toggle('is-selected', active);
+      const button = row.querySelector('button');
+      if (active) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
+    renderOutageInspector(item);
+  };
+  const previouslyFocused = body.contains(document.activeElement) ? document.activeElement.closest('tr')?.dataset.recordId : '';
+  body.replaceChildren(...items.map((item) => {
+    const row = element('tr', 'record-row is-clickable');
+    row.dataset.recordId = item.id;
+    const title = element('td');
+    title.append(recordAction(item.title, () => applySelection(item), 'text-button record-row__title'), element('small', '', item.address));
+    const status = element('td');
+    status.append(outageState(item.status));
+    const progress = item.restorationProgress;
+    row.append(title, status, element('td', '', outageEta(item)[1]),
+      element('td', 'mono', progress?.total ? `${progress.restored}/${progress.total}` : '—'));
+    row.onclick = (event) => {
+      if (!event.target.closest('button')) {
+        applySelection(item);
+        row.querySelector('button').focus({ preventScroll: true });
+      }
+    };
     return row;
   }));
-  document.querySelector('#outage-result-count').textContent = ru
-    ? `Отключений: ${items.length}`
-    : `${items.length} outage${items.length === 1 ? '' : 's'}`;
+  if (selected) applySelection(selected);
+  else renderOutageInspector();
+  if (previouslyFocused) {
+    const previous = [...body.rows].find((row) => row.dataset.recordId === previouslyFocused);
+    if (previous) previous.querySelector('button').focus({ preventScroll: true });
+    else focusSelectedRecord(body);
+  }
+  document.querySelector('#outage-result-count').textContent = registerLabel('outageCount', formatNumber(items.length));
   document.querySelector('#outages-empty').classList.toggle('is-visible', items.length === 0);
 }
 
@@ -2331,6 +2641,8 @@ function showView(view) {
   document.querySelectorAll('.view').forEach((section) => section.classList.toggle('is-active', section.dataset.section === view));
   document.querySelector('#view-title').textContent = t(viewMeta[view]);
   if (view === 'settings') loadNotificationSettings();
+  if (view === 'workOrders') renderWorkOrders();
+  if (view === 'outages') renderOutages();
   if (view === 'desk') {
     deskController?.update({
       workOrders: state.workOrders,
@@ -3005,7 +3317,7 @@ function renderOutageDialogDetails(detail) {
       row.append(element('span', '', [a.district, a.address].filter(Boolean).join(' · ')));
       if (a.restoredAt) {
         row.append(element('span', 'status-pill status-pill--resolved', `Restored ${formatOperationalDate(a.restoredAt)}`));
-      } else if (detail.status !== 'cancelled') {
+      } else if (detail.status !== 'cancelled' && !detail.incidentId) {
         const btn = element('button', 'button button--secondary button--sm', 'Restore');
         btn.type = 'button';
         btn.onclick = async () => {
@@ -3362,6 +3674,7 @@ function setupControls() {
   }));
   document.querySelector('#new-work-order').addEventListener('click', () => openWorkOrderDialog());
   document.querySelector('#new-outage').addEventListener('click', () => openOutageDialog());
+  document.querySelector('#outage-register-filter').addEventListener('change', renderOutages);
   document.querySelector('#new-asset').addEventListener('click', () => openAssetDialog());
   document.querySelector('#new-crew').addEventListener('click', () => openCrewDialog());
   const toolbarMenu = document.querySelector('#topbar-tools');
@@ -3616,6 +3929,7 @@ function setupControls() {
       document.querySelector('#view-title').textContent = t(viewMeta[state.activeView]);
       if (state.session) applySession(state.session);
       renderCustomers();
+      renderWorkOrders();
       renderOutages();
       renderAssets();
       commController?.refresh?.();
@@ -3722,6 +4036,14 @@ function configureStaticContent() {
 }
 
 function applySession(session) {
+  if (state.session?.user?.id !== session.user?.id || state.session?.organization?.id !== session.organization?.id) {
+    state.selectedRegisterOrderId = '';
+    state.selectedRegisterOutageId = '';
+    outageInspection = null;
+    outageDetailRequest += 1;
+    state.analytics = null;
+    analyticsRequest += 1;
+  }
   state.session = session;
   const connected = session.mode === 'api' && Boolean(session.user);
   document.querySelectorAll('[data-address-picker]').forEach(panel => { panel.hidden = !connected; });

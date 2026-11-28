@@ -57,7 +57,10 @@ test('multi-role E2E: admin provisioning, Electron-safe outage cancel, concurren
 
     // 1. Concurrent Work Order 409 Conflict UI recovery preserving typed edits
     await page.locator('[data-view="workOrders"]').click();
-    await page.locator('#work-orders-table tr').first().click();
+    await page.locator('#work-orders-table tr button').first().press('Enter');
+    const inspector = page.locator('#work-order-inspector');
+    await inspector.getByText(seededWo.reference, { exact: true }).waitFor();
+    await inspector.getByRole('button', { name: 'Open full work order' }).click();
     await page.locator('#work-order-dialog[open]').waitFor();
     await page.locator('#work-order-form [name=description]').fill('Admin typed detailed field notes.');
 
@@ -91,6 +94,7 @@ test('multi-role E2E: admin provisioning, Electron-safe outage cancel, concurren
     await page.locator('#outages-table tr').filter({ hasText: 'Scheduled Valve Flush' }).waitFor();
 
     await page.locator('#outages-table tr').filter({ hasText: 'Scheduled Valve Flush' }).click();
+    await page.locator('#outage-inspector').getByRole('button', { name: 'Manage interruption' }).click();
     await page.locator('#outage-dialog[open]').waitFor();
     await page.locator('#cancel-outage-btn').click();
     await page.locator('#outage-cancel-reason').fill('Postponed due to frost advisory');

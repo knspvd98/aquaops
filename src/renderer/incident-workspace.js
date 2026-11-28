@@ -293,7 +293,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
   function drawMiniMap(record) {
     if (!miniMap) {
       miniMap = L.map(q('#inc-mini-map'), { zoomControl: true, scrollWheelZoom: false }).setView(appConfig.city.center, appConfig.city.zoom);
-      L.tileLayer(appConfig.map.tileUrl, { maxZoom: 19, attribution: appConfig.map.tileAttribution }).addTo(miniMap);
+      L.tileLayer(appConfig.map.tileUrl, { maxZoom: 19, attribution: el('span', appConfig.map.tileAttribution).innerHTML }).addTo(miniMap);
       miniMap.attributionControl.setPrefix(false);
       miniMarkers = L.layerGroup().addTo(miniMap);
     }
