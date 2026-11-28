@@ -1,7 +1,8 @@
 FROM node:22-bookworm-slim AS dependencies
 WORKDIR /opt/aquaops
 COPY server/package.json server/package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+RUN node -e "const db = new (require('better-sqlite3'))(':memory:'); db.prepare('SELECT 1').get(); db.close()"
 
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production \

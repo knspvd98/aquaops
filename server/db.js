@@ -1454,25 +1454,35 @@ function openDatabase(customPath) {
   const filename = configuredPath === ':memory:' ? configuredPath : path.resolve(configuredPath);
   if (filename !== ':memory:') fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
   const db = new Database(filename);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.pragma('busy_timeout = 5000');
-  migrate(db);
-  const seedDefaultCrews = db.transaction(() => {
-    const crewCount = db.prepare('SELECT COUNT(*) AS count FROM crews WHERE organization_id = ?').get(DEFAULT_ORGANIZATION.id).count;
-    if (crewCount) return;
-    const now = new Date().toISOString();
-    const insert = db.prepare(`
-      INSERT OR IGNORE INTO crews (id, name, lead, vehicle, status, members, updated_at, organization_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    insert.run('crew-north', 'North response', 'Unassigned', 'Unit 12', 'available', 3, now, DEFAULT_ORGANIZATION.id);
-    insert.run('crew-central', 'Central repair', 'Unassigned', 'Unit 07', 'available', 4, now, DEFAULT_ORGANIZATION.id);
-    insert.run('crew-south', 'South response', 'Unassigned', 'Unit 18', 'offline', 2, now, DEFAULT_ORGANIZATION.id);
-  });
-  seedDefaultCrews.immediate();
-  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
-  return db;
+  try {
+    const hasSchema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
+    const version = hasSchema ? db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version : 0;
+    if (version > 20) {
+      throw Object.assign(new Error('This database was opened by a newer version of AquaOps.'), { code: 'DATABASE_VERSION_NEWER' });
+    }
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.pragma('busy_timeout = 5000');
+    migrate(db);
+    const seedDefaultCrews = db.transaction(() => {
+      const crewCount = db.prepare('SELECT COUNT(*) AS count FROM crews WHERE organization_id = ?').get(DEFAULT_ORGANIZATION.id).count;
+      if (crewCount) return;
+      const now = new Date().toISOString();
+      const insert = db.prepare(`
+        INSERT OR IGNORE INTO crews (id, name, lead, vehicle, status, members, updated_at, organization_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insert.run('crew-north', 'North response', 'Unassigned', 'Unit 12', 'available', 3, now, DEFAULT_ORGANIZATION.id);
+      insert.run('crew-central', 'Central repair', 'Unassigned', 'Unit 07', 'available', 4, now, DEFAULT_ORGANIZATION.id);
+      insert.run('crew-south', 'South response', 'Unassigned', 'Unit 18', 'offline', 2, now, DEFAULT_ORGANIZATION.id);
+    });
+    seedDefaultCrews.immediate();
+    db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 module.exports = { DEFAULT_ORGANIZATION, openDatabase };

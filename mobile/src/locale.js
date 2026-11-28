@@ -1,4 +1,13 @@
 const russian = {
+  'Server connection': 'Подключение к серверу',
+  'Server address': 'Адрес сервера',
+  'Change server': 'Сменить сервер',
+  'Check and save server': 'Проверить и сохранить',
+  'Back to sign in': 'Вернуться ко входу',
+  'Enter an HTTPS server address.': 'Укажите HTTPS-адрес сервера.',
+  'Could not reach the AquaOps server.': 'Не удалось связаться с сервером AquaOps.',
+  'This AquaOps server is incompatible.': 'Этот сервер AquaOps несовместим с приложением.',
+  'Sign out before changing the server.': 'Выйдите из учётной записи, чтобы сменить сервер.',
   'Connect to your utility': 'Подключение к водоканалу',
   'On-device demo': 'Демонстрация на устройстве',
   'Service updates': 'Водоснабжение',

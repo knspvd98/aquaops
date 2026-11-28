@@ -5,7 +5,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { createMobileSessionClient } from './session-client';
 
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
+const DEFAULT_API_URL = (process.env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
+const CONNECTIONS_KEY = 'aquaops.mobile.connections';
+export let API_URL = DEFAULT_API_URL;
 const TOKEN_KEY = 'aquaops.mobile.session';
 const PUSH_TOKEN_KEY = 'aquaops.mobile.push-token';
 
@@ -30,15 +32,100 @@ const nativeUpload = Platform.OS === 'web' ? {} : {
   }
 };
 
-const sessionClient = createMobileSessionClient({
-  apiUrl: API_URL,
-  secureStore: SecureStore,
-  asyncStorage: AsyncStorage,
-  verifyAttachmentUri: verifyLocalAttachmentUri,
-  ...nativeUpload
-});
+function createConnectionClient({ url, scope = '' }) {
+  const scoped = (key) => scope ? scope + '.' + key : key;
+  const secureStore = {
+    getItemAsync: (key) => SecureStore.getItemAsync(scoped(key)),
+    setItemAsync: (key, value, options) => SecureStore.setItemAsync(scoped(key), value, options),
+    deleteItemAsync: (key) => SecureStore.deleteItemAsync(scoped(key)),
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
+  };
+  const asyncStorage = {
+    getItem: (key) => AsyncStorage.getItem(scoped(key)),
+    setItem: (key, value) => AsyncStorage.setItem(scoped(key), value),
+    removeItem: (key) => AsyncStorage.removeItem(scoped(key))
+  };
+  const client = createMobileSessionClient({
+    apiUrl: url, secureStore, asyncStorage, verifyAttachmentUri: verifyLocalAttachmentUri, ...nativeUpload
+  });
+  return { client, secureStore };
+}
 
-export const restoreSession = () => sessionClient.restoreSession();
+function normalizeServer(address) {
+  try {
+    const url = new URL(address.trim());
+    const loopback = ['localhost', '127.0.0.1'].includes(url.hostname);
+    if (!url.hostname || (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) ||
+        url.username || url.password || url.search || url.hash || url.href.length > 300) throw new Error();
+    return url.href.replace(/\/$/, '');
+  } catch {
+    throw new Error('Enter an HTTPS server address.');
+  }
+}
+
+let profiles;
+let sessionClient;
+let connectionStore;
+let connectionReady;
+
+function useProfile(profile) {
+  const { client, secureStore } = createConnectionClient(profile);
+  API_URL = profile.url;
+  sessionClient = client;
+  connectionStore = secureStore;
+}
+
+function initializeConnection() {
+  connectionReady ||= AsyncStorage.getItem(CONNECTIONS_KEY).then((raw) => {
+    const saved = raw ? JSON.parse(raw) : null;
+    profiles = Array.isArray(saved?.profiles) ? saved.profiles.filter((profile) =>
+      typeof profile.url === 'string' && /^server-[0-9a-z]+$/.test(profile.scope || '') &&
+      normalizeServer(profile.url) === profile.url
+    ) : [];
+    const profile = profiles.find(({ scope }) => scope === saved?.active) || { url: DEFAULT_API_URL };
+    useProfile(profile);
+  }).catch(() => {
+    profiles = [];
+    useProfile({ url: DEFAULT_API_URL });
+  });
+  return connectionReady;
+}
+
+export async function saveServerConnection(address) {
+  await initializeConnection();
+  if (sessionClient.getToken()) throw new Error('Sign out before changing the server.');
+  const url = normalizeServer(address);
+  let health;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(url + '/health', { redirect: 'error', signal: controller.signal });
+    if (response.ok) health = await response.json();
+  } catch {
+    throw new Error('Could not reach the AquaOps server.');
+  } finally {
+    clearTimeout(timeout);
+  }
+  if (health?.status !== 'ok' || health.storage !== 'sqlite' || (health.apiVersion ?? 1) !== 1 || !Number.isInteger(health.schemaVersion) || health.schemaVersion < 20) {
+    throw new Error('This AquaOps server is incompatible.');
+  }
+  let profile = profiles.find((item) => item.url === url);
+  if (!profile && url === DEFAULT_API_URL) profile = { url, scope: '' };
+  if (!profile) {
+    profile = { url, scope: 'server-' + Date.now().toString(36) + Math.random().toString(36).slice(2) };
+    const nextProfiles = [...profiles, profile];
+    await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify({ active: profile.scope, profiles: nextProfiles }));
+    profiles = nextProfiles;
+  } else {
+    await AsyncStorage.setItem(CONNECTIONS_KEY, JSON.stringify({ active: profile.scope, profiles }));
+  }
+  useProfile(profile);
+}
+
+export const restoreSession = async () => {
+  await initializeConnection();
+  return sessionClient.restoreSession();
+};
 export const signIn = (email, password) => sessionClient.signIn(email, password);
 export const signOut = (options) => sessionClient.signOut(options);
 export const getUnsyncedWorkSummary = () => sessionClient.getUnsyncedWorkSummary();
@@ -168,16 +255,18 @@ export async function registerPushSubscription(pushToken, platform) {
   const result = await sessionClient.request('/api/push-subscriptions', {
     method: 'PUT', body: JSON.stringify({ pushToken, platform })
   });
-  await SecureStore.setItemAsync(PUSH_TOKEN_KEY, pushToken, {
+  await connectionStore.setItemAsync(PUSH_TOKEN_KEY, pushToken, {
     keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
   });
   return result;
 }
 export async function shareOperationalLocation(location, accuracy) {
-  let tok = sessionClient.getToken();
-  if (!tok) tok = (await SecureStore.getItemAsync(TOKEN_KEY)) || '';
+  await initializeConnection();
+  const client = sessionClient;
+  let tok = client.getToken();
+  if (!tok) tok = (await connectionStore.getItemAsync(TOKEN_KEY)) || '';
   if (!tok) throw new Error('No active mobile session.');
-  return sessionClient.request('/api/operations/location', {
+  return client.request('/api/operations/location', {
     method: 'PUT',
     body: JSON.stringify({ location, accuracy }),
     headers: { Authorization: `Bearer ${tok}` }

@@ -1,4 +1,5 @@
 import { appConfig } from './config.js';
+import { localDateTime } from '../../server/lib/regional.mjs';
 import { formatOrgDateTime, getLang, t } from './i18n.js';
 import {
   createFollowUpWorkOrder,
@@ -62,7 +63,7 @@ export const pmPanelMarkup = `
     </div>
     <form id="pm-add-form" class="pm-add-form" hidden>
       <select name="assetId" required aria-label="Asset"></select>
-      <input name="title" required minlength="3" maxlength="180" placeholder="PM task title (e.g. Quarterly KNS-4 pump inspection)" />
+      <input name="title" required minlength="3" maxlength="180" placeholder="Maintenance task title" />
       <select name="workType" aria-label="Work type">
         <option value="preventive">Preventive (PM)</option>
         <option value="inspection">Inspection</option>
@@ -75,10 +76,20 @@ export const pmPanelMarkup = `
       </select>
       <select name="assignedCrewId" aria-label="Assigned crew"></select>
       <input name="nextDueAt" type="date" required />
-      <label class="pm-auto-check"><input type="checkbox" name="autoGenerate" checked /><span>Auto</span></label>
+      <label class="pm-auto-check"><input type="checkbox" name="autoGenerate" checked /><span>Generate automatically</span></label>
       <button type="submit" class="button button--primary button--sm">Save</button>
     </form>
     <div class="pm-list" id="pm-list"></div>
+    <dialog class="modal pm-change-dialog" id="pm-change-dialog" aria-labelledby="pm-change-title">
+      <form id="pm-change-form" method="dialog">
+        <header><h2 id="pm-change-title"></h2><button type="button" class="icon-button" data-close="pm-change-dialog" data-i18n-aria-label="connection.close" aria-label="Close">×</button></header>
+        <p id="pm-change-schedule" class="muted-copy"></p>
+        <label class="field" id="pm-change-date"><span id="pm-change-date-label">New due date</span><input type="date" name="nextDueAt" /></label>
+        <label class="field"><span id="pm-change-reason-label">Reason</span><textarea name="reason" rows="3" required maxlength="400"></textarea></label>
+        <p class="form-error" id="pm-change-error" role="alert"></p>
+        <footer><button class="button button--ghost" type="button" data-close="pm-change-dialog" data-i18n="connection.close">Close</button><button class="button button--primary" type="submit" id="pm-change-submit"></button></footer>
+      </form>
+    </dialog>
   </article>
 `;
 
@@ -90,6 +101,42 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
   const toggleAddBtn = root.querySelector('#pm-toggle-add');
   const addForm = root.querySelector('#pm-add-form');
   const tabsWrap = root.querySelector('#pm-tabs');
+  const changeDialog = root.querySelector('#pm-change-dialog');
+  const changeForm = root.querySelector('#pm-change-form');
+  const changeDate = root.querySelector('#pm-change-date');
+  const changeSubmit = root.querySelector('#pm-change-submit');
+  const changeError = root.querySelector('#pm-change-error');
+  let changeSchedule;
+  let changeAction;
+
+  function openScheduleChange(id, action) {
+    const schedule = schedulesCache.find((item) => item.id === id);
+    if (!schedule) return;
+    changeAction = action;
+    changeSchedule = schedule;
+    const ru = getLang() === 'ru';
+    const cancel = action === 'cancel';
+    changeForm.reset();
+    changeError.textContent = '';
+    root.querySelector('#pm-change-title').textContent = cancel
+      ? (ru ? 'Отменить график' : 'Cancel maintenance schedule')
+      : (ru ? 'Перенести дату обслуживания' : 'Reschedule maintenance');
+    root.querySelector('#pm-change-schedule').textContent = schedule.assetCode + ' · ' + schedule.title;
+    root.querySelector('#pm-change-date-label').textContent = ru ? 'Новая дата' : 'New due date';
+    root.querySelector('#pm-change-reason-label').textContent = ru ? 'Причина' : 'Reason';
+    changeDate.hidden = cancel;
+    changeForm.elements.nextDueAt.disabled = cancel;
+    changeForm.elements.nextDueAt.required = !cancel;
+    changeForm.elements.nextDueAt.value = schedule.nextDueAt.slice(0, 10);
+    changeSubmit.textContent = cancel ? (ru ? 'Отменить график' : 'Cancel schedule') : (ru ? 'Сохранить дату' : 'Save due date');
+    changeDialog.showModal();
+  }
+
+  function dateLabel(date) {
+    if (!date) return '';
+    return new Intl.DateTimeFormat(getLang(), { timeZone: 'UTC', dateStyle: 'medium' }).format(new Date(date + 'T12:00:00Z'));
+  }
+
 
   let activeTab = 'schedules';
   let schedulesCache = [];
@@ -109,7 +156,7 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
 
   function renderCurrentTab() {
     const ru = getLang() === 'ru';
-    const today = new Date().toISOString().slice(0, 10);
+    const today = calendarCache?.today || localDateTime(new Date(), appConfig.timezone).slice(0, 10);
 
     if (activeTab === 'calendar') {
       const upcoming = calendarCache?.upcoming || [];
@@ -117,20 +164,30 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
         listEl.innerHTML = `<p class="muted-copy" style="padding:12px 14px">${esc(ru ? 'Нет запланированных работ ППР в ближайшие 60 дней.' : 'No upcoming PM occurrences in the next 60 days.')}</p>`;
         return;
       }
-      listEl.innerHTML = upcoming.slice(0, 30).map((item) => `
-        <div class="pm-row ${item.isOverdue || item.isDueToday ? 'is-due' : ''}">
-          <div>
-            <strong><span class="mono">${esc(item.plannedDate)}</span> · <span class="mono">${esc(item.assetCode)}</span> · ${esc(item.title)}</strong>
-            <small>${esc(item.assetName)}${item.assignedCrewName ? ` · ${esc(item.assignedCrewName)}` : ''}${item.openWorkOrderReference ? ` · ${ru ? 'Открыт наряд' : 'Open WO'}: ${esc(item.openWorkOrderReference)}` : ''}</small>
-          </div>
-          <span class="badge ${item.isOverdue ? 'badge--danger' : item.isDueToday ? 'badge--warn' : 'badge--good'}">${esc(item.isOverdue ? (ru ? 'ПРОСРОЧЕНО' : 'OVERDUE') : item.isDueToday ? (ru ? 'СЕГОДНЯ' : 'DUE TODAY') : (ru ? 'ПО ГРАФИКУ' : 'PLANNED'))}</span>
-        </div>
+      const days = Map.groupBy(upcoming, (item) => item.plannedDate);
+      listEl.innerHTML = [...days].map(([date, items]) => `
+        <section class="pm-agenda-day">
+          <h4><time datetime="${esc(date)}">${esc(dateLabel(date))}</time></h4>
+          <ul>${items.map((item) => `
+            <li class="pm-agenda-item ${item.isOverdue ? 'is-overdue' : ''}">
+              <div><strong>${esc(item.title)}</strong>
+              <small>${esc(item.assetCode)} · ${esc(item.assetName)}${item.assignedCrewName ? ` · ${esc(item.assignedCrewName)}` : ''}</small></div>
+              <div class="inline-actions">
+                ${item.isOverdue ? `<span class="pm-state pm-state--overdue">${ru ? 'Просрочено' : 'Overdue'}</span>` : ''}
+                ${item.isDueToday ? `<span class="pm-state">${ru ? 'Сегодня' : 'Due today'}</span>` : ''}
+                ${item.openWorkOrderId ? `<button type="button" class="text-button" data-open-wo="${esc(item.openWorkOrderId)}">${esc(item.openWorkOrderReference)}</button>` :
+                  `<button type="button" class="text-button" data-pm-view-schedule="${esc(item.scheduleId)}">${ru ? 'Открыть график' : 'Open schedule'}</button>`}
+              </div>
+            </li>
+          `).join('')}</ul>
+        </section>
       `).join('');
+      bindRowButtons();
       return;
     }
 
     if (activeTab === 'overdue') {
-      const overdue = schedulesCache.filter((s) => s.status === 'active' && String(s.nextDueAt).slice(0, 10) <= today);
+      const overdue = schedulesCache.filter((s) => s.status === 'active' && String(s.nextDueAt).slice(0, 10) < today);
       const missed = (calendarCache?.history || []).filter((h) => h.status === 'missed');
       if (!overdue.length && !missed.length) {
         listEl.innerHTML = `<p class="muted-copy" style="padding:12px 14px">${esc(ru ? 'Просроченных и пропущенных циклов ППР нет.' : 'No overdue schedules or missed maintenance cycles.')}</p>`;
@@ -141,7 +198,7 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
           <div class="pm-row is-due">
             <div>
               <strong><span class="mono">${esc(s.assetCode)}</span> · ${esc(s.title)}</strong>
-              <small>${ru ? 'План' : 'Planned'}: <span class="mono">${esc(String(s.nextDueAt).slice(0, 10))}</span> · ${ru ? 'Пропусков' : 'Missed'}: ${s.missedCount || 0}${s.openWorkOrderReference ? ` · ${ru ? 'Уже открыт' : 'Open'}: ${esc(s.openWorkOrderReference)}` : ''}</small>
+              <small>${ru ? 'План' : 'Planned'}: <time datetime="${esc(String(s.nextDueAt).slice(0, 10))}">${esc(dateLabel(String(s.nextDueAt).slice(0, 10)))}</time> · ${ru ? 'Пропусков' : 'Missed'}: ${s.missedCount || 0}${s.openWorkOrderReference ? ` · ${ru ? 'Уже открыт' : 'Open'}: ${esc(s.openWorkOrderReference)}` : ''}</small>
             </div>
             <div class="inline-actions">
               <button type="button" class="button button--primary button--sm" data-gen-one="${esc(s.id)}">${esc(ru ? 'Сформировать' : 'Generate')}</button>
@@ -155,7 +212,7 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
               <strong><span class="mono">${esc(m.plannedDate)}</span> · ${esc(m.assetCode)} · ${esc(m.scheduleTitle)}</strong>
               <small>${esc(m.notes || (ru ? 'Пропущенный плановый цикл' : 'Missed scheduled cycle'))}</small>
             </div>
-            <span class="badge badge--danger">${esc(ru ? 'ПРОПУЩЕН' : 'MISSED')}</span>
+            <span class="pm-state pm-state--overdue">${esc(ru ? 'Пропущен' : 'Missed')}</span>
           </div>
         `)
       ].join('');
@@ -181,7 +238,10 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
             </small>
           </div>
           <div class="inline-actions">
-            <span class="badge ${h.status === 'completed' ? 'badge--good' : h.status === 'missed' ? 'badge--danger' : 'badge--warn'}">${esc(h.status.toUpperCase())}</span>
+            <span class="pm-state ${h.status === 'missed' ? 'pm-state--overdue' : ''}">${esc((ru
+              ? { completed: 'Выполнено', missed: 'Пропущено', cancelled: 'Отменено', generated: 'Наряд создан' }
+              : { completed: 'Completed', missed: 'Missed', cancelled: 'Cancelled', generated: 'Work order created' }
+            )[h.status] || (ru ? 'Запланировано' : 'Planned'))}</span>
             ${h.workOrderId ? `<button type="button" class="button button--ghost button--sm" data-open-wo="${esc(h.workOrderId)}">${esc(ru ? 'Открыть' : 'Open WO')}</button>` : ''}
             ${h.workOrderId ? `<button type="button" class="button button--secondary button--sm" data-followup-wo="${esc(h.workOrderId)}">${esc(ru ? 'Корр. наряд' : 'Corrective WO')}</button>` : ''}
           </div>
@@ -199,23 +259,17 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
     listEl.innerHTML = schedulesCache.map((s) => {
       const st = s.status || (s.active ? 'active' : 'paused');
       const isDue = st === 'active' && String(s.nextDueAt).slice(0, 10) <= today;
-      const badgeCls = st === 'cancelled' ? '' : st === 'paused' ? 'badge--warn' : isDue ? 'badge--danger' : 'badge--good';
-      const badgeText = st === 'cancelled'
-        ? (ru ? 'ОТМЕНЁН' : 'CANCELLED')
-        : st === 'paused'
-          ? (ru ? 'НА ПАУЗЕ' : 'PAUSED')
-          : s.isOverdue
-            ? (ru ? 'ПРОСРОЧЕН' : 'OVERDUE')
-            : isDue
-              ? (ru ? 'К ВЫПОЛНЕНИЮ' : 'DUE NOW')
-              : (ru ? 'ПО ГРАФИКУ' : 'SCHEDULED');
+      const stateLabel = st === 'cancelled' ? (ru ? 'Отменён' : 'Cancelled')
+        : st === 'paused' ? (ru ? 'На паузе' : 'Paused')
+          : s.isOverdue ? (ru ? 'Просрочен' : 'Overdue')
+            : isDue ? (ru ? 'К выполнению' : 'Due today') : '';
       return `
-        <div class="pm-row ${isDue ? 'is-due' : ''}">
+        <div class="pm-row" data-pm-schedule-row="${esc(s.id)}" tabindex="-1">
           <div>
             <strong><span class="mono">${esc(s.assetCode)}</span> · ${esc(s.title)}</strong>
             <small>
               ${ru ? `Каждые ${s.intervalDays} дн.` : `Every ${s.intervalDays}d`}
-              · ${ru ? 'След. дата' : 'Next due'}: <span class="mono">${esc(String(s.nextDueAt).slice(0, 10))}</span>
+              · ${ru ? 'След. дата' : 'Next due'}: <time datetime="${esc(String(s.nextDueAt).slice(0, 10))}">${esc(dateLabel(String(s.nextDueAt).slice(0, 10)))}</time>
               ${s.lastCompletedAt ? ` · ${ru ? 'Выполнено' : 'Last done'}: <span class="mono">${esc(String(s.lastCompletedAt).slice(0, 10))}</span>` : ''}
               · ${s.cadenceMode === 'from_completion' ? (ru ? 'от факта' : 'from completion') : (ru ? 'фикс. график' : 'fixed cadence')}
               ${s.assignedCrewName ? ` · ${esc(s.assignedCrewName)}` : ''}
@@ -223,7 +277,7 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
             </small>
           </div>
           <div class="inline-actions">
-            <span class="badge ${badgeCls}">${esc(badgeText)}</span>
+            ${stateLabel ? `<span class="pm-state ${s.isOverdue ? 'pm-state--overdue' : ''}">${esc(stateLabel)}</span>` : ''}
             ${s.openWorkOrderId ? `<button type="button" class="button button--ghost button--sm" data-open-wo="${esc(s.openWorkOrderId)}">${esc(s.openWorkOrderReference)}</button>` : ''}
             ${st === 'active' ? `<button type="button" class="button button--ghost button--sm" data-gen-one="${esc(s.id)}">${esc(ru ? 'Сформировать' : 'Run now')}</button>` : ''}
             ${st !== 'cancelled' ? `<button type="button" class="button button--ghost button--sm" data-resched-id="${esc(s.id)}">${esc(ru ? 'Перенести' : 'Reschedule')}</button>` : ''}
@@ -291,33 +345,48 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
       });
     });
 
-    listEl.querySelectorAll('[data-resched-id]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const nextDate = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
-        try {
-          await updatePmSchedule(btn.dataset.reschedId, {
-            nextDueAt: nextDate,
-            rescheduleReason: ru ? 'Перенос даты ППР оператором (+14 дн.)' : 'Rescheduled by operator (+14 days)'
-          });
-          onToast?.(ru ? `Дата ППР перенесена на ${nextDate}.` : `PM schedule rescheduled to ${nextDate}.`);
-          await refresh();
-        } catch (e) { onToast?.(e.message, true); }
-      });
+    listEl.querySelectorAll('[data-resched-id]').forEach((button) => {
+      button.onclick = () => openScheduleChange(button.dataset.reschedId, 'reschedule');
     });
-
-    listEl.querySelectorAll('[data-cancel-id]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await updatePmSchedule(btn.dataset.cancelId, {
-            status: 'cancelled',
-            cancellationReason: ru ? 'Отменено администратором / диспетчером' : 'Cancelled by staff operator'
-          });
-          onToast?.(ru ? 'График ППР отменён.' : 'PM schedule cancelled.');
-          await refresh();
-        } catch (e) { onToast?.(e.message, true); }
-      });
+    listEl.querySelectorAll('[data-cancel-id]').forEach((button) => {
+      button.onclick = () => openScheduleChange(button.dataset.cancelId, 'cancel');
+    });
+    listEl.querySelectorAll('[data-pm-view-schedule]').forEach((button) => {
+      button.onclick = () => {
+        const id = button.dataset.pmViewSchedule;
+        activeTab = 'schedules';
+        updateTabLabels();
+        renderCurrentTab();
+        const row = [...listEl.querySelectorAll('[data-pm-schedule-row]')].find((item) => item.dataset.pmScheduleRow === id);
+        row?.focus();
+      };
     });
   }
+
+  changeForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const reason = changeForm.elements.reason.value.trim();
+    const ru = getLang() === 'ru';
+    if (!reason) {
+      changeError.textContent = ru ? 'Укажите причину.' : 'Enter a reason.';
+      return;
+    }
+    const cancelled = changeAction === 'cancel';
+    changeSubmit.disabled = true;
+    changeError.textContent = '';
+    try {
+      await updatePmSchedule(changeSchedule.id, cancelled
+        ? { status: 'cancelled', cancellationReason: reason }
+        : { nextDueAt: changeForm.elements.nextDueAt.value, rescheduleReason: reason });
+      changeDialog.close();
+      await onWorkspaceMutated?.();
+      await refresh();
+    } catch (error) {
+      changeError.textContent = error.message;
+    } finally {
+      changeSubmit.disabled = false;
+    }
+  });
 
   async function refresh() {
     const ru = getLang() === 'ru';
@@ -328,18 +397,18 @@ export function mountPmPanel(root, { getAssets, getCrews, onToast, onWorkspaceMu
     addForm.elements.assignedCrewId.innerHTML = `<option value="">${esc(ru ? 'Без закреплённой бригады' : 'Unassigned crew')}</option>` +
       crews.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     if (!addForm.elements.nextDueAt.value) {
-      addForm.elements.nextDueAt.value = new Date().toISOString().slice(0, 10);
+      addForm.elements.nextDueAt.value = localDateTime(new Date(), appConfig.timezone).slice(0, 10);
     }
     try {
       const [schedules, calendar] = await Promise.all([getPmSchedules(), getPmCalendar(60).catch(() => null)]);
       schedulesCache = schedules || [];
       calendarCache = calendar;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = calendar?.today || localDateTime(new Date(), appConfig.timezone).slice(0, 10);
       const dueCount = schedulesCache.filter((s) => (s.status || (s.active ? 'active' : 'paused')) === 'active' && String(s.nextDueAt).slice(0, 10) <= today).length;
       const overdueCount = calendar?.summary?.overdueCount || 0;
       summaryEl.textContent = ru
-        ? `${schedulesCache.length} граф. · ${dueCount} к выполнению (${overdueCount} просрочено) · авто-генерация и защита от дублей`
-        : `${schedulesCache.length} schedule(s) · ${dueCount} due now (${overdueCount} overdue) · duplicate-safe CMMS generation`;
+        ? `${schedulesCache.length} граф. · ${dueCount} к выполнению (${overdueCount} просрочено)`
+        : `${schedulesCache.length} schedule(s) · ${dueCount} due now (${overdueCount} overdue)`;
       genBtn.textContent = dueCount > 0
         ? (ru ? `Сформировать ППР (${dueCount})` : `Generate due PM (${dueCount})`)
         : (ru ? 'Сформировать наряды ППР' : 'Generate due PM work orders');
@@ -510,7 +579,7 @@ export const adminExtrasMarkup = `
           <h3 id="admin-tg-heading">Telegram Bot Adapter (Optional)</h3>
           <p id="admin-tg-status-text">Configure optional resident Telegram intake (disabled, demo, autonomous polling, or webhook).</p>
         </div>
-        <span class="setting-state" id="admin-tg-enc-badge">AES-256-GCM</span>
+        <span class="technical-setting" id="admin-tg-enc-badge"></span>
       </div>
       <form id="admin-telegram-form" class="deployment-form">
         <label><span id="admin-tg-mode-lbl">Delivery Mode</span>
@@ -905,7 +974,7 @@ export function mountAdminExtras(root, { onToast }) {
           ? datasets.map((d) => `
               <tr>
                 <td><strong>${esc(d.name)}</strong></td>
-                <td><span class="badge">${esc(d.datasetType)}</span> <small class="mono">${esc(d.format)}</small></td>
+                <td>${esc(t('dataset.type.' + d.datasetType, d.datasetType.replaceAll('_', ' ')))}<small>${esc(d.format?.toUpperCase())}</small></td>
                 <td><small>${esc(d.license || d.attribution || 'Internal')}</small></td>
                 <td class="mono">${d.importedCount} / ${d.errorCount} err</td>
                 <td><button type="button" class="button button--ghost button--sm" data-ds-del="${esc(d.id)}">${ru ? 'Удалить' : 'Delete'}</button></td>
@@ -928,7 +997,7 @@ export function mountAdminExtras(root, { onToast }) {
           ? territories.map((tr) => `
               <tr>
                 <td><strong>${esc(tr.name)}</strong>${tr.code ? ` <span class="mono">(${esc(tr.code)})</span>` : ''}</td>
-                <td><span class="badge">${esc(tr.territoryType)}</span></td>
+                <td>${esc(t('territory.type.' + tr.territoryType, tr.territoryType.replaceAll('_', ' ')))}</td>
                 <td class="mono">${esc(tr.timezone || 'Org default')}</td>
                 <td><small>${tr.crewCount} crews · ${tr.addressCount} addr</small></td>
                 <td><button type="button" class="button button--ghost button--sm" data-terr-del="${esc(tr.id)}">${ru ? 'Удалить' : 'Delete'}</button></td>
@@ -951,7 +1020,7 @@ export function mountAdminExtras(root, { onToast }) {
           <div class="pm-row" style="padding:8px 10px">
             <div>
               <strong>${esc(p.displayName)}</strong>
-              <span class="badge ${['healthy', 'available'].includes(p.healthStatus) ? 'badge--good' : ''}">${esc(t('provider.' + p.healthStatus, p.healthStatus.replaceAll('_', ' ')))}</span>
+              <span class="provider-health" data-health="${esc(p.healthStatus)}">${esc(t('provider.' + p.healthStatus, p.healthStatus.replaceAll('_', ' ')))}</span>
               ${p.webhookPath ? `<div><small class="mono">${esc(p.webhookPath)}</small></div>` : ''}
               ${p.relayPath ? `<div><small class="mono">${esc(p.relayPath)}</small></div>` : ''}
               ${p.lastActivityAt ? `<div><small>${esc(formatOrgDateTime(p.lastActivityAt, appConfig.timezone))}</small></div>` : ''}
@@ -1030,7 +1099,7 @@ export function mountAdminExtras(root, { onToast }) {
           ? templates.map((tp) => `
               <div class="pm-row" style="padding:6px 10px">
                 <div>
-                  <strong>${esc(tp.name)}</strong> <span class="badge">${esc(tp.serviceDomain)}</span> <span class="badge">${esc(tp.defaultPriority)}</span>
+                  <strong>${esc(tp.name)}</strong> <small>${esc(t('domain.' + tp.serviceDomain, tp.serviceDomain))} · ${esc(t('priority.' + tp.defaultPriority, tp.defaultPriority))}</small>
                   <small>${esc(tp.automatic ? t('workflow.automaticShort', 'Automatic') : t('workflow.manualShort', 'Manual'))} · ${tp.defaultChecklist.length}</small>
                 </div>
                 <button type="button" class="button button--secondary button--sm" data-tpl-edit="${esc(tp.id)}">${ru ? 'Изменить' : 'Edit'}</button>
@@ -1065,16 +1134,16 @@ export function mountAdminExtras(root, { onToast }) {
         tgForm.elements.mode.value = tg.mode || 'disabled';
         tgForm.elements.webhookUrl.value = tg.webhookUrl || '';
         tgForm.elements.pollIntervalMs.value = tg.pollIntervalMs || 5000;
-        tgEncBadge.textContent = tg.tokenEncrypted ? `AES-256-GCM (${tg.tokenStorageSecurity})` : 'No token';
-        tgEncBadge.className = `setting-state ${tg.tokenEncrypted ? 'setting-state--good' : ''}`;
+        const keyLocation = tg.tokenStorageSecurity === 'env_key' ? (ru ? 'секрет сервера' : 'deployment key') : (ru ? 'ключ рабочего пространства' : 'workspace key');
+        tgEncBadge.textContent = tg.tokenEncrypted ? `AES-256-GCM · ${keyLocation}` : (ru ? 'Токен не настроен' : 'No bot token');
         tgStatusEl.textContent = `${ru ? 'Статус' : 'Status'}: ${tg.channelHealth || tg.mode}${tg.botUsername ? ` · @${tg.botUsername}` : ''} · ${ru ? 'Очередь' : 'Outbox'}: ${tg.pendingOutbound || 0} / ${tg.failedOutbound || 0} ${ru ? 'ош.' : 'err'}${tg.lastError ? ` · ${tg.lastError}` : ''}`;
       }
       catBody.innerHTML = (cats || []).map((c) => `
         <tr>
-          <td><span class="badge">${esc(c.serviceDomain)}</span></td>
+          <td>${esc(t('domain.' + c.serviceDomain, c.serviceDomain))}</td>
           <td><strong>${esc(c.nameEn)}</strong></td>
           <td>${esc(c.nameRu)}</td>
-          <td><span class="badge">${esc(c.defaultPriority)}</span></td>
+          <td>${esc(t('priority.' + c.defaultPriority, c.defaultPriority))}</td>
           <td class="mono">${c.slaMinutes} ${ru ? 'мин' : 'min'} (${(c.slaMinutes / 60).toFixed(1)}h)</td>
           <td>
             <div class="inline-actions">

@@ -380,6 +380,17 @@ test('organizations are onboarded independently and operational data stays tenan
     assert.equal(firstOrder.response.status, 201);
     assert.equal(secondOrder.response.status, 201);
 
+    const thread = await json(baseUrl, '/api/communications/threads', {
+      method: 'POST', headers: firstHeaders,
+      body: JSON.stringify({ participantName: 'North resident', channel: 'phone' })
+    });
+    assert.equal(thread.response.status, 201);
+    const linkOrder = (id) => json(baseUrl, '/api/communications/threads/' + thread.body.id, {
+      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ linkedWorkOrderId: id })
+    });
+    assert.equal((await linkOrder(secondOrder.body.id)).response.status, 404);
+    assert.equal((await linkOrder(firstOrder.body.id)).response.status, 200);
+
     const firstList = await json(baseUrl, '/api/work-orders', { headers: firstHeaders });
     const secondList = await json(baseUrl, '/api/work-orders', { headers: secondHeaders });
     assert.deepEqual(firstList.body.map((item) => item.id), [firstOrder.body.id]);

@@ -60,6 +60,7 @@ import {
   resetCorruptedOfflineQueue,
   restoreSession,
   readOperationsCache,
+  saveServerConnection,
   writeOperationsCache,
   retryFailedCrewOp,
   retryFailedOfflineReport,
@@ -235,6 +236,21 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [orgPreview, setOrgPreview] = useState('');
+  const [serverEditor, setServerEditor] = useState(false);
+  const [serverAddress, setServerAddress] = useState('');
+  async function connectServer() {
+    setBusy(true); setError('');
+    try {
+      await saveServerConnection(serverAddress);
+      setForm((current) => ({ ...current, organizationSlug: '', email: '', password: '' }));
+      setOrgPreview('');
+      setServerEditor(false);
+    } catch (requestError) {
+      setError(tr(requestError.message));
+    } finally {
+      setBusy(false);
+    }
+  }
   const [form, setForm] = useState({ organizationSlug: ORGANIZATION_SLUG, displayName: '', phone: '', email: '', password: '' });
   const set = (key, value) => setForm((current) => ({ ...current, [key]: value }));
 
@@ -242,9 +258,9 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
     if (!form.organizationSlug.trim()) return setOrgPreview('');
     try {
       const org = await lookupOrganization(form.organizationSlug);
-      setOrgPreview(`Organization: ${org.name}`);
+      setOrgPreview(org.name);
     } catch {
-      setOrgPreview('Workspace ID not found');
+      setOrgPreview(tr('Workspace ID not found'));
     }
   }
 
@@ -266,10 +282,18 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
           <View style={styles.sheetHandle} />
           <View style={styles.sheetHeader}>
             <View>
-              <Text style={styles.sheetTitle}>{mode === 'login' ? tr("Sign in") : tr("Create resident account")}</Text>
+              <Text style={styles.sheetTitle}>{serverEditor ? tr("Server connection") : mode === 'login' ? tr("Sign in") : tr("Create resident account")}</Text>
             </View>
-            <Pressable onPress={onClose}><Text style={styles.close}>×</Text></Pressable>
+            <Pressable accessibilityLabel={tr("Close")} onPress={onClose}><Text style={styles.close}>×</Text></Pressable>
           </View>
+          {serverEditor ? (
+            <>
+              <Field label={tr("Server address")} value={serverAddress} onChangeText={setServerAddress} autoCapitalize="none" keyboardType="url" />
+              {!!error && <Text style={styles.errorText} accessibilityLiveRegion="polite">{error}</Text>}
+              <PrimaryButton title={tr("Check and save server")} onPress={connectServer} disabled={busy} />
+              <Pressable onPress={() => { setServerEditor(false); setError(''); }}><Text style={styles.switchText}>{tr("Back to sign in")}</Text></Pressable>
+            </>
+          ) : <>
           {mode === 'register' && (
             <>
               <Field
@@ -278,7 +302,7 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
                 onChangeText={(value) => set('organizationSlug', value.toLowerCase())}
                 onBlur={verifyOrg}
                 autoCapitalize="none"
-                hint={orgPreview || 'Provided by your utility'}
+                hint={orgPreview || tr('Provided by your utility')}
               />
               <Field label={tr("Name")} value={form.displayName} onChangeText={(value) => set('displayName', value)} autoComplete="name" />
               <Field label={tr("Phone (optional)")} value={form.phone} onChangeText={(value) => set('phone', value)} keyboardType="phone-pad" />
@@ -291,7 +315,11 @@ function AuthModal({ visible, onClose, onAuthenticated }) {
           <Pressable onPress={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>
             <Text style={styles.switchText}>{mode === 'login' ? tr("New resident? Create an account") : tr("Already registered? Sign in")}</Text>
           </Pressable>
-          <Text style={styles.serverText}>{tr("Server:")} {API_URL}</Text>
+          <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setServerAddress(API_URL); setError(''); setServerEditor(true); }}>
+            <Text style={styles.switchText}>{tr("Change server")}</Text>
+          </Pressable>
+          <Text style={styles.serverText} numberOfLines={2}>{API_URL}</Text>
+          </>}
         </View>
       </KeyboardAvoidingView>
     </Modal>

@@ -11,6 +11,7 @@ import {
   getCommThreads,
   getGisAddressContext,
   linkOutageToCommThread,
+  markCommThreadRead,
   pollTelegramNow,
   retryCommProviderDelivery,
   sendCommMessage,
@@ -123,6 +124,7 @@ function formatTime(iso) {
 }
 
 function deliveryLabel(msg, thread) {
+  if (msg.visibility === 'internal') return '';
   const phase = msg.deliveryPhase || msg.deliveryStatus || '';
   const ru = getLang() === 'ru';
   const map = ru
@@ -282,7 +284,22 @@ export function mountCommCenter(section, { onToast, onOpenWorkOrder, onOpenIncid
       `;
     }).join('');
     listEl.querySelectorAll('[data-thread-id]').forEach((btn) => {
-      btn.addEventListener('click', () => selectThread(btn.dataset.threadId));
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.threadId;
+        await selectThread(id);
+        const thread = threads.find((item) => item.id === id);
+        if (!thread?.unreadCount || selectedId !== id) return;
+        try {
+          await markCommThreadRead(id);
+          thread.unreadCount = 0;
+          renderThreadList();
+          if (selectedId === id && document.activeElement === document.body) {
+            listEl.querySelector('.comm-thread-item.is-selected')?.focus({ preventScroll: true });
+          }
+        } catch (error) {
+          onToast?.(error.message, true);
+        }
+      });
     });
   }
 

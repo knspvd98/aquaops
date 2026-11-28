@@ -772,24 +772,24 @@ function element(tag, className, text) {
 }
 
 function statusPill(status) {
-  return element('span', `status-pill status-pill--${status}`, STATUS_LABELS[status] || status);
+  return element('span', `status-pill status-pill--${status}`, t('status.' + status, STATUS_LABELS[status] || status));
 }
 
 function priorityPill(priority) {
-  return element('span', `priority-pill priority-pill--${priority}`, PRIORITY_LABELS[priority] || priority);
+  return element('span', `priority-pill priority-pill--${priority}`, t('priority.' + priority, PRIORITY_LABELS[priority] || priority));
 }
 
 function outageState(status) {
-  return element('span', `outage-state outage-state--${status}`, OUTAGE_STATUS_LABELS[status] || status);
+  return element('span', `outage-state outage-state--${status}`, t('outage.status.' + status, OUTAGE_STATUS_LABELS[status] || status));
 }
 
 const ASSET_TYPES = ['water_main', 'sewer_line', 'valve', 'hydrant', 'manhole', 'pumping_station', 'reservoir', 'meter', 'pipe', 'pump', 'sensor', 'other'];
 const ASSET_CONDITIONS = ['unknown', 'good', 'fair', 'poor', 'critical'];
 const ASSET_STATUSES = ['operational', 'maintenance', 'out_of_service', 'retired'];
 const ASSET_TYPE_LABELS = {
-  water_main: 'Water main (Водовод)', sewer_line: 'Sewer line (Коллектор)', valve: 'Valve (Задвижка)',
-  hydrant: 'Hydrant (ПГ)', manhole: 'Manhole (Колодец)', pumping_station: 'Pumping station (КНС/ВНС)',
-  reservoir: 'Reservoir (РЧВ)', meter: 'Meter (Прибор учета)', pipe: 'Pipe', pump: 'Pump', sensor: 'Sensor', other: 'Other'
+  water_main: 'Water main', sewer_line: 'Sewer line', valve: 'Valve',
+  hydrant: 'Hydrant', manhole: 'Manhole', pumping_station: 'Pumping station',
+  reservoir: 'Reservoir', meter: 'Meter', pipe: 'Pipe', pump: 'Pump', sensor: 'Sensor', other: 'Other'
 };
 const ASSET_STATUS_LABELS = {
   operational: 'Operational', maintenance: 'Maintenance', out_of_service: 'Out of service', retired: 'Retired'
@@ -929,7 +929,7 @@ function renderDashboardBriefings() {
   );
 
   const dueAssets = state.assets.filter((item) => item.nextServiceAt && new Date(item.nextServiceAt) <= new Date());
-  const atRisk = state.assets.filter((item) => ['poor', 'critical'].includes(item.condition));
+  const atRisk = state.assets.filter((item) => ['poor', 'critical'].includes(t('asset.condition.' + item.condition, item.condition)));
   document.querySelector('#dashboard-assets').replaceChildren(
     briefRow('Condition exceptions', 'Poor or critical infrastructure records', String(atRisk.length), atRisk.length ? 'danger' : 'success'),
     briefRow('Maintenance due', 'Service date reached or overdue', String(dueAssets.length), dueAssets.length ? 'warning' : 'success')
@@ -1002,25 +1002,28 @@ function renderServiceAccountDetail() {
   heading.append(element('span', '', `${ru ? 'Лицевой счёт' : 'Account'} ${account.accountNumber}`), element('h3', '', account.customerName));
   header.append(heading, serviceAccountStatus(account.status));
 
-  const billingBanner = element('div', 'billing-boundary-note',
-    account.billingSource === 'external_sync'
-      ? (ru ? 'Биллинг: синхронизировано с внешней биллинговой системой.' : 'Billing: synced from external ERP billing system.')
-      : (ru ? 'Граница биллинга: внешняя биллинговая система не подключена (баланс не является оперативными данными ERP).' : 'Billing boundary: external billing ERP is not connected (balance is not live billing data).')
-  );
+  const billing = element('section', 'account-billing');
+  billing.append(element('strong', '', ru ? 'Расчёты' : 'Billing'));
+  if (account.billingSource === 'external_sync') {
+    billing.append(element('span', '', (ru ? 'Баланс по данным внешней системы' : 'Balance from external system') + ' · ' + formatBalance(account.balanceCents)));
+  } else if (account.billingSource === 'demo_synthetic') {
+    billing.append(element('span', '', (ru ? 'Учебный баланс' : 'Sample balance') + ' · ' + formatBalance(account.balanceCents)));
+  } else {
+    billing.append(element('span', '', ru ? 'Внешний баланс недоступен' : 'External balance unavailable'));
+  }
 
-  const serviceTags = element('div', 'account-service-tags');
   const svcLabels = ru
     ? { cold_water: 'ХВС', hot_water: 'ГВС', sewer: 'Водоотведение', fire_line: 'Пожарный ввод' }
     : { cold_water: 'Cold water', hot_water: 'Hot water', sewer: 'Sewer', fire_line: 'Fire line' };
-  (account.serviceTypes || ['cold_water', 'sewer']).forEach((st) => {
-    serviceTags.append(element('span', 'badge', svcLabels[st] || st));
-  });
+  const services = (account.serviceTypes || ['cold_water', 'sewer']).map((st) => svcLabels[st] || st).join(', ');
   const prefs = account.commPreferences || {};
-  const enabledChannels = ['telegram', 'app', 'sms'].filter((ch) => prefs[ch]).join(', ') || (ru ? 'не указаны' : 'none');
+  const channels = { telegram: 'Telegram', app: ru ? 'Приложение' : 'Resident app', sms: 'SMS' };
+  const enabledChannels = Object.keys(channels).filter((ch) => prefs[ch]).map((ch) => channels[ch]).join(', ') || '—';
 
   const facts = element('dl', 'account-facts');
   [
     [ru ? 'Адрес' : 'Service address', account.serviceAddress],
+    [ru ? 'Услуги' : 'Services', services],
     [ru ? 'Район' : 'District', account.district || (ru ? 'Не указан' : 'Not assigned')],
     [ru ? 'Тип абонента' : 'Customer type', account.customerType],
     [ru ? 'Телефон' : 'Phone', account.phone || '—'],
@@ -1044,7 +1047,10 @@ function renderServiceAccountDetail() {
   meterInput.step = '0.01';
   meterInput.min = '0';
   meterInput.required = true;
-  meterInput.placeholder = ru ? 'Новое показание (м³)' : 'New reading (m³)';
+  const meterUnit = quantityEditor('volume', appConfig.measurementSystem, getLang());
+  const readingLabel = (ru ? 'Новое показание' : 'New reading') + ' (' + meterUnit.unit + ')';
+  meterInput.placeholder = readingLabel;
+  meterInput.setAttribute('aria-label', readingLabel);
   const meterBtn = element('button', 'button button--secondary button--sm', ru ? 'Записать показание' : 'Record reading');
   meterBtn.type = 'submit';
   meterForm.append(meterInput, meterBtn);
@@ -1054,8 +1060,9 @@ function renderServiceAccountDetail() {
     if (!Number.isFinite(val) || val < 0) return;
     meterBtn.disabled = true;
     try {
-      await recordMeterReading(account.id, { reading: val, source: 'dispatcher_desk' });
-      toast(ru ? `Показание ${val} м³ записано.` : `Meter reading ${val} m³ recorded.`);
+      const canonical = meterUnit.toMetric(val);
+      await recordMeterReading(account.id, { reading: canonical, source: 'dispatcher_desk' });
+      toast(ru ? `Показание ${formatMeterVolume(canonical)} записано.` : `Meter reading ${formatMeterVolume(canonical)} recorded.`);
       await selectServiceAccount(account.id);
     } catch (err) {
       toast(err.message, 'error');
@@ -1087,8 +1094,14 @@ function renderServiceAccountDetail() {
       const li = document.createElement('li');
       const restoredNote = o.buildingRestoredAt
         ? (ru ? ' · Восстановлено по дому' : ' · Restored at building')
-        : ` · ${o.status}`;
-      li.textContent = `${o.title}${restoredNote}`;
+        : ' · ' + t('outage.status.' + o.status, OUTAGE_STATUS_LABELS[o.status]);
+      const outage = state.outages.find((item) => item.id === o.id);
+      if (outage) {
+        const link = element('button', 'text-button', o.title);
+        link.type = 'button';
+        link.addEventListener('click', () => openOutageDialog(outage));
+        li.append(link, restoredNote);
+      } else li.textContent = o.title + restoredNote;
       ul.append(li);
     });
     outagesSec.append(ul);
@@ -1116,27 +1129,29 @@ function renderServiceAccountDetail() {
   });
   if (reportItems.length) reports.append(...reportItems);
   else reports.append(element('p', 'account-no-reports', ru ? 'К этому лицевому счёту пока не привязано заявок.' : 'No reports are linked to this service account.'));
-  panel.replaceChildren(header, billingBanner, serviceTags, facts, meterSection, outagesSec, reports);
+  panel.replaceChildren(header, facts, meterSection, outagesSec, reports, billing);
 }
 
 function renderCustomers() {
   const ru = getLang() === 'ru';
   const directory = state.accountDirectory;
   const summary = document.querySelector('#account-directory-summary');
+  const syncedBalance = directory.billingIntegration === 'external_sync' && Number.isFinite(directory.summary.syncedOutstandingCents)
+    ? formatBalance(directory.summary.syncedOutstandingCents) : '—';
   const summaryItems = ru
     ? [
         ['Лицевых счетов', Number(directory.summary.total || 0).toLocaleString('ru-RU')],
         ['Активных', Number(directory.summary.active || 0).toLocaleString('ru-RU')],
         ['Просрочено', Number(directory.summary.pastDue || 0).toLocaleString('ru-RU')],
         ['Отключено', Number(directory.summary.disconnected || 0).toLocaleString('ru-RU')],
-        ['Задолженность', formatBalance(directory.summary.outstandingCents)]
+        ['Внешняя задолженность', syncedBalance]
       ]
     : [
         ['Service accounts', Number(directory.summary.total || 0).toLocaleString()],
         ['Active', Number(directory.summary.active || 0).toLocaleString()],
         ['Past due', Number(directory.summary.pastDue || 0).toLocaleString()],
         ['Disconnected', Number(directory.summary.disconnected || 0).toLocaleString()],
-        ['Outstanding', formatBalance(directory.summary.outstandingCents)]
+        ['External outstanding', syncedBalance]
       ];
   summary.replaceChildren(...summaryItems.map(([label, value], index) => {
     const item = element('div', `account-summary-item${index > 1 ? ' account-summary-item--attention' : ''}`);
@@ -1165,8 +1180,10 @@ function renderCustomers() {
           : (ru ? 'Нет открытых заявок' : 'No open reports')
       )
     );
-    const balance = element('span', `service-account-row__balance${account.balanceCents > 0 ? ' has-balance' : ''}`);
-    balance.append(element('strong', '', formatBalance(account.balanceCents)), element('small', '', account.meterSerial || (ru ? 'Прибор учёта не внесён' : 'Meter not registered')));
+    const hasSyncedBalance = account.billingSource === 'external_sync';
+    const balance = element('span', `service-account-row__balance${hasSyncedBalance && account.balanceCents > 0 ? ' has-balance' : ''}`);
+    if (hasSyncedBalance) balance.append(element('strong', '', formatBalance(account.balanceCents)));
+    balance.append(element('small', '', account.meterSerial || (ru ? 'Прибор учёта не внесён' : 'Meter not registered')));
     button.append(identity, location, activity, balance);
     button.addEventListener('click', () => selectServiceAccount(account.id));
     wrapper.append(button);
@@ -1324,10 +1341,10 @@ function renderAssets() {
     const condition = element('td');
     condition.append(element('span', `asset-condition asset-condition--${item.condition}`, item.condition));
     const status = element('td');
-    status.append(element('span', `asset-status asset-status--${item.status}`, ASSET_STATUS_LABELS[item.status] || item.status));
+    status.append(element('span', `asset-status asset-status--${item.status}`, t('asset.status.' + item.status, ASSET_STATUS_LABELS[item.status] || item.status)));
     row.append(
       identity,
-      element('td', '', ASSET_TYPE_LABELS[item.type] || item.type),
+      element('td', '', t('asset.type.' + item.type, ASSET_TYPE_LABELS[item.type] || item.type)),
       condition,
       status,
       element('td', 'table-address', item.address || '—'),
@@ -2192,11 +2209,12 @@ async function toggleActiveSupportThread() {
   }
 }
 
-function populateSelect(select, values, labels = {}) {
+function populateSelect(select, values, labels = {}, localePrefix = '') {
   select.append(...values.map((value) => {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = labels[value] || value;
+    if (localePrefix) option.dataset.i18n = localePrefix + value;
     return option;
   }));
 }
@@ -3440,17 +3458,17 @@ function configureStaticContent() {
     day: 'numeric'
   }).format(new Date());
 
-  populateSelect(document.querySelector('#work-order-status'), WORK_ORDER_STATUSES, STATUS_LABELS);
-  populateSelect(document.querySelector('#work-order-priority'), PRIORITIES, PRIORITY_LABELS);
+  populateSelect(document.querySelector('#work-order-status'), WORK_ORDER_STATUSES, STATUS_LABELS, 'status.');
+  populateSelect(document.querySelector('#work-order-priority'), PRIORITIES, PRIORITY_LABELS, 'priority.');
   populateSelect(document.querySelector('#analytics-category'), WORK_ORDER_CATEGORIES);
   populateSelect(document.querySelector('#work-order-form [name="category"]'), WORK_ORDER_CATEGORIES);
-  populateSelect(document.querySelector('#work-order-form [name="priority"]'), PRIORITIES, PRIORITY_LABELS);
-  populateSelect(document.querySelector('#work-order-form [name="status"]'), WORK_ORDER_STATUSES, STATUS_LABELS);
-  populateSelect(document.querySelector('#asset-type'), ASSET_TYPES, ASSET_TYPE_LABELS);
-  populateSelect(document.querySelector('#asset-condition'), ASSET_CONDITIONS);
-  populateSelect(document.querySelector('#asset-form [name="type"]'), ASSET_TYPES, ASSET_TYPE_LABELS);
-  populateSelect(document.querySelector('#asset-form [name="condition"]'), ASSET_CONDITIONS);
-  populateSelect(document.querySelector('#asset-form [name="status"]'), ASSET_STATUSES, ASSET_STATUS_LABELS);
+  populateSelect(document.querySelector('#work-order-form [name="priority"]'), PRIORITIES, PRIORITY_LABELS, 'priority.');
+  populateSelect(document.querySelector('#work-order-form [name="status"]'), WORK_ORDER_STATUSES, STATUS_LABELS, 'status.');
+  populateSelect(document.querySelector('#asset-type'), ASSET_TYPES, ASSET_TYPE_LABELS, 'asset.type.');
+  populateSelect(document.querySelector('#asset-condition'), ASSET_CONDITIONS, {}, 'asset.condition.');
+  populateSelect(document.querySelector('#asset-form [name="type"]'), ASSET_TYPES, ASSET_TYPE_LABELS, 'asset.type.');
+  populateSelect(document.querySelector('#asset-form [name="condition"]'), ASSET_CONDITIONS, {}, 'asset.condition.');
+  populateSelect(document.querySelector('#asset-form [name="status"]'), ASSET_STATUSES, ASSET_STATUS_LABELS, 'asset.status.');
 }
 
 function applySession(session) {

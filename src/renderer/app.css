@@ -124,8 +124,7 @@ a:hover { text-decoration: underline; }
   color: var(--nav-muted);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.025em;
   white-space: nowrap;
 }
 .nav-group:first-child { margin-top: 2px; }
@@ -1755,10 +1754,14 @@ td small { display: block; color: var(--muted); font-size: 11px; }
   background: var(--surface-subtle); cursor: pointer; margin-bottom: 6px;
 }
 .account-report-row:hover { border-color: var(--accent); background: var(--surface); }
-.billing-boundary-note {
-  padding: 8px 10px; border-radius: var(--radius-sm); font-size: 12px;
-  background: #FEF3C7; border: 1px solid #FDE68A; color: #92400E; margin: 8px 0 12px;
+.account-billing {
+  display: grid;
+  gap: 5px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: .8125rem;
 }
+.account-billing span { color: var(--muted-strong); }
 .account-meter-section {
   margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
 }
@@ -1848,3 +1851,27 @@ td small { display: block; color: var(--muted); font-size: 11px; }
 .auth-card--setup p { margin-top: 10px; font-size: 14px; line-height: 1.5; }
 .auth-card--setup > .button { width: auto; justify-self: start; }
 .auth-first-actions { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--border); padding-top: 14px; }
+
+.pm-agenda-day { padding: 12px 16px; }
+.pm-agenda-day + .pm-agenda-day { border-top: 1px solid var(--border); }
+.pm-agenda-day h4 { margin: 0; color: var(--muted-strong); font-size: .8125rem; }
+.pm-agenda-day ul { padding: 0; margin: 6px 0 0; list-style: none; }
+.pm-agenda-item { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 5px 0; }
+.pm-agenda-item + .pm-agenda-item { border-top: 1px solid var(--border); }
+.pm-agenda-item small { display: block; margin-top: 2px; color: var(--muted); }
+.pm-state { color: var(--muted-strong); font-size: .75rem; white-space: nowrap; }
+.pm-state--overdue { color: var(--danger); }
+.pm-row:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pm-change-dialog { max-width: 450px; }
+.pm-change-dialog .field { margin-top: 12px; }
+
+.technical-setting { font-family: var(--font-mono); font-size: .75rem; color: var(--muted); }
+.provider-health { margin-inline-start: 8px; font-size: .75rem; color: var(--muted-strong); }
+.provider-health[data-health="degraded"] { color: var(--danger); }
+.provider-health[data-health="healthy"] { color: var(--success); }
+.view .table-scroll td > :is(.status-pill, .outage-state, .priority-pill--normal, .priority-pill--low) {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}

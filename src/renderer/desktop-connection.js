@@ -15,6 +15,7 @@ registerLocale('en', {
   'connection.incompatible': 'The server did not report a compatible AquaOps API.',
   'connection.origin': 'The server does not allow connections from AquaOps Desktop. Ask the host operator to enable desktop access.',
   'connection.invalid': 'Enter an HTTPS server address. HTTP is supported for loopback addresses.',
+  'connection.newerDatabase': 'This workspace uses a newer AquaOps version. Open it with that version or restore a compatible backup.',
   'connection.startFail': 'The workspace could not start. Check disk access and available space, then reopen it.',
   'connection.create': 'Create organization', 'connection.setup': 'Set up a utility on this computer',
   'connection.firstRun': 'Create the organization and its first administrator account to get started.',
@@ -35,6 +36,7 @@ registerLocale('ru', {
   'connection.incompatible': 'Сервер не подтвердил совместимость с AquaOps.',
   'connection.origin': 'Сервер не разрешает подключение AquaOps Desktop. Обратитесь к администратору сервера.',
   'connection.invalid': 'Укажите адрес HTTPS. Для локальных адресов обратной петли допустим HTTP.',
+  'connection.newerDatabase': 'Эту базу использует более новая версия AquaOps. Откройте её в этой версии или восстановите совместимую копию.',
   'connection.startFail': 'Не удалось запустить рабочую систему. Проверьте доступ к диску и свободное место, затем повторите попытку.',
   'connection.create': 'Создать организацию', 'connection.setup': 'Настройте рабочую систему на этом компьютере',
   'connection.firstRun': 'Для начала создайте организацию и учётную запись первого администратора.',
@@ -84,6 +86,7 @@ let failure = '';
 function errorKey(code) {
   return ({
     INVALID_ADDRESS: 'connection.invalid',
+    DATABASE_VERSION_NEWER: 'connection.newerDatabase',
     SERVER_UNREACHABLE: 'connection.serverFail',
     INCOMPATIBLE_SERVER: 'connection.incompatible',
     DESKTOP_ORIGIN_DISABLED: 'connection.origin'

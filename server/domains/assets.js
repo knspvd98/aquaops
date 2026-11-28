@@ -1,3 +1,4 @@
+const { organizationDate } = require('../lib/organization-clock');
 const { initializeInsertedOrder } = require('../lib/workflow');
 const { randomUUID } = require('node:crypto');
 const serialize = require('../serializers');
@@ -64,7 +65,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
    * and fixed_schedule vs from_completion cadence support.
    */
   function generateDuePmForOrganization(organizationId, { asOf = '', scheduleId = '', actorId, actorName = 'System PM Scheduler', autoOnly = false } = {}) {
-    const today = isValidIsoDate(asOf) ? asOf : new Date().toISOString().slice(0, 10);
+    const today = isValidIsoDate(asOf) ? asOf : organizationDate(db, organizationId);
     const now = new Date().toISOString();
     const generated = [];
     const skippedDuplicates = [];
@@ -349,7 +350,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
   });
 
   app.get('/api/assets/:id/history', authenticate, requireOperationalRole, (req, res) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = organizationDate(db, req.user.organization_id);
     const assetRow = db.prepare(`
       SELECT * FROM network_assets WHERE id = ? AND organization_id = ?
     `).get(req.params.id, req.user.organization_id);
@@ -485,7 +486,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
 
   // Preventive maintenance schedules + calendar + overdue + history
   app.get('/api/pm-schedules', authenticate, requireOperationalRole, (req, res) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = organizationDate(db, req.user.organization_id);
     const statusFilter = String(req.query.status || '').trim();
     const rows = db.prepare(`
       SELECT p.*, a.asset_code, a.name AS asset_name, a.type AS asset_type, a.condition AS asset_condition, a.district AS asset_district,
@@ -507,7 +508,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
   });
 
   app.get('/api/pm-schedules/calendar', authenticate, requireOperationalRole, (req, res) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = organizationDate(db, req.user.organization_id);
     const horizonDays = Math.max(7, Math.min(365, Number.parseInt(req.query.days, 10) || 60));
     const horizonEnd = addDaysIso(today, horizonDays);
 
@@ -542,8 +543,10 @@ function registerAssetRoutes(app, ctx, options = {}) {
           assignedCrewName: s.assignedCrewName,
           isOverdue: cursor < today,
           isDueToday: cursor === today,
+          openWorkOrderId: steps === 0 ? s.openWorkOrderId : '',
           openWorkOrderReference: steps === 0 ? s.openWorkOrderReference : ''
         });
+        if (s.cadenceMode === 'from_completion') break;
         cursor = addDaysIso(cursor, s.intervalDays);
         steps += 1;
       }
@@ -598,7 +601,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
   });
 
   app.get('/api/assets/:id/pm-schedules', authenticate, requireOperationalRole, (req, res) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = organizationDate(db, req.user.organization_id);
     const rows = db.prepare(`
       SELECT p.*, a.asset_code, a.name AS asset_name, a.type AS asset_type, a.condition AS asset_condition, a.district AS asset_district,
         c.name AS assigned_crew_name,
@@ -636,7 +639,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
         return res.status(400).json({ error: 'Assigned crew does not belong to this organization.' });
       }
       const rawNextDue = validate.optionalText(body.nextDueAt, 40);
-      const nextDueAt = rawNextDue ? rawNextDue.slice(0, 10) : addDaysIso(new Date().toISOString().slice(0, 10), intervalDays);
+      const nextDueAt = rawNextDue ? rawNextDue.slice(0, 10) : addDaysIso(organizationDate(db, req.user.organization_id), intervalDays);
       if (!isValidIsoDate(nextDueAt)) {
         return res.status(400).json({ error: 'nextDueAt must be a valid YYYY-MM-DD date.' });
       }
@@ -656,7 +659,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
       db.prepare('UPDATE network_assets SET next_service_at = ?, updated_at = ? WHERE id = ?')
         .run(nextDueAt, now, asset.id);
       writeAudit('asset', asset.id, req.user.id, 'pm_schedule_created', { scheduleId: id, title, intervalDays, nextDueAt, cadenceMode });
-      const today = now.slice(0, 10);
+      const today = organizationDate(db, req.user.organization_id, now);
       const row = db.prepare(`
         SELECT p.*, a.asset_code, a.name AS asset_name, a.type AS asset_type, a.condition AS asset_condition, a.district AS asset_district,
           c.name AS assigned_crew_name
@@ -733,7 +736,7 @@ function registerAssetRoutes(app, ctx, options = {}) {
         rescheduleReason: rescheduleReason || undefined,
         cancellationReason: cancellationReason || undefined
       });
-      const today = now.slice(0, 10);
+      const today = organizationDate(db, req.user.organization_id, now);
       const row = db.prepare(`
         SELECT p.*, a.asset_code, a.name AS asset_name, a.type AS asset_type, a.condition AS asset_condition, a.district AS asset_district,
           c.name AS assigned_crew_name

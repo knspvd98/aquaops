@@ -1334,6 +1334,15 @@ export async function sendCommMessage(threadId, payload) {
   return clone(msg);
 }
 
+export async function markCommThreadRead(threadId) {
+  if (getSessionToken()) return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}/read`, { method: 'POST' });
+  const thread = (demoState.commThreads || []).find((item) => item.id === threadId);
+  if (thread) {
+    thread.unreadCount = 0;
+    persistDemoState();
+  }
+}
+
 export async function updateCommThread(threadId, updates) {
   if (getSessionToken()) {
     return apiFetch(`/api/communications/threads/${encodeURIComponent(threadId)}`, {

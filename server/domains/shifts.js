@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const validate = require('../validation');
+const { getOrgTimezone } = require('../lib/organization-clock');
 
 const AUTHORIZED_SHIFT_ROLES = new Set(['dispatcher', 'supervisor', 'admin']);
 
@@ -7,19 +8,6 @@ function csvEscape(value) {
   let str = String(value ?? '');
   if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
   return /[",\r\n;]/.test(str) ? `"${str.replaceAll('"', '""')}"` : str;
-}
-
-function getOrgTimezone(db, organizationId) {
-  try {
-    const row = db.prepare('SELECT config_json FROM organization_settings WHERE organization_id = ?').get(organizationId);
-    const parsed = row?.config_json ? JSON.parse(row.config_json) : {};
-    const tz = String(parsed.timezone || 'UTC').trim();
-    // Validate timezone via Intl
-    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
-    return tz;
-  } catch {
-    return 'UTC';
-  }
 }
 
 function getOrgShiftConfig(db, organizationId) {

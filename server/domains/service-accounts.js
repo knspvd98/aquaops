@@ -109,7 +109,8 @@ function registerServiceAccountRoutes(app, ctx) {
           SUM(CASE WHEN status = 'past_due' THEN 1 ELSE 0 END) AS past_due,
           SUM(CASE WHEN status = 'disconnected' THEN 1 ELSE 0 END) AS disconnected,
           SUM(CASE WHEN billing_source = 'external_sync' THEN 1 ELSE 0 END) AS synced_billing,
-          SUM(CASE WHEN balance_cents > 0 THEN balance_cents ELSE 0 END) AS outstanding_cents
+          SUM(CASE WHEN balance_cents > 0 THEN balance_cents ELSE 0 END) AS outstanding_cents,
+          SUM(CASE WHEN billing_source = 'external_sync' AND balance_cents > 0 THEN balance_cents ELSE 0 END) AS synced_outstanding_cents
         FROM service_accounts WHERE organization_id = ?
       `).get(req.user.organization_id);
       res.json({
@@ -124,7 +125,8 @@ function registerServiceAccountRoutes(app, ctx) {
           active: Number(summary.active || 0),
           pastDue: Number(summary.past_due || 0),
           disconnected: Number(summary.disconnected || 0),
-          outstandingCents: Number(summary.outstanding_cents || 0)
+          outstandingCents: Number(summary.outstanding_cents || 0),
+          syncedOutstandingCents: Number(summary.synced_outstanding_cents || 0)
         }
       });
     } catch (error) {
