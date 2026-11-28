@@ -29,7 +29,6 @@ WORKDIR /opt/aquaops
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY index.html vite.config.mjs ./
-COPY public ./public
 COPY src/renderer ./src/renderer
 COPY server/lib/regional.mjs ./server/lib/regional.mjs
 RUN npm run build:dispatch
