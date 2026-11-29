@@ -12,6 +12,8 @@
 
 AquaOps is a dispatch and field-work platform for water and wastewater utilities. Staff can inspect an address, coordinate an incident, assign a crew and track service restoration. Desktop, browser and mobile clients connect to an organization-scoped REST API.
 
+AquaOps began as my diploma project, focused on water utility dispatch in Rudny, Kazakhstan. I continued developing it beyond the original academic scope into the configurable desktop, browser and mobile platform documented here.
+
 [![Dispatch desk with an open work queue, service map and address-specific outage guidance](docs/assets/dispatch-desk.png)](docs/assets/dispatch-desk.png)
 
 <sub>Clearwater Basin Water Authority is fictional. The screenshots use synthetic operational records. Real place names in the Rudny reference dataset come from OpenStreetMap.</sub>
