@@ -1272,8 +1272,6 @@ const DICT = {
     'topbar.signOut': 'Выйти',
     'topbar.newWo': 'Новая заявка',
     'topbar.searchPlaceholder': 'Поиск по рабочей области…',
-    'topbar.connected': 'Подключено',
-    'topbar.demoWorkspace': 'Демо-среда',
     'topbar.shiftActive': 'Смена активна',
     'topbar.shiftNone': 'Смена не открыта',
     'topbar.demoBadge': 'Синтетическая демонстрационная среда',

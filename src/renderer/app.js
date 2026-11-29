@@ -211,7 +211,6 @@ function mountShell() {
           <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" title="Administration" hidden><span class="nav-icon">${iconSvg('admin')}</span><span class="nav-label" data-i18n="nav.admin">Administration</span></button>
         </nav>
         <div class="sidebar__footer">
-          <div class="sync-card"><i aria-hidden="true"></i><strong id="connection-label"></strong></div>
           <button class="profile-button" id="profile-button">
             <span class="avatar" id="profile-avatar">АС</span>
             <span><strong id="profile-name">Айгуль Смагулова</strong><small id="profile-role">Dispatcher</small></span>
@@ -4086,9 +4085,6 @@ function applySession(session) {
   document.querySelector('#profile-avatar').textContent = initials;
   document.querySelector('#profile-role').textContent = session.profile?.role || 'dispatcher';
   const ru = getLang() === 'ru';
-  const connectionLabel = document.querySelector('#connection-label');
-  connectionLabel.textContent = connected ? t('topbar.connected', 'Connected') : t('topbar.demoWorkspace', 'Demo workspace');
-  connectionLabel.parentElement.classList.toggle('is-connected', connected);
   document.querySelector('#storage-state').textContent = connected ? (ru ? 'SQLite API подключён' : 'SQLite API connected') : 'Synthetic demo workspace active';
   document.querySelector('#connect-button').textContent = connected ? t('topbar.signOut') : (ru ? 'Войти в рабочую систему' : 'Sign in to shared workspace');
   document.querySelector('#connect-button').disabled = false;
