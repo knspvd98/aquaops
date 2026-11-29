@@ -1,3 +1,4 @@
+import { filterMenu } from './filter-menu.js';
 import { formatRelativeTime, STATUS_LABELS } from './domain.js';
 import { formatQuantity } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
@@ -23,8 +24,8 @@ export const commCenterMarkup = `
     <aside class="panel comm-sidebar">
       <div class="comm-search-wrap">
         <input id="comm-search" type="search" data-i18n-placeholder="comm.searchPlaceholder" placeholder="Search resident, address, message…" data-i18n-aria-label="comm.searchLabel" aria-label="Search conversations" />
-        <div class="comm-filters">
-          <select id="comm-channel" data-i18n-aria-label="comm.channelFilter" aria-label="Channel">
+        ${filterMenu('comm-filter-menu', `
+          <label><span data-i18n="comm.channelFilter">Channel</span><select id="comm-channel" data-i18n-aria-label="comm.channelFilter" aria-label="Channel">
             <option value="all" data-i18n="comm.allChannels">All channels</option>
             <option value="telegram">Telegram</option>
             <option value="mobile" data-i18n="comm.channel.mobile">Mobile</option>
@@ -32,15 +33,15 @@ export const commCenterMarkup = `
             <option value="email" data-i18n="comm.channel.email">Email</option>
             <option value="external_crm" data-i18n="comm.channel.crm">External CRM</option>
             <option value="webhook" data-i18n="comm.channel.webhook">Webhook</option>
-          </select>
-          <select id="comm-status-filter" data-i18n-aria-label="comm.statusFilter" aria-label="Status">
+          </select></label>
+          <label><span data-i18n="comm.statusFilter">Status</span><select id="comm-status-filter" data-i18n-aria-label="comm.statusFilter" aria-label="Status">
             <option value="all" data-i18n="comm.allStatuses">All statuses</option>
             <option value="open" data-i18n="comm.open">Open</option>
             <option value="pending" data-i18n="comm.pending">Pending</option>
             <option value="resolved" data-i18n="comm.resolved">Resolved</option>
             <option value="closed" data-i18n="comm.closed">Closed</option>
-          </select>
-        </div>
+          </select></label>
+        `)}
       </div>
       <div class="comm-thread-list" id="comm-thread-list"></div>
       <details class="comm-provider-controls" id="comm-connection"><summary data-i18n="staff.providerControls">Telegram connection</summary>

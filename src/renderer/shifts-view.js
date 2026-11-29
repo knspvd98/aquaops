@@ -1,5 +1,5 @@
 import { formatRelativeTime, PRIORITY_LABELS } from './domain.js';
-import { getLang, t } from './i18n.js';
+import { getLang, localizedCategory, t } from './i18n.js';
 import { mountWorkspaceTabs } from './workspace-tabs.js';
 import {
   acknowledgeShiftHandover,
@@ -247,7 +247,7 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
       detailsEl.innerHTML = `
         ${activeIncidents.length ? `<section class="shift-snap-block">
           <h4>${ru ? 'Активные аварии' : 'Active incidents'}</h4>
-          <ul>${activeIncidents.slice(0, 10).map((i) => `<li>${recordLink('incident', i.id, i.reference)} · ${esc(i.title)} · ${esc(i.address)}</li>`).join('')}</ul>
+          <ul>${activeIncidents.slice(0, 10).map((i) => `<li>${recordLink('incident', i.id, i.title || i.reference)}<small>${[i.address, i.reference].filter(Boolean).map(esc).join(' · ')}</small></li>`).join('')}</ul>
         </section>` : ''}
         <div class="shift-snap-block">
           <h4>${esc(ru ? `Активные и плановые отключения (${activeOutages.length})` : `Active & Planned Outages (${activeOutages.length})`)}</h4>
@@ -258,7 +258,7 @@ export function mountShiftsView(section, { onToast, onShiftUpdated, getDispatche
         <div class="shift-snap-block">
           <h4>${esc(ru ? `Срочные / просроченные наряды (${urgentWos.length})` : `Urgent / Overdue Work Orders (${urgentWos.length})`)}</h4>
           ${urgentWos.length
-            ? `<ul>${urgentWos.map((w) => `<li>${recordLink('work', w.id, w.reference)} · ${esc(w.category)} · ${esc(w.address)} · ${esc(t('priority.' + w.priority, PRIORITY_LABELS[w.priority]))}</li>`).join('')}</ul>`
+            ? `<ul>${urgentWos.map((w) => `<li>${recordLink('work', w.id, w.address || w.reference)}<small>${[localizedCategory(w.category), t('priority.' + w.priority, PRIORITY_LABELS[w.priority]), w.reference].filter(Boolean).map(esc).join(' · ')}</small></li>`).join('')}</ul>`
             : `<p class="muted-copy">${esc(ru ? 'Срочных незавершённых нарядов нет.' : 'No urgent or overdue work orders pending.')}</p>`}
         </div>
         ${(onHoldWos.length || pendingRev.length) ? `

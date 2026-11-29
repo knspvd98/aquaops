@@ -1,12 +1,15 @@
 import L from 'leaflet';
+import { clearFilters, filterMenu } from './filter-menu.js';
 import { formatQuantity } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
 import { mountReportLog, reportLogMarkup } from './report-log.js';
 import {
   PRIORITIES,
+  WORK_ORDER_STATUSES,
+  SERVICE_DOMAINS,
   formatRelativeTime
 } from './domain.js';
-import { formatOrgDateTime, getLang, localizedCategory, localizedPriority, localizedDomain, localizedStatus, localizedWorkType, t } from './i18n.js';
+import { formatOrgDateTime, getLang, localeTag, localizedCategory, localizedPriority, localizedDomain, localizedStatus, localizedWorkType, t } from './i18n.js';
 import {
   addWorkOrderChecklistItem,
   createFollowUpWorkOrder,
@@ -23,6 +26,23 @@ import {
 
 const SLA_MINUTES = { critical: 60, high: 240, normal: 1440, low: 2880 };
 
+// Only fixed dictionary keys and domain constants enter this markup.
+function filterSelect(name, label, options) {
+  return `<label><span data-i18n="${label}"></span><select id="desk-filter-${name}">
+    <option value="" data-i18n="filters.any">Any</option>
+    ${options.map(([value, key]) => `<option value="${value}" data-i18n="${key}"${value === 'water_supply' ? ' data-org-term="waterServiceLabel"' : value === 'sewer' ? ' data-org-term="sewerServiceLabel"' : ''}></option>`).join('')}
+  </select></label>`;
+}
+
+const queueFilters = filterMenu('desk-filter-menu', [
+  filterSelect('assignment', 'filters.assignment', [['waiting', 'desk.waiting'], ['assigned', 'filters.hasCrew']]),
+  filterSelect('priority', 'analytics.priority', [['urgent', 'filters.urgent'], ...PRIORITIES.map(value => [value, `priority.${value}`])]),
+  filterSelect('status', 'filters.status', WORK_ORDER_STATUSES.filter(value => value !== 'closed').map(value => [value, `status.${value}`])),
+  filterSelect('service', 'filters.service', SERVICE_DOMAINS.map(value => [value, `domain.${value}`])),
+  filterSelect('sla', 'filters.sla', [['overdue', 'desk.overdue'], ['on_time', 'filters.withinDeadline']]),
+  filterSelect('personal', 'filters.personal', [['mine', 'desk.mine']])
+].join(''));
+
 export const deskMarkup = `
   <div class="desk-layout" id="desk-layout">
     <section class="desk-inbox" aria-label="Work order queue">
@@ -34,17 +54,10 @@ export const deskMarkup = `
         <button id="incident-register" type="button" class="text-button" data-i18n="desk.incidents">Incidents</button>
       </header>
       <div class="desk-search-wrap">
-        <input id="desk-search" type="search" aria-label="Search open work" data-i18n-placeholder="desk.searchPlaceholder" placeholder="Search address, ref, or caller (/)" />
+        <input id="desk-search" type="search" data-i18n-aria-label="filters.searchWork" aria-label="Search address, reference or caller" data-i18n-placeholder="filters.search" placeholder="Search work" />
+        ${queueFilters}
       </div>
-      <div class="desk-filters" role="group" aria-label="Queue filter">
-        <button type="button" data-scope="all" aria-pressed="true" data-i18n="desk.all">All</button>
-        <button type="button" data-scope="waiting" aria-pressed="false" data-i18n="desk.waiting">Unassigned</button>
-        <button type="button" data-scope="urgent" aria-pressed="false" data-i18n="desk.urgent">High priority</button>
-        <button type="button" data-scope="overdue" aria-pressed="false" data-i18n="desk.overdue">Overdue</button>
-        <button type="button" data-scope="water_supply" aria-pressed="false" data-i18n="desk.waterSupply">Water supply</button>
-        <button type="button" data-scope="sewer" aria-pressed="false" data-i18n="desk.sewer">Wastewater</button>
-        <button type="button" data-scope="mine" aria-pressed="false" data-i18n="desk.mine">My queue</button>
-      </div>
+      <div class="desk-filter-summary" data-filter-summary="desk-filter-menu" hidden></div>
       <div class="desk-list" id="desk-list"></div>
     </section>
 
@@ -83,12 +96,12 @@ export const deskMarkup = `
       <div class="desk-empty" id="desk-empty-inspector" hidden>Select a work order from the queue or map to inspect details.</div>
       <div class="desk-file" id="desk-file">
         <div>
-          <div class="desk-file-meta">
-            <span id="desk-ref" class="mono"></span>
-            <span id="desk-status"></span>
-          </div>
           <h2 id="desk-title"></h2>
           <p class="desk-address" id="desk-address"></p>
+          <div class="desk-file-meta">
+            <span id="desk-status"></span>
+            <span id="desk-ref"></span>
+          </div>
           <details class="desk-location-data">
             <summary data-i18n="desk.locationDetails">Location details</summary>
             <div class="desk-coords" id="desk-coords"></div>
@@ -148,13 +161,11 @@ function el(tag, text, className) {
   return node;
 }
 
-function isOverdue(order) {
-  if (['resolved', 'closed'].includes(order.status)) return false;
-  const targetMin = SLA_MINUTES[order.priority] || 1440;
-  const deadline = order.dueAt
-    ? new Date(order.dueAt).getTime()
-    : new Date(order.createdAt).getTime() + targetMin * 60_000;
-  return Date.now() > deadline;
+function queueDeadline(order) {
+  if (['resolved', 'closed'].includes(order.status)) return NaN;
+  return order.dueAt
+    ? Date.parse(order.dueAt)
+    : Date.parse(order.createdAt) + (SLA_MINUTES[order.priority] || 1440) * 60_000;
 }
 
 function escapeHtml(text) {
@@ -182,7 +193,8 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
   let locations = [];
   let assets = [];
   let selected = '';
-  let scope = 'all';
+  const menu = find('filter-menu');
+  const filters = Object.fromEntries([...menu.querySelectorAll('select')].map(field => [field.id.slice('desk-filter-'.length), field]));
   let pending = false;
   let map;
   let orderLayer;
@@ -568,15 +580,17 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
 
     const query = search.value.trim().toLowerCase();
     const uid = getCurrentUserId?.() || '';
+    const now = Date.now();
     const queue = open.filter((item) =>
-      (scope !== 'waiting' || !item.assignedCrewId) &&
-      (scope !== 'urgent' || ['high', 'critical'].includes(item.priority)) &&
-      (scope !== 'overdue' || isOverdue(item)) &&
-      (scope !== 'water_supply' || (item.serviceDomain || 'water_supply') === 'water_supply') &&
-      (scope !== 'sewer' || item.serviceDomain === 'sewer') &&
-      (scope !== 'mine' || item.assignedDispatcherId === uid) &&
+      (!filters.assignment.value || Boolean(item.assignedCrewId) === (filters.assignment.value === 'assigned')) &&
+      (!filters.priority.value || (filters.priority.value === 'urgent'
+        ? ['high', 'critical'].includes(item.priority) : item.priority === filters.priority.value)) &&
+      (!filters.status.value || item.status === filters.status.value) &&
+      (!filters.service.value || (item.serviceDomain || 'water_supply') === filters.service.value) &&
+      (!filters.sla.value || (filters.sla.value === 'overdue' ? queueDeadline(item) < now : queueDeadline(item) >= now)) &&
+      (!filters.personal.value || (uid && item.assignedDispatcherId === uid)) &&
       (!districtFilter.value || item.district === districtFilter.value) &&
-      [item.address, item.district, item.category, item.reference, item.description, item.reporterName]
+      [item.address, item.district, item.category, localizedCategory(item.category), item.reference, item.description, item.reporterName]
         .filter(Boolean).join(' ').toLowerCase().includes(query)
     ).sort((a, b) =>
       PRIORITIES.indexOf(b.priority) - PRIORITIES.indexOf(a.priority) ||
@@ -589,15 +603,27 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     selectReportLog(item);
     find('count').textContent = String(queue.length);
 
+    const rowDetails = queue.map((order) => ({
+      order,
+      due: queueDeadline(order),
+      updated: formatRelativeTime(order.updatedAt, now, getLang())
+    }));
     const rowsKey = JSON.stringify([
-      selected, getLang(),
-      queue.map((r) => [r.id, r.address, r.category, r.reference, r.priority, r.status, r.assignedCrewId, r.updatedAt, r.checklistCompleted, r.checklistTotal]),
+      selected, getLang(), appConfig.timezone,
+      rowDetails.map(({ order, due, updated }) => [
+        order.id, order.address, order.district, order.category, order.description, order.reference,
+        order.priority, order.status, order.assignedCrewId, due, due < now, updated
+      ]),
       crews.map((c) => [c.id, c.name])
     ]);
     if (rowsKey !== listKey) {
       const focusedId = document.activeElement?.dataset.order;
       listKey = rowsKey;
-      const rows = queue.map((row) => {
+      const crewNames = new Map(crews.map(c => [c.id, c.name]));
+      const shortDate = new Intl.DateTimeFormat(localeTag(), { timeZone: appConfig.timezone, month: 'short', day: 'numeric' });
+      const shortTime = new Intl.DateTimeFormat(localeTag(), { timeZone: appConfig.timezone, hour: 'numeric', minute: '2-digit' });
+      const today = shortDate.format(now);
+      const rows = rowDetails.map(({ order: row, due, updated }) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'desk-row';
@@ -605,23 +631,34 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         button.dataset.priority = row.priority;
         button.setAttribute('aria-pressed', String(row.id === selected));
 
-        const meta = el('span', '', 'desk-row-meta');
-        meta.append(
-          el('span', row.reference, 'desk-row-ref'),
-          el('span', localizedPriority(row.priority), `desk-priority ${row.priority}`)
-        );
-        const foot = el('span', '', 'desk-row-foot');
-        const crewName = crews.find((c) => c.id === row.assignedCrewId)?.name || t('desk.waiting');
-        foot.append(
-          el('span', `${localizedStatus(row.status)} · ${crewName}`),
-          isOverdue(row) ? el('span', t('desk.overdue'), 'desk-row-overdue') : el('span', formatRelativeTime(row.updatedAt, Date.now(), getLang()))
-        );
-        button.append(
-          meta,
-          el('strong', localizedCategory(row.category)),
-          el('span', [row.address, row.district].filter(Boolean).join(' · '), 'desk-row-address'),
-          foot
-        );
+        const identity = el('span', '', 'desk-row-identity');
+        const address = el('span', row.address || t('desk.rowNoAddress'), 'desk-row-address');
+        address.title = row.address || '';
+        identity.append(address, el('span', localizedCategory(row.category), 'desk-row-category'));
+
+        const timing = el('span', '', 'desk-row-timing');
+        timing.append(el('span', localizedPriority(row.priority), `desk-priority ${row.priority}`));
+        if (Number.isFinite(due)) {
+          const overdue = due < now;
+          const dueDay = shortDate.format(due);
+          const shortDeadline = dueDay === today ? shortTime.format(due) : dueDay;
+          const deadline = el('time', overdue ? t('desk.rowOverdue') : `${t('filters.due')} ${shortDeadline}`,
+            overdue ? 'desk-row-overdue' : 'desk-row-due');
+          deadline.dateTime = new Date(due).toISOString();
+          deadline.title = formatOrgDateTime(deadline.dateTime, appConfig.timezone);
+          timing.append(deadline);
+        }
+        button.append(identity, timing);
+        if (row.description) button.append(el('span', row.description, 'desk-row-issue'));
+
+        const operation = el('span', '', 'desk-row-operation');
+        const crewName = row.assignedCrewId ? crewNames.get(row.assignedCrewId) || t('filters.hasCrew') : t('desk.waiting');
+        const assignment = el('span', crewName, 'desk-row-crew');
+        assignment.title = crewName;
+        operation.append(el('span', localizedStatus(row.status), 'desk-row-status'), assignment);
+        const reference = el('span', row.reference, 'desk-row-meta');
+        reference.title = [row.district, updated].filter(Boolean).join(' · ');
+        button.append(operation, reference);
         button.onclick = () => choose(row.id);
         return button;
       });
@@ -732,13 +769,7 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
   }
 
   search.addEventListener('input', draw);
-  section.querySelectorAll('[data-scope]').forEach((button) => {
-    button.onclick = () => {
-      scope = button.dataset.scope;
-      section.querySelectorAll('[data-scope]').forEach((b) => b.setAttribute('aria-pressed', String(b === button)));
-      draw();
-    };
-  });
+  menu.addEventListener('change', draw);
   crew.onchange = draw;
   find('edit').onclick = () => {
     const item = orders.find((r) => r.id === selected);
@@ -925,7 +956,8 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
     selectOrder(id) {
       search.value = '';
       districtFilter.value = '';
-      section.querySelector('[data-scope="all"]').click();
+      clearFilters(menu);
+      menu.dispatchEvent(new Event('change', { bubbles: true }));
       choose(id);
     },
     localize() {

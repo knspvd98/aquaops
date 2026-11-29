@@ -1,3 +1,4 @@
+import { filterMenu } from './filter-menu.js';
 import L from 'leaflet';
 import { localDateTime, localDateTimeToIso } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
@@ -19,9 +20,9 @@ export const incidentWorkspaceMarkup = `
         <button type="button" class="button button--primary button--sm" id="inc-new-toggle" data-i18n="incident.new">New incident</button>
       </header>
       <div class="incident-list-filters">
-        <input type="search" id="inc-search" placeholder="Search ref, title, address, district…" data-i18n-placeholder="incident.filterSearch" aria-label="Search incidents" data-i18n-aria-label="incident.searchName" />
-        <div class="incident-list-filters__row">
-          <select id="inc-filter-status" aria-label="Filter by status" data-i18n-aria-label="incident.filterStatus">
+        <input type="search" id="inc-search" placeholder="Search ref, title, address, district…" data-i18n-placeholder="filters.shortSearch" aria-label="Search incidents" data-i18n-aria-label="incident.searchName" />
+        ${filterMenu('inc-filter-menu', `
+          <label><span data-i18n="incident.filterStatus">Filter by status</span><select id="inc-filter-status" aria-label="Filter by status" data-i18n-aria-label="incident.filterStatus">
             <option value="active" data-i18n="incident.active">Active</option>
             <option value="all" data-i18n="incident.allStatuses">All statuses</option>
             <option value="reported" data-i18n="incident.status.reported">Reported</option>
@@ -33,21 +34,19 @@ export const incidentWorkspaceMarkup = `
             <option value="closed" data-i18n="incident.status.closed">Closed</option>
             <option value="reopened" data-i18n="incident.status.reopened">Reopened</option>
             <option value="cancelled" data-i18n="incident.status.cancelled">Cancelled</option>
-          </select>
-          <select id="inc-filter-priority" aria-label="Filter by priority" data-i18n-aria-label="incident.filterPriority">
+          </select></label>
+          <label><span data-i18n="incident.filterPriority">Filter by priority</span><select id="inc-filter-priority" aria-label="Filter by priority" data-i18n-aria-label="incident.filterPriority">
             <option value="all" data-i18n="incident.allPriorities">All priorities</option>
             <option value="critical" data-i18n="priority.critical">Critical</option>
             <option value="high" data-i18n="priority.high">High</option>
             <option value="normal" data-i18n="priority.normal">Normal</option>
             <option value="low" data-i18n="priority.low">Low</option>
-          </select>
-        </div>
-        <div class="incident-list-filters__row">
-          <select id="inc-filter-assignee" aria-label="Filter by dispatcher" data-i18n-aria-label="incident.filterDispatcher">
+          </select></label>
+          <label><span data-i18n="incident.filterDispatcher">Filter by dispatcher</span><select id="inc-filter-assignee" aria-label="Filter by dispatcher" data-i18n-aria-label="incident.filterDispatcher">
             <option value="all" data-i18n="incident.allDispatchers">All dispatchers</option>
-          </select>
-          <input type="date" id="inc-filter-from" aria-label="From date" data-i18n-aria-label="incident.filterDate" />
-        </div>
+          </select></label>
+          <label><span data-i18n="incident.filterDate">From date</span><input type="date" id="inc-filter-from" aria-label="From date" data-i18n-aria-label="incident.filterDate" /></label>
+        `)}
       </div>
 
       <div id="inc-suggest-banner" class="draft-banner" hidden></div>
@@ -599,7 +598,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
       identifier(btn, current?.id === item.id);
       const top = el('div', undefined, 'incident-row__top');
       top.append(
-        el('span', item.reference || item.id.slice(0, 8), 'incident-row__ref'),
+        el('strong', item.title),
         el('span', incidentStatus(item.status), `status-pill status-pill--${item.status}`)
       );
       const meta = el('div', undefined, 'incident-row__meta');
@@ -609,7 +608,7 @@ export function mountIncidentWorkspace(section, { getWorkspace, onWorkspaceMutat
         el('span', label('unrestoredInList', formatNumber(item.unrestoredAddresses ?? 0))),
         el('span', formatRelativeTime(item.updatedAt || item.createdAt, Date.now(), getLang()))
       );
-      btn.append(top, el('strong', item.title), meta);
+      btn.append(top, meta, el('span', item.reference || item.id.slice(0, 8), 'incident-row__ref'));
       btn.onclick = () => void selectIncident(item.id);
       return btn;
     }));

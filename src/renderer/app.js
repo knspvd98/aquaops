@@ -1,3 +1,4 @@
+import { filterMenu, mountFilterMenus } from './filter-menu.js';
 import './app.css';
 import './dispatch-desk.css';
 import { formatQuantity, localDateTime, localDateTimeToIso, quantityEditor } from '../../server/lib/regional.mjs';
@@ -185,7 +186,7 @@ function mountShell() {
         <div class="brand">
           <div class="brand__identity">
             <span class="brand__mark" aria-hidden="true"><i></i><i></i></span>
-            <div class="brand__text"><strong>AquaOps</strong><small data-i18n="brand.subtitle">Water & Sewer Ops</small></div>
+            <div class="brand__text"><strong>AquaOps</strong><small data-i18n="brand.subtitle">Utility operations</small></div>
           </div>
           <button type="button" class="rail-toggle" id="rail-toggle" aria-label="Collapse navigation rail" title="Toggle navigation rail">${iconSvg('collapse', 15)}</button>
         </div>
@@ -271,14 +272,14 @@ function mountShell() {
           <section class="view" data-section="workOrders">
             <div class="toolbar">
               <label class="search"><span>⌕</span><input id="work-order-search" type="search" placeholder="Search reference, address, or reporter" /></label>
-              <label class="filter"><span>Status</span><select id="work-order-status"><option value="all">All statuses</option></select></label>
-              <label class="filter"><span>Priority</span><select id="work-order-priority"><option value="all">All priorities</option></select></label>
+              ${filterMenu('register-filter-menu', `<label class="filter"><span data-i18n="comm.statusFilter">Status</span><select id="work-order-status"><option value="all" data-i18n="incident.allStatuses">All statuses</option></select></label>
+              <label class="filter"><span data-i18n="analytics.priority">Priority</span><select id="work-order-priority"><option value="all" data-i18n="incident.allPriorities">All priorities</option></select></label>`)}
               <button type="button" class="button button--secondary" data-workflow-queue data-i18n="workflow.queue">Workflow queue</button>
             </div>
             <div class="record-register">
               <article class="panel table-panel">
                 <div class="table-heading"><strong id="work-order-result-count"></strong></div>
-                <div class="table-scroll"><table><thead><tr><th>Reference</th><th>Issue and location</th><th>Priority</th><th>Status</th><th class="record-column-secondary">Crew</th><th class="record-column-secondary">Updated</th></tr></thead><tbody id="work-orders-table"></tbody></table></div>
+                <div class="table-scroll"><table><thead><tr><th>Issue and location</th><th>Reference</th><th>Priority</th><th>Status</th><th class="record-column-secondary">Crew</th><th class="record-column-secondary">Updated</th></tr></thead><tbody id="work-orders-table"></tbody></table></div>
                 <div class="empty-state" id="work-orders-empty"><strong>No matching work orders</strong><p>Adjust the filters or create a new report.</p></div>
               </article>
               <aside class="record-inspector" id="work-order-inspector" aria-label="Selected work order"></aside>
@@ -313,8 +314,8 @@ function mountShell() {
 
             <div class="toolbar account-directory-toolbar">
               <label class="search"><span aria-hidden="true">⌕</span><input id="customer-search" type="search" autocomplete="off" placeholder="Account number, customer, address, phone, or meter" /></label>
-              <label class="filter"><span>Status</span><select id="customer-status"><option value="all">All statuses</option><option value="active">Active</option><option value="past_due">Past due</option><option value="disconnected">Disconnected</option><option value="closed">Closed</option></select></label>
-              <label class="filter"><span>Attention</span><select id="customer-attention"><option value="all">Any</option><option value="balance">Outstanding balance</option><option value="open_reports">Open reports</option><option value="missing_meter">Missing meter</option></select></label>
+              ${filterMenu('subscriber-filter-menu', `<label class="filter"><span data-i18n="comm.statusFilter">Status</span><select id="customer-status"><option value="all" data-i18n="incident.allStatuses">All statuses</option><option value="active" data-i18n="filters.active">Active</option><option value="past_due" data-i18n="filters.pastDue">Past due</option><option value="disconnected" data-i18n="filters.disconnected">Disconnected</option><option value="closed">Closed</option></select></label>
+              <label class="filter"><span data-i18n="filters.attention">Attention</span><select id="customer-attention"><option value="all" data-i18n="filters.any">Any</option><option value="balance" data-i18n="filters.balance">Outstanding balance</option><option value="open_reports" data-i18n="filters.openReports">Open reports</option><option value="missing_meter" data-i18n="filters.missingMeter">Missing meter</option></select></label>`)}
             </div>
             <details class="directory-totals"><summary data-i18n="staff.directoryTotals">Directory totals and billing coverage</summary>
               <div class="account-directory-summary" id="account-directory-summary" aria-live="polite"></div>
@@ -369,8 +370,8 @@ function mountShell() {
             <div class="registry-summary" id="asset-summary" aria-live="polite"></div>
             <div class="toolbar toolbar--registry">
               <label class="search"><span>⌕</span><input id="asset-search" type="search" placeholder="Search asset code, name, or address" /></label>
-              <label class="filter"><span>Type</span><select id="asset-type"><option value="all">All types</option></select></label>
-              <label class="filter"><span>Condition</span><select id="asset-condition"><option value="all">All conditions</option></select></label>
+              ${filterMenu('asset-filter-menu', `<label class="filter"><span data-i18n="filters.type">Type</span><select id="asset-type"><option value="all" data-i18n="filters.allTypes">All types</option></select></label>
+              <label class="filter"><span data-i18n="filters.condition">Condition</span><select id="asset-condition"><option value="all" data-i18n="filters.allConditions">All conditions</option></select></label>`)}
               <button class="button button--primary" id="new-asset" type="button" data-i18n="assets.register">Register asset</button>
             </div>
             <article class="panel table-panel">
@@ -410,8 +411,8 @@ function mountShell() {
               <div><h2 data-i18n="analytics.title">Operational reporting</h2><p id="analytics-range"></p></div>
               <div class="analytics-toolbar__controls">
                 <label class="filter"><span data-i18n="analytics.period">Period</span><select id="analytics-period"><option value="1" data-i18n="analytics.today">Today</option><option value="7" data-i18n="analytics.last7">Last 7 days</option><option value="30" selected data-i18n="analytics.last30">Last 30 days</option><option value="90" data-i18n="analytics.last90">Last 90 days</option></select></label>
-                <label class="filter"><span data-i18n="analytics.priority">Priority</span><select id="analytics-priority"><option value="all" data-i18n="analytics.allPriorities">All priorities</option><option value="critical" data-i18n="analytics.critical">Critical</option><option value="high" data-i18n="priority.high">High</option><option value="normal" data-i18n="priority.normal">Normal</option><option value="low" data-i18n="priority.low">Low</option></select></label>
-                <label class="filter"><span data-i18n="analytics.category">Category</span><select id="analytics-category"><option value="all" data-i18n="analytics.allCategories">All categories</option></select></label>
+                ${filterMenu('analytics-filter-menu', `<label class="filter"><span data-i18n="analytics.priority">Priority</span><select id="analytics-priority"><option value="all" data-i18n="analytics.allPriorities">All priorities</option><option value="critical" data-i18n="analytics.critical">Critical</option><option value="high" data-i18n="priority.high">High</option><option value="normal" data-i18n="priority.normal">Normal</option><option value="low" data-i18n="priority.low">Low</option></select></label>
+                <label class="filter"><span data-i18n="analytics.category">Category</span><select id="analytics-category"><option value="all" data-i18n="analytics.allCategories">All categories</option></select></label>`)}
                 <button type="button" class="button button--secondary button--sm" id="export-analytics-csv">${iconSvg('download', 13)}<span data-i18n="analytics.csv">Export CSV</span></button>
                 <button type="button" class="button button--ghost button--sm" id="export-analytics-json" data-i18n="analytics.json">Export JSON</button>
               </div>
@@ -475,7 +476,7 @@ function mountShell() {
               <button type="button" role="tab" id="archive-orders-tab" aria-controls="archive-orders-panel" aria-selected="true" data-i18n="staff.completedOrders">Completed work orders</button>
               <button type="button" role="tab" id="archive-outages-tab" aria-controls="archive-outages-panel" aria-selected="false" data-i18n="staff.resolvedOutages">Resolved outages</button>
             </div><label class="search"><input type="search" id="archive-search" data-i18n-aria-label="staff.searchArchive" data-i18n-placeholder="staff.searchArchive" placeholder="Search archived records" /></label></div>
-              <article role="tabpanel" id="archive-orders-panel" aria-labelledby="archive-orders-tab" class="panel table-panel"><div class="table-heading"><strong id="archive-work-order-count">Completed work orders</strong></div><div class="table-scroll"><table><thead><tr><th>Reference</th><th>Issue</th><th>Location</th><th>Crew</th><th>Completed</th></tr></thead><tbody id="archive-work-orders"></tbody></table></div></article>
+              <article role="tabpanel" id="archive-orders-panel" aria-labelledby="archive-orders-tab" class="panel table-panel"><div class="table-heading"><strong id="archive-work-order-count">Completed work orders</strong></div><div class="table-scroll"><table><thead><tr><th data-i18n="filters.location">Location</th><th data-i18n="analytics.category">Category</th><th data-i18n="comm.statusFilter">Status</th><th data-i18n="desk.fieldCrew">Field crew</th><th data-i18n="filters.completed">Completed</th></tr></thead><tbody id="archive-work-orders"></tbody></table></div></article>
               <article role="tabpanel" id="archive-outages-panel" aria-labelledby="archive-outages-tab" class="panel table-panel" hidden><div class="table-heading"><strong id="archive-outage-count">Resolved outages</strong></div><div class="table-scroll"><table><thead><tr><th>Incident</th><th>Affected area</th><th>Customers</th><th>Started</th><th>Resolved</th></tr></thead><tbody id="archive-outages"></tbody></table></div></article>
           </section>
 
@@ -662,7 +663,7 @@ function mountShell() {
     <dialog class="modal" id="work-order-dialog" aria-labelledby="work-order-form-title">
       <form method="dialog" id="work-order-form">
         <input type="hidden" name="id" /><input type="hidden" name="reference" />
-        <header><div><span class="eyebrow" data-i18n="workOrder.editor.queue">Operations queue</span><h2 id="work-order-form-title">New work order</h2></div><button type="button" class="icon-button" data-close="work-order-dialog" data-i18n-aria-label="workOrder.editor.close" aria-label="Close">×</button></header>
+        <header><div><h2 id="work-order-form-title">New work order</h2></div><button type="button" class="icon-button" data-close="work-order-dialog" data-i18n-aria-label="workOrder.editor.close" aria-label="Close">×</button></header>
         <div id="intake-draft" class="draft-banner" hidden><span id="intake-draft-status" role="status" data-i18n="workOrder.editor.draftSaved">Draft saved securely.</span> <button type="button" class="text-button" id="discard-intake" data-i18n="workOrder.editor.discardDraft">Discard draft</button></div>
         <div id="work-order-conflict" class="conflict-banner" hidden>
           <strong data-i18n="workOrder.editor.conflictTitle">Concurrent edit detected</strong>
@@ -715,7 +716,7 @@ function mountShell() {
     <dialog class="modal" id="asset-dialog">
       <form method="dialog" id="asset-form">
         <input type="hidden" name="id" />
-        <header><div><span class="eyebrow">Infrastructure record</span><h2 id="asset-form-title">Register asset</h2></div><button type="button" class="icon-button" data-close="asset-dialog" aria-label="Close">×</button></header>
+        <header><div><h2 id="asset-form-title">Register asset</h2></div><button type="button" class="icon-button" data-close="asset-dialog" aria-label="Close">×</button></header>
         <div class="form-grid">
           <label class="field"><span>Asset code</span><input name="code" required maxlength="80" placeholder="VALVE-042" /></label>
           <label class="field"><span>Type</span><select name="type"></select></label>
@@ -748,7 +749,7 @@ function mountShell() {
     <dialog class="modal modal--compact" id="crew-dialog">
       <form method="dialog" id="crew-form">
         <input type="hidden" name="id" />
-        <header><div><span class="eyebrow">Field resources</span><h2 id="crew-form-title">Add field crew</h2></div><button type="button" class="icon-button" data-close="crew-dialog" aria-label="Close">×</button></header>
+        <header><div><h2 id="crew-form-title">Add field crew</h2></div><button type="button" class="icon-button" data-close="crew-dialog" aria-label="Close">×</button></header>
         <div class="form-grid">
           <label class="field field--wide"><span>Team name</span><input name="name" required minlength="2" maxlength="120" /></label>
           <label class="field"><span>Status</span><select name="status"><option value="available">Available</option><option value="assigned">Assigned</option><option value="en_route">En route</option><option value="on_site">On site</option><option value="offline">Offline</option></select></label>
@@ -768,7 +769,7 @@ function mountShell() {
     <dialog class="modal" id="outage-dialog">
       <form method="dialog" id="outage-form">
         <input type="hidden" name="id" />
-        <header><div><span class="eyebrow">Service interruption</span><h2 id="outage-form-title">New outage</h2></div><button type="button" class="icon-button" data-close="outage-dialog" aria-label="Close">×</button></header>
+        <header><div><h2 id="outage-form-title">New outage</h2></div><button type="button" class="icon-button" data-close="outage-dialog" aria-label="Close">×</button></header>
         <div id="outage-conflict" class="conflict-banner" hidden>
           <strong>Concurrent edit detected</strong>
           <span id="outage-conflict-detail"></span>
@@ -819,7 +820,7 @@ function mountShell() {
 
     <dialog class="modal modal--compact" id="login-dialog">
       <form method="dialog" id="login-form">
-        <header><div><span class="eyebrow">Shared workspace</span><h2>Connect to AquaOps API</h2></div><button type="button" class="icon-button" data-close="login-dialog" aria-label="Close">×</button></header>
+        <header><div><h2>Connect to AquaOps API</h2></div><button type="button" class="icon-button" data-close="login-dialog" aria-label="Close">×</button></header>
         <p class="login-copy">Use a dispatcher, supervisor, or administrator account created on your AquaOps server.</p>
         <div class="form-grid form-grid--single">
           <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" required /></label>
@@ -831,7 +832,7 @@ function mountShell() {
     </dialog>
     <dialog class="modal modal--compact" id="password-change-dialog">
       <form method="dialog" id="password-change-form">
-        <header><div><span class="eyebrow">Account security</span><h2>Change temporary password</h2></div></header>
+        <header><div><h2>Change temporary password</h2></div></header>
         <p class="login-copy">Set a private password before opening the shared operations workspace.</p>
         <div class="form-grid form-grid--single">
           <label class="field"><span>Temporary password</span><input name="currentPassword" type="password" autocomplete="current-password" required minlength="12" /></label>
@@ -844,7 +845,7 @@ function mountShell() {
     </dialog>
     <dialog class="modal modal--compact" id="staff-user-dialog">
       <form method="dialog" id="staff-user-form">
-        <header><div><span class="eyebrow">Administrator</span><h2>New staff account</h2></div><button type="button" class="icon-button" data-close="staff-user-dialog" aria-label="Close">×</button></header>
+        <header><div><h2>New staff account</h2></div><button type="button" class="icon-button" data-close="staff-user-dialog" aria-label="Close">×</button></header>
         <div class="form-grid form-grid--single">
           <label class="field"><span>Name</span><input name="displayName" required minlength="2" maxlength="120" /></label>
           <label class="field"><span>Email</span><input name="email" type="email" required maxlength="254" /></label>
@@ -982,12 +983,11 @@ function renderRecentWorkOrders() {
   container.replaceChildren(...items.map((item) => {
     const button = element('button', 'compact-row');
     button.type = 'button';
-    const marker = element('span', `compact-row__marker compact-row__marker--${item.priority}`);
     const summary = element('span', 'compact-row__summary');
-    summary.append(element('strong', '', item.reference), element('small', '', item.address));
+    summary.append(element('strong', '', item.address || localizedCategory(item.category)), element('small', '', item.reference));
     const issue = element('span', 'compact-row__issue');
-    issue.append(element('strong', '', item.category), element('small', '', formatRelativeTime(item.updatedAt)));
-    button.append(marker, summary, issue, priorityPill(item.priority), statusPill(item.status));
+    issue.append(element('strong', '', localizedCategory(item.category)), element('small', '', formatRelativeTime(item.updatedAt, Date.now(), getLang())));
+    button.append(summary, issue, priorityPill(item.priority), statusPill(item.status));
     button.addEventListener('click', () => openWorkOrderDialog(item));
     return button;
   }));
@@ -1174,18 +1174,20 @@ function renderWorkOrders() {
   body.replaceChildren(...items.map((item) => {
     const row = element('tr', 'record-row is-clickable');
     row.dataset.recordId = item.id;
+    const issue = element('td');
+    const category = localizedCategory(item.category);
+    issue.append(recordAction(item.address || category, () => applySelection(item), 'text-button record-location'));
+    if (item.address) issue.append(element('small', '', category));
     const reference = element('td');
+    reference.append(element('span', 'record-reference', item.reference));
     const unread = state.conversations.find((conversation) => conversation.workOrder.id === item.id)?.unreadCount || 0;
-    reference.append(recordAction(item.reference, () => applySelection(item), 'text-button table-reference'));
     const source = t(`desk.source.${item.source}`, item.source);
     if (source) reference.append(element('small', unread ? 'table-unread' : '', unread ? `${source} · ${registerLabel('unread', unread)}` : source));
-    const issue = element('td');
-    issue.append(element('strong', '', localizedCategory(item.category)), element('small', '', item.address));
     const priority = element('td');
     priority.append(priorityPill(item.priority));
     const status = element('td');
     status.append(statusPill(item.status));
-    row.append(reference, issue, priority, status,
+    row.append(issue, reference, priority, status,
       element('td', 'record-column-secondary', item.assignedCrewId ? crewName(item.assignedCrewId) : registerLabel('unassigned')),
       element('td', 'table-time record-column-secondary', formatRelativeTime(item.updatedAt, Date.now(), getLang())));
     row.onclick = (event) => {
@@ -1964,9 +1966,9 @@ function renderCrews() {
     identity.type = 'button';
     identity.title = t('staff.preview');
     identity.append(
-      element('strong', 'mono', workOrder.reference),
-      element('div', '', `${workOrder.category} · ${workOrder.address}`),
-      element('small', 'report-log-feedback', `${PRIORITY_LABELS[workOrder.priority]} priority · ${formatRelativeTime(workOrder.createdAt)}`)
+      element('strong', '', workOrder.address || localizedCategory(workOrder.category)),
+      element('div', '', localizedCategory(workOrder.category)),
+      element('small', 'report-log-feedback', [t('priority.' + workOrder.priority), workOrder.reference, formatRelativeTime(workOrder.createdAt, Date.now(), getLang())].join(' · '))
     );
     identity.addEventListener('click', () => {
       state.dispatchPreviewWorkOrderId = workOrder.id;
@@ -2454,8 +2456,11 @@ function renderArchive() {
   const workOrderBody = document.querySelector('#archive-work-orders');
   workOrderBody.replaceChildren(...workOrders.map((item) => {
     const row = document.createElement('tr');
-    const reference = element('td'); reference.append(element('strong', 'table-reference', item.reference), statusPill(item.status));
-    row.append(reference, element('td', '', item.category), element('td', 'table-address', item.address), element('td', '', crewName(item.assignedCrewId)), element('td', 'table-time', formatOperationalDate(item.updatedAt)));
+    const location = element('td', 'table-address');
+    location.append(element('span', 'record-location', item.address || t('desk.rowNoAddress')), element('small', '', item.reference));
+    const status = element('td');
+    status.append(statusPill(item.status));
+    row.append(location, element('td', '', localizedCategory(item.category)), status, element('td', '', crewName(item.assignedCrewId)), element('td', 'table-time', formatOperationalDate(item.updatedAt)));
     row.tabIndex = 0;
     row.addEventListener('click', () => openWorkOrderDialog(item));
     row.addEventListener('keydown', (event) => { if (event.key === 'Enter') openWorkOrderDialog(item); });
@@ -3987,12 +3992,9 @@ function setupControls() {
     state.analyticsDays = Number(event.target.value);
     loadAnalytics();
   });
-  document.querySelector('#analytics-priority').addEventListener('change', (event) => {
-    state.analyticsPriority = event.target.value;
-    loadAnalytics();
-  });
-  document.querySelector('#analytics-category').addEventListener('change', (event) => {
-    state.analyticsCategory = event.target.value;
+  document.querySelector('#analytics-filter-menu').addEventListener('change', () => {
+    state.analyticsPriority = document.querySelector('#analytics-priority').value;
+    state.analyticsCategory = document.querySelector('#analytics-category').value;
     loadAnalytics();
   });
   document.querySelector('#export-analytics-csv').addEventListener('click', () => {
@@ -4052,7 +4054,7 @@ function configureStaticContent() {
 
   populateSelect(document.querySelector('#work-order-status'), WORK_ORDER_STATUSES, STATUS_LABELS, 'status.');
   populateSelect(document.querySelector('#work-order-priority'), PRIORITIES, PRIORITY_LABELS, 'priority.');
-  populateSelect(document.querySelector('#analytics-category'), WORK_ORDER_CATEGORIES);
+  populateSelect(document.querySelector('#analytics-category'), WORK_ORDER_CATEGORIES, {}, 'category.');
   populateSelect(document.querySelector('#work-order-form [name="category"]'), WORK_ORDER_CATEGORIES);
   populateSelect(document.querySelector('#work-order-form [name="priority"]'), PRIORITIES, PRIORITY_LABELS, 'priority.');
   populateSelect(document.querySelector('#work-order-form [name="status"]'), WORK_ORDER_STATUSES, STATUS_LABELS, 'status.');
@@ -4296,6 +4298,7 @@ async function start() {
   // Initialize saved language state
   setOrgDefaultLang(appConfig.defaultLanguage);
   localizeDom(document);
+  const refreshFilterMenus = mountFilterMenus(document);
   onLangChange(() => {
     document.querySelector('#view-title').textContent = t(viewMeta[state.activeView]);
     renderAnalytics();
@@ -4304,6 +4307,7 @@ async function start() {
     renderRecentWorkOrders();
     incidentController?.localize();
     deskController?.localize();
+    refreshFilterMenus();
   });
   for (const id of ['work-order-form', 'outage-form', 'asset-form']) {
     attachAddressPicker(document.getElementById(id));

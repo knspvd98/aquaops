@@ -74,11 +74,13 @@ export function mountWorkflowQueue({ openWorkOrder, refreshWorkspace, getRole })
 
   function row(item, detail) {
     const node = element('div', '', 'workflow-queue-row');
-    const identity = action(`${item.reference} · ${localizedCategory(item.category)}`, () => {
+    const identity = action(item.address || localizedCategory(item.category), () => {
       dialog.close();
       return openWorkOrder(item.workOrderId || item.id);
     }, 'text-button');
-    node.append(identity, element('small', detail));
+    if (item.address) node.append(identity, element('span', localizedCategory(item.category)));
+    else node.append(identity);
+    node.append(element('small', [detail, item.reference].filter(Boolean).join(' · ')));
     return node;
   }
 
