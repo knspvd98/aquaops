@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="240" viewBox="0 0 1200 240" role="img" aria-label="AquaOps — water and wastewater operations. Dispatch, coordinate, restore.">
+<rect width="1200" height="240" rx="16" fill="#102b38"/>
+<path d="M0 236H1200" stroke="#5bc8c0" stroke-width="8"/>
+<g font-family="Arial, Helvetica, sans-serif"><text x="40" y="45" font-size="13" letter-spacing="3" fill="#91bdc8">WATER &amp; WASTEWATER OPERATIONS</text><text x="35" y="126" font-size="76" font-weight="700" letter-spacing="-3" fill="white">AquaOps</text><text x="40" y="180" font-size="26" fill="#c4e4e8">Dispatch. Coordinate. Restore.</text></g>
+<g fill="none" stroke-width="3"><path d="M762 62h64v58h132V62h188" stroke="#3d6475"/><path d="M762 180h64v-60h132v60h188" stroke="#5bc8c0"/><path d="M1048 62v118" stroke="#3d6475"/></g>
+<g fill="#102b38" stroke="#5bc8c0" stroke-width="3"><circle cx="762" cy="180" r="8"/><circle cx="826" cy="120" r="8"/><circle cx="958" cy="180" r="8"/><circle cx="1146" cy="180" r="8"/></g>
+<g font-family="Arial, Helvetica, sans-serif" fill="#9dc4d0" font-size="13" letter-spacing="1"><text x="762" y="216">DESKTOP</text><text x="917" y="216">BROWSER</text><text x="1076" y="216">MOBILE</text></g></svg>

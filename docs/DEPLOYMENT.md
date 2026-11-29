@@ -28,7 +28,7 @@ Open the packaged AquaOps application. The first screen offers **Create organiza
 
 Desktop user data contains `workspaces/local`, `workspaces/demo`, `connections.json`, and a small `workspace.log`. Each database has its own attachment directory and integration key. Keep this directory when replacing the application bundle. Quit AquaOps before copying or restoring the complete directory. For application removal, remove the bundle. Retain or archive its data separately according to the organization’s policy.
 
-The bundled Clearwater evaluation database is seeded on first use. The [README](../README.md#quick-start--reference-deployments) describes how to start the Rudny reference and Clearwater datasets in a separate local or server evaluation deployment.
+The bundled Clearwater evaluation database is seeded on first use. The [README](../README.md#run-locally) describes how to start the Rudny reference and Clearwater datasets in a separate local or server evaluation deployment.
 
 ### 2. Browser-Accessible Dispatcher Workspace (`npm run dispatch`)
 The existing Vite/Vanilla JS frontend builds into `dist-workspace` (`npm run build:dispatch`) and is served directly by `server/workspace.js` alongside the REST API (`/api/*`). Dispatchers, supervisors, and administrators can operate AquaOps from any modern desktop browser over HTTPS without installing the Electron binary, while retaining the main dispatcher and administration modules (Dispatch Desk, GIS Workstation, Communication Center, Shifts, Assets/PM, Analytics, and Admin Console).

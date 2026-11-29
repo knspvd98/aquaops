@@ -1,114 +1,79 @@
-# AquaOps · Water Utility Operations Platform
+<img src="docs/assets/header.svg" width="100%" alt="AquaOps — water and wastewater operations. Dispatch, coordinate, restore.">
 
-AquaOps is a universal, multi-organization operations platform for municipal and private water supply and wastewater utilities. It combines a bilingual (**EN** default / **RU**, extensible locale registry) Electron desktop and browser-accessible dispatcher workstation, a universal GIS canvas supporting CSV/GeoJSON/OSM address catalogs and boundary/network layers, a pluggable omnichannel Communication Center (Phone, Mobile App, optional Telegram/Email/External CRM/Webhooks), hardened shift management & handover, CMMS work orders & full preventive maintenance lifecycle, a resident & field-crew mobile application, a modular Express REST API, and versioned SQLite persistence (`v1`–`v20`).
+<p align="center">
+  <img src="https://img.shields.io/badge/Electron-245c70?style=flat-square&amp;logo=electron&amp;logoColor=white" alt="Electron desktop">
+  <img src="https://img.shields.io/badge/Node.js-3c6748?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js API">
+  <img src="https://img.shields.io/badge/SQLite-315775?style=flat-square&amp;logo=sqlite&amp;logoColor=white" alt="SQLite">
+  <img src="https://img.shields.io/badge/React_Native-24667a?style=flat-square&amp;logo=react&amp;logoColor=white" alt="React Native mobile">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-687a87?style=flat-square" alt="MIT License"></a>
+</p>
 
-**Rudny, Kazakhstan** is included as a comprehensive reference demonstration environment (`server/scripts/seed-rudny-demo.js`), alongside a second fictional multi-city utility demo (**Clearwater Basin Water Authority**, `server/scripts/seed-clearwater-demo.js`) for testing two different regional configurations on the same server.
+<p align="center"><a href="#operations">Operations</a> · <a href="#desktop-browser-and-mobile">Platforms</a> · <a href="#run-locally">Quick start</a> · <a href="docs/DEPLOYMENT.md">Deployment</a> · <a href="docs/API.md">API reference</a></p>
 
-![Clearwater dispatch desk with the selected address, open work queue and service map](docs/assets/dispatch-desk.png)
+AquaOps is a dispatch and field-work platform for water and wastewater utilities. Staff can inspect an address, coordinate an incident, assign a crew and track service restoration. Desktop, browser and mobile clients connect to an organization-scoped REST API.
 
-The screenshots follow a synthetic service interruption in Clearwater. A dispatcher checks a caller’s address, a coordinator restores individual buildings, and a supervisor reviews the crew’s completion evidence. The Rudny example retains its imported geographic names. [Design acceptance and screenshot comparisons](docs/DESIGN_ACCEPTANCE.md) · [Release verification](docs/RELEASE_READINESS.md)
+[![Dispatch desk with an open work queue, service map and address-specific outage guidance](docs/assets/dispatch-desk.png)](docs/assets/dispatch-desk.png)
 
-## Core operational capabilities
+<sub>Clearwater Basin Water Authority is fictional. The screenshots use synthetic operational records. Real place names in the Rudny reference dataset come from OpenStreetMap.</sub>
 
-### 1. Dispatcher Workspace, Address Lookup & Work Orders
-- **360° address lookup** finds live outages, ETA, water-tanker notices, active work orders, incidents, nearby assets, and service accounts — with a 1-click **Log enquiry on outage (no duplicate WO)** action so dispatchers do not flood crews with duplicate tickets during known shutdowns.
-- **Water Supply (ХВС) & Sewer (Водоотведение) queues**: separate operational filtering, configurable category/SLA rules (`organization_categories`), automatic SLA `dueAt` calculation, multi-signal duplicate/related-incident detection, and global `Cmd/Ctrl+K` command search.
-- **Full CMMS Work Order model**: work types (`emergency_repair`, `planned_repair`, `preventive`, `inspection`, `valve_operation`, `replacement`), responsible master, planned/actual timestamps, hold reasons, equipment required, field observations, checklists, supervisory Approve/Rework review, 1-click follow-up task creation, and bulk crew dispatch.
-- **Bilingual RU / EN interface**: English is the default. The workspace menu switches the interface language. Organization terminology and imported place names retain their own configuration. Russian coverage and outstanding gaps are recorded in the release report.
+## Operations
 
-![Russian incident command screen with original Rudny addresses](docs/assets/incident-rudny-ru.png)
+- **Address-first dispatch.** Look up service status, related reports and open work before creating an order. Record an enquiry against an existing outage to avoid duplicate crew tasks.
+- **Crew execution and review.** Assign work using duty, skills and workload; follow checklists, materials, field observations and completion evidence through supervisory approval or rework.
+- **Incidents and restoration.** Link work orders and interruptions, restore individual buildings and retain the incident timeline. Closure checks account for remaining work and unrestored addresses.
+- **Communication and handover.** Keep resident replies separate from staff-only notes. Link conversations to work or outages and hand over outstanding cases with a recorded shift snapshot.
+- **Assets and maintenance.** Track infrastructure history, recurring maintenance schedules and due work orders. Reporting supports drilldown to source records and CSV/JSON export.
+- **Organization configuration.** Set service areas, categories, SLA calendars, workflow templates, roles and communication providers. Import CSV/GeoJSON geographic data with source and license metadata.
 
-### 2. Operational GIS Workstation
+<table>
+<tr>
+<td width="50%"><a href="docs/assets/incident-workspace.png"><img src="docs/assets/incident-workspace.png" alt="Incident workspace with per-building restoration and linked operational records."></a><br><b>Incident coordination</b><br><sub>Affected addresses, restoration progress and the work still open.</sub></td>
+<td width="50%"><a href="docs/assets/gis-workstation.png"><img src="docs/assets/gis-workstation.png" alt="GIS workstation showing operational layers and outage boundary tools."></a><br><b>Operational GIS</b><br><sub>Address catalogs, operational layers, outage footprints and distance tools.</sub></td>
+</tr>
+<tr>
+<td><a href="docs/assets/comm-center.png"><img src="docs/assets/comm-center.png" alt="Conversation center with a resident message, staff note and linked outage."></a><br><b>Communication center</b><br><sub>Resident conversations and internal operational notes.</sub></td>
+<td><a href="docs/assets/shifts-handover.png"><img src="docs/assets/shifts-handover.png" alt="Shift workspace with briefing, active cases and handover information."></a><br><b>Shift handover</b><br><sub>Unresolved work, briefing links and incoming dispatcher acknowledgement.</sub></td>
+</tr>
+</table>
 
-![Clearwater GIS with operational layers and tools for distance and outage boundaries](docs/assets/gis-workstation.png)
+## Desktop, browser and mobile
 
-- Import your own CSV or GeoJSON data in Administration. Preview validation results before importing, and record the source and license for each dataset.
-- Optional Rudny OpenStreetMap building catalog (`server/gis/rudny-catalog.json`: **3,121 real buildings across 85+ microdistricts and 160 streets**, ODbL 1.0 attribution).
-- Toggleable operational layers (orders, outages, crews, assets, and the organization’s addresses), district filtering, **Draw Shutoff Polygon** (selects buildings inside the drawn polygon and pre-fills the Outage modal), interactive **Distance Measure** tool, and organization-specific saved map views.
+| Client | Role and capabilities |
+| :--- | :--- |
+| **Desktop · Electron** | Dispatch, GIS, incidents, crews, maintenance, communications and reporting. First launch offers a local utility, an isolated Clearwater demo or connection to a shared server. |
+| **Browser · Vite + JavaScript** | The dispatcher workspace and REST API are served together. Staff can use the shared deployment from a desktop browser. |
+| **Mobile · Expo / React Native** | Residents submit reports, attach photos, view outages and message dispatch. Field crews receive assignments, complete checklists and submit work for review. Per-user offline queues retain pending updates and surface revision conflicts. Crew location sharing is opt-in and shift-scoped. |
 
-### 3. Omnichannel Communication Center & Telegram Bot Adapter
+<p align="center"><a href="docs/assets/mobile-roles.jpg"><img src="docs/assets/mobile-roles.jpg" width="620" alt="Resident service updates and a crew checklist with field observations in the iOS simulator."></a></p>
+<p align="center"><sub>Existing iOS simulator captures: resident service status and crew completion evidence.</sub></p>
 
-![Clearwater conversation about drinking water, with a private operational note and the linked interruption](docs/assets/comm-center.png)
+## Technical design
 
-- Built-in Telegram Bot API adapter (`server/domains/telegram.js`) supporting `disabled`, `demo`, `polling`, and secret-verified `webhook` modes with `external_update_id` deduplication.
-- 3-column omnichannel console unifying Telegram, mobile, and phone threads with customer-facing replies and separately composed, staff-only notes, plus 1-click **Create Request** and **Link to Outage & Send ETA**.
+The Express API separates work orders, incidents, outages, crews, assets, communication and administration into domain modules. Organization membership and role checks scope access to operational records. Revision checks reject conflicting updates with HTTP 409 so clients can reconcile changes.
 
-### 4. Incident Coordination, Service Restoration & Shift Handovers
+SQLite uses WAL mode, foreign keys, forward-only migrations and online backups. The desktop can run its own private loopback worker; a shared server connects browser, desktop and mobile users. The current storage model targets single-server pilot deployments.
 
-![AquaOps Incident Workspace — lifecycle state machine, per-address restoration, linked assets, and timeline](docs/assets/incident-workspace.png)
+Telegram supports demo, polling and webhook modes. Email and external CRM channels use the documented [SMTP/HTTP relay](docs/INTEGRATIONS.md); live delivery requires organization-owned accounts and configuration.
 
-![AquaOps Shift Management & Handover — active shift metrics, auto-compiled operational snapshot, acknowledgement, and CSV/JSON export](docs/assets/shifts-handover.png)
+## Run locally
 
-- **Backend-enforced incident state machine**: `reported → verified → assigned → in_progress ↔ awaiting_resources → resolved → closed → reopened` (plus `cancelled`), rejecting `resolved`/`closed` with HTTP `409` while unrestored outage addresses or open linked work orders remain.
-- **Outage lifecycle & public-safe feed**: emergency and planned outages, per-address partial restoration progress, water-tanker notices, resident enquiries (`POST /api/outages/:id/enquiries`), and public-safe outage feed (`GET /api/public/outages/:slug` with zero internal IDs).
-- **Shift Management & Handover**: shift-level lifecycle (`shifts`, `shift_handovers`) with a current shift briefing, linked operational records and a recorded snapshot (active emergencies, outages, overdue work orders, unread communications), incoming dispatcher acknowledgement, and CSV/JSON export.
-
-### 5. Infrastructure Assets, Preventive Maintenance & Operational Intelligence
-
-![AquaOps Assets & Preventive Maintenance — technical specs, asset history, and due PM schedule work-order generation](docs/assets/assets-pm.png)
-
-![AquaOps Operational Intelligence — metric formulas, period-over-period deltas, click-to-drill-down records, and CSV/JSON export](docs/assets/analytics-reporting.png)
-
-- **Assets & Preventive Maintenance (PM)**: category-specific technical specs, linked incident/work-order history, recurring PM schedules (`asset_pm_schedules`), and 1-click **Generate due PM work orders** (creates preventive work orders with checklists and advances `next_due_at`).
-- **Operational Intelligence**: live database metrics with explicit formula/exclusion definitions (`metricDefinitions`), `previousPeriod` deltas, communication response stats, interactive click-to-drill-down record drawers (`/api/analytics/drilldown`), and filtered CSV/JSON exports.
-- **Administration Console**: manage users, roles, field crews (shift-scoped opt-in GPS only — dispatcher GPS sharing removed), Rudny OSM catalog import, Telegram Bot configuration, Water/Sewer categories & SLA rules, Audit Log explorer, and host-managed SQLite backups. Single-organization installations can enable an administrator download.
-
-![Clearwater administration with organization and region selected](docs/assets/admin-console.png)
-
-### 6. Resident & Field-Crew Mobile App (`mobile/`)
-- **Resident experience** uses organization-specific outages with active-outage pre-report warning and 1-click **Log enquiry on this outage (avoid duplicate)**, Water & Sewer report categories, offline report queue, photo uploads, and direct messaging.
-- **Field-crew experience**: `All` / `Urgent / High` / `In Progress` job filters, ordered status workflow, checklists, CMMS fields (`fieldObservations`, `holdReason`, `followUpRequired`), materials/resolution capture, opt-in shift-scoped GPS sharing, per-user isolated offline queues, and durable HTTP `409` conflict reconciliation UI (`SyncQueueModal`).
-
-![Clearwater resident service status and crew job details in the iOS simulator](docs/assets/design-review/native-roles.jpg)
-
-## Architecture
-
-```mermaid
-flowchart LR
-  Desktop["Dispatcher Desktop"] -->|Private loopback| Local["Embedded API + isolated local or demo storage"]
-  Desktop -->|HTTPS| API["Shared Express API"]
-  Browser["Browser dispatcher"] -->|Same origin| API
-  Mobile["Resident & Crew Mobile (Expo)"] -->|HTTPS + Bearer Session| API
-  Telegram["Telegram bot"] --> API
-  Relay["SMTP / HTTP relay"] <--> API
-  API --> Domains["Domain Modules: Work Orders (CMMS), Incidents, Outages, Crews, Assets/PM, Comms, Shifts, Categories, Analytics, GIS"]
-  Domains --> Policy["Tenant Isolation + RBAC + Mandatory Optimistic Concurrency"]
-  Policy --> DB[("SQLite (WAL, FK ON, Forward-Only Migrations v1-v20)")]
-  API --> Push["Expo Push Service"]
-  GIS["Universal GIS Datasets (CSV / GeoJSON / OSM / Manual)"] --> API
-```
-
-Backend domain boundaries are decomposed under `server/domains/` (`auth`, `admin`, `territories`, `comm-providers`, `work-orders`, `incidents`, `outages`, `crews`, `assets`, `service-accounts`, `messaging`, `telegram`, `shifts`, `categories`, `notifications`, `analytics`, `duplicate-detection`) and `server/gis/` (`address-match`, `universal-import`, `routes`, `import_addresses.py`) with a thin composition root in [server/app.js](server/app.js).
-
-SQLite (WAL mode, strict `foreign_keys = ON`, forward-only migrations `v1`–`v20`, consistent online backups) is suited for single-utility and single-server multi-organization pilot deployments running behind the standalone API process. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md), and [docs/MOBILE_DEVICE_QA.md](docs/MOBILE_DEVICE_QA.md) for deployment topologies, physical mobile device QA, and the PostgreSQL scaling path.
-
-The [design notes](docs/PRODUCT_DESIGN.md) document the operational references and interface decisions. The [portfolio walkthrough](docs/PORTFOLIO_WALKTHROUGH.md) provides a repeatable demonstration using both evaluation deployments.
-
-## Quick start & reference deployments
-
-### Open the desktop application
-
-Open the AquaOps macOS ARM64 development package. On the first screen you can create a local utility, open the isolated Clearwater demo, or connect to an existing AquaOps server. See the [deployment guide](docs/DEPLOYMENT.md) for installation data, remote connections, Compose, backups and upgrades.
-
-![AquaOps first launch with local, evaluation and remote options](docs/assets/first-launch.png)
-
-### Prerequisites
-- Node.js **22.14+** for desktop, API, and Expo CLI
-- npm **10+**
-- Python 3 (for custom GIS address CSV import)
-
-### Run the unified dispatch workspace (browser + API)
+Use **Node.js 22.14+** and **npm 10+**. Python 3 is needed for the optional command-line address importer. The current development source is [PR #7](https://github.com/knspvd98/aquaops/pull/7).
 
 ```bash
-npm install
-npm --prefix server install
+git clone --branch feat/final-product-engineering https://github.com/knspvd98/aquaops.git
+cd aquaops
+npm ci
+npm --prefix server ci
 cp .env.example .env
 npm run dispatch
 ```
 
-Open the browser workspace at `http://127.0.0.1:8790` and select **Create organization workspace**. Open **Regional configuration** to enter the service area, map center, timezone, currency, measurement system, and address convention. Use **Administration** to import data, add territories and categories, configure integrations, and provision staff.
+Open [localhost:8790](http://127.0.0.1:8790) and select **Create organization workspace**. Configure the service area, regional settings, categories and staff in Administration. For the Electron development client, stop that process and run `npm run dev`.
 
-For the optional reference deployments, run the seeders against a dedicated evaluation database before starting the workspace. Rudny uses KZT, metric units, and Asia/Qostanay. Fictional Clearwater uses USD, imperial units, and America/Los_Angeles.
+<details>
+<summary><b>Optional reference datasets</b></summary>
+
+Use a dedicated disposable workspace. Rudny combines OpenStreetMap addresses with synthetic operational scenarios; Clearwater is a fictional multi-city utility. Seed accounts use demonstration credentials and must stay isolated from production.
 
 ```bash
 mkdir -p .aquaops-demo
@@ -117,63 +82,31 @@ node server/scripts/seed-clearwater-demo.js .aquaops-demo/dispatch.sqlite
 AQUAOPS_WORKSPACE_DIR=.aquaops-demo npm run dispatch
 ```
 
-Or run the separate development stack (API + Vite + Electron):
+</details>
 
-```bash
-npm run dev
-```
-
-For scripted CSV imports, the Python importer accepts the documented address catalog format:
-
-```bash
-python3 server/gis/import_addresses.py ~/.aquaops/dispatch.sqlite <org-slug> tests/fixtures/districts.csv --strict
-```
-
-See [docs/address-import.md](docs/address-import.md) for the full GIS import specification.
-
-### Provision staff & crew accounts (CLI)
-
-```bash
-npm run user:create -- dispatcher@example.com dispatcher "Operations Dispatcher"
-npm run user:create -- crew@example.com crew "Crew Lead" --crew=crew-central
-```
-
-### Run the mobile app
+<details>
+<summary><b>Mobile development client</b></summary>
 
 ```bash
 cd mobile
-npm install
+npm ci
 cp .env.example .env
 npm start
 ```
 
-### Platform operations & online backup
+Set `EXPO_PUBLIC_API_URL` to the running API address reachable from the device. A phone cannot reach the computer through `127.0.0.1`. Configure the organization slug and follow the [client connection guide](docs/DEPLOYMENT.md#4-connecting-clients-to-a-shared-deployment).
 
-```bash
-npm run organization:manage -- list
-npm run organization:manage -- update rudny-vodokanal --status=suspended
-npm run database:backup -- /secure/backups/aquaops-backup.db
-```
+</details>
 
-## Verification & quality checks
+## Deployment and documentation
 
-```bash
-npm run check                                       # ESLint, automated API/domain/acceptance tests, and Vite production build
-npm run test:desk                                   # Playwright lifecycle, first-run tenant switching, and conflict recovery
-npm run pack                                        # Unpacked Electron desktop app bundle (host OS)
-cd mobile && npm run doctor && ./node_modules/.bin/expo export --platform all
-```
+- [Deployment and configuration](docs/DEPLOYMENT.md) — local desktop, shared server, Docker Compose, backups and upgrades.
+- [API reference](docs/API.md) · [Communication relay](docs/INTEGRATIONS.md) · [Address import](docs/address-import.md).
+- [Product design](docs/PRODUCT_DESIGN.md) · [Mobile device checks](docs/MOBILE_DEVICE_QA.md).
+- [Evaluation scope and known limitations](docs/RELEASE_READINESS.md) · [Security policy](SECURITY.md).
 
-See [docs/API.md](docs/API.md) for the full endpoint reference and [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) for verified status and known deployment prerequisites.
+The macOS evaluation package is unsigned and unnotarized. Physical-device acceptance, Windows execution, remaining Russian strings and organization-owned live integrations still need verification. See the linked release notes before deployment.
 
-## Security model
+## License and geographic attribution
 
-- **Electron hardening**: `contextIsolation: true`, renderer sandboxing, `nodeIntegration: false`, restrictive CSP, blocked external navigation, and `safeStorage`-encrypted draft IPC rejecting plaintext Linux `basic_text` downgrade.
-- **Authentication**: `scrypt` password hashing, random 256-bit session tokens stored only as SHA-256 hashes, mandatory one-time password rotation, rate-limited auth endpoints, and per-user isolated mobile offline queues.
-- **Tenant & role enforcement**: authenticated organization membership scopes operational records and tenant API access; role allow-lists enforce resident, crew, dispatcher, supervisor, and admin capabilities; non-crew GPS submission is rejected (`403`); attachments validate magic bytes (`JPEG`, `PNG`, `WebP`, `PDF`) and size limits; internal notes and operational GPS coordinates are never exposed to residents or public outage feeds.
-
-Read [SECURITY.md](SECURITY.md) before internet-facing deployment.
-
-## License
-
-MIT. See [LICENSE](LICENSE). External map tiles and the bundled Rudny OpenStreetMap address catalog (`© OpenStreetMap contributors`, ODbL 1.0) retain their own licenses and attribution requirements.
+Code is covered by the [MIT License](LICENSE). Basemaps and the bundled Rudny address catalog contain **© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)** data under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). External map tiles and geographic services retain their own terms. The reference scenarios do not establish affiliation with a utility or access to its customer records.
