@@ -16,12 +16,13 @@
     "database:backup": "npm --prefix server run database:backup --",
     "build": "vite build",
     "check": "npm run lint && npm run test && npm run build",
-    "lint": "eslint src server mobile tests vite.config.mjs",
+    "lint": "eslint src server mobile tests scripts vite.config.mjs",
     "test": "node --test tests/*.test.*",
-    "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder",
+    "prepare:desktop": "node scripts/prepare-desktop.cjs",
+    "pack": "npm run prepare:desktop && cross-env VITE_ENABLE_DEMO=false npm run build && electron-builder --dir",
+    "dist": "npm run prepare:desktop && cross-env VITE_ENABLE_DEMO=false npm run build && electron-builder",
     "dispatch": "npm run build:dispatch && node server/workspace.js",
-    "test:desk": "npm run build && npm run build:dispatch && node --test tests/e2e/dispatch.cjs tests/e2e/workspace.cjs",
+    "test:desk": "npm run build && npm run build:dispatch && node --test tests/e2e/dispatch.cjs tests/e2e/workspace.cjs tests/e2e/roles-and-recovery.cjs",
     "build:dispatch": "cross-env VITE_ENABLE_DEMO=false VITE_API_URL=/ vite build --outDir dist-workspace"
   },
   "dependencies": {
@@ -50,6 +51,10 @@
       "src/main/**/*",
       "package.json"
     ],
+    "extraResources": [
+      { "from": ".desktop-runtime/server", "to": "server" },
+      { "from": ".desktop-runtime/server/node_modules", "to": "server/node_modules", "filter": ["**/*", "!.aquaops-runtime"] }
+    ],
     "directories": {
       "output": "release"
     },
@@ -70,6 +75,6 @@
     }
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.14.0"
   }
 }

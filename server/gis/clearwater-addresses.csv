@@ -1,0 +1,11 @@
+external_id,address,street,house_number,district,city,postal_code,country_code,lat,lng
+cw-addr-1,1420 Harbor Way,Harbor Way,1420,Northbay Harbor,Northbay,97365,US,44.63520,-123.14610
+cw-addr-2,1422 Harbor Way,Harbor Way,1422,Northbay Harbor,Northbay,97365,US,44.63550,-123.14560
+cw-addr-3,1424 Harbor Way,Harbor Way,1424,Northbay Harbor,Northbay,97365,US,44.63580,-123.14510
+cw-addr-4,42 Oak Street,Oak Street,42,Northbay Harbor,Northbay,97365,US,44.63210,-123.14120
+cw-addr-5,420 Oak Street,Oak Street,420,Northbay Harbor,Northbay,97365,US,44.63780,-123.14190
+cw-addr-6,85 Pinecrest Blvd,Pinecrest Blvd,85,Pinecrest Valley,Pinecrest,97366,US,44.63340,-123.10250
+cw-addr-7,87 Pinecrest Blvd,Pinecrest Blvd,87,Pinecrest Valley,Pinecrest,97366,US,44.63380,-123.10180
+cw-addr-8,310 Cedar Ridge Rd,Cedar Ridge Rd,310,Cedar Ridge,Pinecrest,97366,US,44.64110,-123.09540
+cw-addr-9,312 Cedar Ridge Rd,Cedar Ridge Rd,312,Cedar Ridge,Pinecrest,97366,US,44.64150,-123.09490
+cw-addr-10,14B Mariners Cove,Mariners Cove,14B,Northbay Harbor,Northbay,97365,US,44.62950,-123.15110

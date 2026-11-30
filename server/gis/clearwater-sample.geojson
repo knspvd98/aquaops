@@ -1,0 +1,95 @@
+{
+  "type": "FeatureCollection",
+  "name": "Clearwater Basin Fictional Utility Network & Boundaries",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "cw-bound-northbay",
+      "properties": {
+        "name": "Northbay Harbor District",
+        "layer_type": "boundary",
+        "city": "Northbay",
+        "zone_code": "NB-01"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [-123.160, 44.620],
+          [-123.120, 44.620],
+          [-123.120, 44.650],
+          [-123.160, 44.650],
+          [-123.160, 44.620]
+        ]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "cw-bound-pinecrest",
+      "properties": {
+        "name": "Pinecrest Valley District",
+        "layer_type": "boundary",
+        "city": "Pinecrest",
+        "zone_code": "PC-02"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [-123.120, 44.620],
+          [-123.080, 44.620],
+          [-123.080, 44.650],
+          [-123.120, 44.650],
+          [-123.120, 44.620]
+        ]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "cw-pipe-harbor-main",
+      "properties": {
+        "name": "12-inch Ductile Iron Harbor Trunk Main",
+        "layer_type": "water_main",
+        "diameter_in": 12,
+        "material": "ductile_iron"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [-123.152, 44.634],
+          [-123.144, 44.636],
+          [-123.136, 44.638]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "cw-sewer-pinecrest",
+      "properties": {
+        "name": "18-inch Pinecrest Gravity Collector",
+        "layer_type": "sewer_line",
+        "diameter_in": 18,
+        "material": "pvc"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [-123.106, 44.631],
+          [-123.099, 44.635],
+          [-123.092, 44.639]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "cw-fac-booster-1",
+      "properties": {
+        "name": "Harbor Booster Pump Station #1",
+        "layer_type": "pump_station",
+        "capacity_gpm": 1800
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [-123.148, 44.635]
+      }
+    }
+  ]
+}

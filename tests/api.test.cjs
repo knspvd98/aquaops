@@ -7,9 +7,9 @@ const { randomUUID } = require('node:crypto');
 const { createApp } = require('../server/app');
 const { hashPassword } = require('../server/security');
 
-async function withServer(run) {
+async function withServer(run, options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aquaops-test-'));
-  const app = createApp({ databasePath: path.join(directory, 'test.db') });
+  const app = createApp({ databasePath: path.join(directory, 'test.db'), ...options });
   const server = await new Promise((resolve) => {
     const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
   });
@@ -18,7 +18,7 @@ async function withServer(run) {
     await run({ app, baseUrl });
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    app.locals.db.close();
+    await app.locals.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -117,7 +117,7 @@ test('dispatcher can publish outages and update work orders', async () => {
       })
     });
     const manuallyAssigned = await json(baseUrl, `/api/work-orders/${dispatchable.body.id}/assign-crew`, {
-      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-north' })
+      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-north', expectedRevision: dispatchable.body.revision })
     });
     assert.equal(manuallyAssigned.response.status, 200);
     assert.equal(manuallyAssigned.body.assignedCrewId, 'crew-north');
@@ -125,7 +125,7 @@ test('dispatcher can publish outages and update work orders', async () => {
     const manualAudit = await json(baseUrl, `/api/work-orders/${dispatchable.body.id}/audit`, { headers });
     assert.ok(manualAudit.body.some((event) => event.action === 'crew_dispatched'));
     const offlineAssignment = await json(baseUrl, `/api/work-orders/${dispatchable.body.id}/assign-crew`, {
-      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-south' })
+      method: 'POST', headers, body: JSON.stringify({ crewId: 'crew-south', expectedRevision: manuallyAssigned.body.revision })
     });
     assert.equal(offlineAssignment.response.status, 409);
   });
@@ -318,17 +318,19 @@ test('report chat, staff locations, and workload-aware crew assignment stay role
     assert.equal(conversation.unreadCount, 1);
     const suggestion = await json(baseUrl, `/api/work-orders/${workOrderId}/assignment-suggestion`, { headers: dispatcherHeaders });
     assert.equal(suggestion.body.recommended.crew.id, 'crew-central');
-    const assigned = await json(baseUrl, `/api/work-orders/${workOrderId}/auto-assign`, { method: 'POST', headers: dispatcherHeaders });
+    const assigned = await json(baseUrl, `/api/work-orders/${workOrderId}/auto-assign`, {
+      method: 'POST', headers: dispatcherHeaders, body: JSON.stringify({ expectedRevision: created.body.revision })
+    });
     assert.equal(assigned.body.workOrder.assignedCrewId, 'crew-central');
 
     const crewOrders = await json(baseUrl, '/api/work-orders', { headers: crewHeaders });
     assert.equal(crewOrders.body.length, 1);
     const invalidJump = await json(baseUrl, `/api/work-orders/${workOrderId}`, {
-      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'resolved' })
+      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'resolved', expectedRevision: assigned.body.workOrder.revision })
     });
     assert.equal(invalidJump.response.status, 403);
     const enRoute = await json(baseUrl, `/api/work-orders/${workOrderId}`, {
-      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'en_route' })
+      method: 'PATCH', headers: crewHeaders, body: JSON.stringify({ status: 'en_route', expectedRevision: assigned.body.workOrder.revision })
     });
     assert.equal(enRoute.response.status, 200);
 
@@ -378,12 +380,29 @@ test('organizations are onboarded independently and operational data stays tenan
     assert.equal(firstOrder.response.status, 201);
     assert.equal(secondOrder.response.status, 201);
 
+    const thread = await json(baseUrl, '/api/communications/threads', {
+      method: 'POST', headers: firstHeaders,
+      body: JSON.stringify({ participantName: 'North resident', channel: 'phone' })
+    });
+    assert.equal(thread.response.status, 201);
+    const linkOrder = (id) => json(baseUrl, '/api/communications/threads/' + thread.body.id, {
+      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ linkedWorkOrderId: id })
+    });
+    assert.equal((await linkOrder(secondOrder.body.id)).response.status, 404);
+    assert.equal((await linkOrder(firstOrder.body.id)).response.status, 200);
+
     const firstList = await json(baseUrl, '/api/work-orders', { headers: firstHeaders });
     const secondList = await json(baseUrl, '/api/work-orders', { headers: secondHeaders });
     assert.deepEqual(firstList.body.map((item) => item.id), [firstOrder.body.id]);
     assert.deepEqual(secondList.body.map((item) => item.id), [secondOrder.body.id]);
     const crossTenantOrder = await json(baseUrl, `/api/work-orders/${secondOrder.body.id}/audit`, { headers: firstHeaders });
     assert.equal(crossTenantOrder.response.status, 404);
+
+    const adminHealth = await json(baseUrl, '/api/admin/diagnostics', { headers: firstHeaders });
+    assert.equal(adminHealth.response.status, 200);
+    assert.equal(adminHealth.body.schemaVersion, 20);
+    assert.deepEqual(adminHealth.body.delivery, { queued: 0, failed: 0 });
+    assert.equal((await json(baseUrl, '/api/admin/diagnostics')).response.status, 401);
 
     const firstCrews = await json(baseUrl, '/api/crews', { headers: firstHeaders });
     const secondCrews = await json(baseUrl, '/api/crews', { headers: secondHeaders });
@@ -410,7 +429,7 @@ test('organizations are onboarded independently and operational data stays tenan
     });
     assert.equal(crossTenantCrew.response.status, 404);
     const crossTenantDispatch = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/assign-crew`, {
-      method: 'POST', headers: firstHeaders, body: JSON.stringify({ crewId: otherCrew.body.id })
+      method: 'POST', headers: firstHeaders, body: JSON.stringify({ crewId: otherCrew.body.id, expectedRevision: firstOrder.body.revision })
     });
     assert.equal(crossTenantDispatch.response.status, 404);
 
@@ -467,16 +486,16 @@ test('organizations are onboarded independently and operational data stays tenan
 
     const linkedOrder = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}`, {
       method: 'PATCH', headers: firstHeaders,
-      body: JSON.stringify({ assetId: firstAsset.body.id, serviceAccountId: firstServiceAccount.body.id })
+      body: JSON.stringify({ assetId: firstAsset.body.id, serviceAccountId: firstServiceAccount.body.id, expectedRevision: firstOrder.body.revision })
     });
     assert.equal(linkedOrder.body.assetId, firstAsset.body.id);
     assert.equal(linkedOrder.body.serviceAccountId, firstServiceAccount.body.id);
     const crossTenantLink = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}`, {
-      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ assetId: secondAsset.body.id })
+      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ assetId: secondAsset.body.id, expectedRevision: linkedOrder.body.revision })
     });
     assert.equal(crossTenantLink.response.status, 400);
     const crossTenantAccountLink = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}`, {
-      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ serviceAccountId: secondServiceAccount.body.id })
+      method: 'PATCH', headers: firstHeaders, body: JSON.stringify({ serviceAccountId: secondServiceAccount.body.id, expectedRevision: linkedOrder.body.revision })
     });
     assert.equal(crossTenantAccountLink.response.status, 400);
 
@@ -521,10 +540,12 @@ test('organizations are onboarded independently and operational data stays tenan
       method: 'PUT', headers: dispatcherHeaders,
       body: JSON.stringify({ location: { lat: 51.11, lng: 71.41 }, accuracy: 15 })
     });
-    assert.equal(dispatcherLocation.response.status, 200);
+    assert.equal(dispatcherLocation.response.status, 403);
     const dispatcherSuggestion = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/dispatcher-suggestion`, { headers: firstHeaders });
     assert.equal(dispatcherSuggestion.body.recommended.user.id, northDispatcher.body.user.id);
-    const routed = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/auto-route`, { method: 'POST', headers: firstHeaders });
+    const routed = await json(baseUrl, `/api/work-orders/${firstOrder.body.id}/auto-route`, {
+      method: 'POST', headers: firstHeaders, body: JSON.stringify({ expectedRevision: linkedOrder.body.revision })
+    });
     assert.equal(routed.body.workOrder.assignedDispatcherId, northDispatcher.body.user.id);
     const northDispatchers = await json(baseUrl, '/api/dispatchers', { headers: firstHeaders });
     const southDispatchers = await json(baseUrl, '/api/dispatchers', { headers: secondHeaders });
@@ -544,7 +565,7 @@ test('organizations are onboarded independently and operational data stays tenan
     assert.equal(firstUsers.body.length, 3);
     assert.ok(firstUsers.body.every((user) => user.organizationId === first.body.organization.id));
     assert.ok(secondUsers.body.every((user) => user.organizationId === second.body.organization.id));
-  });
+  }, { organizationSignup: 'open' });
 });
 
 test('district import, forward and reverse lookup are scoped to dispatcher organization', async () => {
@@ -565,7 +586,7 @@ test('district import, forward and reverse lookup are scoped to dispatcher organ
     assert.throws(() => importFile(bad));
     db.prepare('INSERT INTO organizations VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       'org-other', 'Other utility', 'other-utility', 'active', 'trial', stamp, stamp);
-    db.prepare("INSERT INTO gis_addresses VALUES ('org-other','Other address','District','учебная улица 4','district',52.971,63.117)").run();
+    db.prepare("INSERT INTO gis_addresses (organization_id, address, district, address_key, district_key, lat, lng) VALUES ('org-other','Other address','District','учебная улица 4','district',52.971,63.117)").run();
     db.prepare(`INSERT INTO users (id,email,password_hash,display_name,role,created_at,updated_at)
       VALUES (?, ?, ?, ?, 'dispatcher', ?, ?)`).run(randomUUID(), 'gis@example.test', hashPassword('Dispatcher-test-pass!'), 'GIS Dispatcher', stamp, stamp);
     const login = await json(baseUrl, '/api/auth/login', { method: 'POST',
@@ -582,4 +603,23 @@ test('district import, forward and reverse lookup are scoped to dispatcher organ
     assert.equal((await json(baseUrl, '/api/gis/nearest?lat=0&lng=0', {headers})).body, null);
     assert.equal((await json(baseUrl, '/api/gis/nearest?lat=&lng=0', {headers})).response.status, 400);
   });
+});
+
+test('a fresh deployment only accepts its first organization unless the host opts in', async () => {
+  await withServer(async ({ app, baseUrl }) => {
+    const getStatus = async () => (await json(baseUrl, '/api/onboarding/status')).body.allowed;
+    const onboard = (slug) => json(baseUrl, '/api/onboarding/organizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationName: slug, organizationSlug: slug, displayName: 'First operator',
+        email: 'admin@' + slug + '.example', password: 'Organization-admin-pass!'
+      })
+    });
+    assert.equal(await getStatus(), true);
+    const attempts = await Promise.all([onboard('first-water'), onboard('second-water')]);
+    assert.deepEqual(attempts.map(({ response }) => response.status).sort(), [201, 403]);
+    assert.equal(app.locals.db.prepare('SELECT COUNT(*) AS count FROM users').get().count, 1);
+    assert.equal(await getStatus(), false);
+    assert.equal((await onboard('third-water')).response.status, 403);
+  }, { organizationSignup: 'first' });
 });
