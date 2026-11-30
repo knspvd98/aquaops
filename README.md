@@ -14,7 +14,7 @@ AquaOps is a dispatch and field-work platform for water and wastewater utilities
 
 AquaOps began as my diploma project, focused on water utility dispatch in Rudny, Kazakhstan. I continued developing it beyond the original academic scope into the configurable desktop, browser and mobile platform documented here.
 
-[![Dispatch desk with an open work queue, service map and address-specific outage guidance](docs/assets/dispatch-desk.png)](docs/assets/dispatch-desk.png)
+[![AquaOps web dispatch workspace with an open work queue, service map and selected record](docs/assets/dispatch-web.png)](docs/assets/dispatch-web.png)
 
 <sub>Clearwater Basin Water Authority is fictional. The screenshots use synthetic operational records. Real place names in the Rudny reference dataset come from OpenStreetMap.</sub>
 
@@ -46,8 +46,11 @@ AquaOps began as my diploma project, focused on water utility dispatch in Rudny,
 | **Browser · Vite + JavaScript** | The dispatcher workspace and REST API are served together. Staff can use the shared deployment from a desktop browser. |
 | **Mobile · Expo / React Native** | Residents submit reports, attach photos, view outages and message dispatch. Field crews receive assignments, complete checklists and submit work for review. Per-user offline queues retain pending updates and surface revision conflicts. Crew location sharing is opt-in and shift-scoped. |
 
-<p align="center"><a href="docs/assets/mobile-roles.jpg"><img src="docs/assets/mobile-roles.jpg" width="620" alt="Resident service updates and a crew checklist with field observations in the iOS simulator."></a></p>
-<p align="center"><sub>Existing iOS simulator captures: resident service status and crew completion evidence.</sub></p>
+<p align="center">
+  <a href="docs/assets/resident-mobile-ios-simulator.png"><img src="docs/assets/resident-mobile-ios-simulator.png" width="280" alt="AquaOps resident mobile home showing service updates and issue reporting."></a>
+  <a href="docs/assets/crew-mobile-ios-simulator.png"><img src="docs/assets/crew-mobile-ios-simulator.png" width="280" alt="AquaOps field crew mobile assignments showing an active work order."></a>
+</p>
+<p align="center"><sub>Resident and field-crew screens captured in the iOS Simulator.</sub></p>
 
 ## Technical design
 
