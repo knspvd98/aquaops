@@ -109,9 +109,3 @@ Set `EXPO_PUBLIC_API_URL` to the running API address reachable from the device. 
 - [API reference](docs/API.md) · [Communication relay](docs/INTEGRATIONS.md) · [Address import](docs/address-import.md).
 - [Product design](docs/PRODUCT_DESIGN.md) · [Mobile device checks](docs/MOBILE_DEVICE_QA.md).
 - [Evaluation scope and known limitations](docs/RELEASE_READINESS.md) · [Security policy](SECURITY.md).
-
-The macOS evaluation package is unsigned and unnotarized. Physical-device acceptance, Windows execution, remaining Russian strings and organization-owned live integrations still need verification. See the linked release notes before deployment.
-
-## License and geographic attribution
-
-Code is covered by the [MIT License](LICENSE). Basemaps and the bundled Rudny address catalog contain **© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)** data under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). External map tiles and geographic services retain their own terms. The reference scenarios do not establish affiliation with a utility or access to its customer records.
