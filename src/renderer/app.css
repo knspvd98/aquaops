@@ -62,37 +62,13 @@ a:hover { text-decoration: underline; }
 }
 
 .brand__mark {
-  position: relative;
+  display: block;
   width: 28px;
   height: 28px;
   flex: 0 0 28px;
   border-radius: 9px;
-  background: var(--accent);
-  overflow: hidden;
+  object-fit: cover;
 }
-.brand__mark::before {
-  content: '';
-  position: absolute;
-  top: -8px;
-  left: 7px;
-  width: 14px;
-  height: 20px;
-  border-radius: 50% 50% 55% 55%;
-  background: rgba(255, 255, 255, 0.94);
-  transform: rotate(45deg);
-}
-.brand__mark i {
-  position: absolute;
-  right: -3px;
-  bottom: 7px;
-  width: 22px;
-  height: 6px;
-  border: 2px solid rgba(255, 255, 255, 0.88);
-  border-color: rgba(255, 255, 255, 0.88) transparent transparent transparent;
-  border-radius: 50%;
-  transform: rotate(-8deg);
-}
-.brand__mark i + i { right: 6px; bottom: 2px; opacity: 0.55; }
 
 .brand strong { display: block; font-size: 16px; font-weight: 700; color: var(--text); letter-spacing: -0.02em; }
 .brand__text { min-width: 0; }

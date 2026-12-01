@@ -1,6 +1,7 @@
 import { filterMenu, mountFilterMenus } from './filter-menu.js';
 import './app.css';
 import './dispatch-desk.css';
+import brandIconUrl from './assets/aquaops-brand-icon.png';
 import { formatQuantity, localDateTime, localDateTimeToIso, quantityEditor } from '../../server/lib/regional.mjs';
 import { mountWorkspaceTabs } from './workspace-tabs.js';
 import { iconSvg } from './icons.js';
@@ -185,7 +186,7 @@ function mountShell() {
       <aside class="sidebar">
         <div class="brand">
           <div class="brand__identity">
-            <span class="brand__mark" aria-hidden="true"><i></i><i></i></span>
+            <img class="brand__mark" src="${brandIconUrl}" alt="" />
             <div class="brand__text"><strong>AquaOps</strong><small data-i18n="brand.subtitle">Utility operations</small></div>
           </div>
           <button type="button" class="rail-toggle" id="rail-toggle" aria-label="Collapse navigation rail" title="Toggle navigation rail">${iconSvg('collapse', 15)}</button>
@@ -590,7 +591,7 @@ function mountShell() {
     </div>
 
     <section class="auth-gate" id="auth-gate" hidden aria-labelledby="auth-gate-title">
-      <div class="auth-gate__brand"><span class="brand__mark" aria-hidden="true"><i></i><i></i></span><strong>AquaOps</strong></div>
+      <div class="auth-gate__brand"><img class="brand__mark" src="${brandIconUrl}" alt="" /><strong>AquaOps</strong></div>
       <form class="auth-card" id="login-page-form">
         <div><h1 id="auth-gate-title" data-i18n="connection.signIn">Sign in to AquaOps</h1><p data-sign-in-description data-i18n="connection.signInHelp">Use the account issued by your utility.</p></div>
         <label class="field auth-sign-in-field"><span data-i18n="auth.email">Email</span><input name="email" type="email" autocomplete="username" required /></label>

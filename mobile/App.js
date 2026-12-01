@@ -175,10 +175,7 @@ function isNetworkFailure(error) {
 function Brand({ compact = false, caption = tr("Water Utility Operations") }) {
   return (
     <View style={styles.brand}>
-      <View style={[styles.logo, compact && styles.logoCompact]}>
-        <View style={styles.logoDrop} />
-        <View style={styles.logoDropSmall} />
-      </View>
+      <Image source={require('./assets/aquaops-brand-icon.png')} style={[styles.logo, compact && styles.logoCompact]} accessible={false} />
       <View style={styles.brandCopy}>
         <Text style={styles.brandName}>AquaOps</Text>
         <Text style={styles.brandCaption} numberOfLines={1} accessibilityLabel={caption}>{caption}</Text>
@@ -2258,10 +2255,8 @@ const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
   brand: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: 10 },
   brandCopy: { flexShrink: 1, minWidth: 0 },
-  logo: { width: 34, height: 34, borderRadius: 10, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  logo: { width: 34, height: 34, borderRadius: 10 },
   logoCompact: { width: 30, height: 30, borderRadius: 7 },
-  logoDrop: { width: 12, height: 12, borderTopLeftRadius: 6, borderTopRightRadius: 6, borderBottomRightRadius: 6, borderBottomLeftRadius: 2, backgroundColor: colors.white, transform: [{ translateY: -2 }] },
-  logoDropSmall: { width: 16, height: 3, borderRadius: 2, backgroundColor: '#ffffffaa', marginTop: 2 },
   brandName: { fontSize: 16, fontWeight: '700', color: colors.text, letterSpacing: -0.3 },
   brandCaption: { fontSize: 11, color: colors.muted },
   welcome: { padding: 24, gap: 32 },

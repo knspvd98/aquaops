@@ -1,4 +1,16 @@
-# AquaOps
+<p align="center">
+  <img src="docs/assets/brand/aquaops-header.jpg" width="100%" alt="AquaOps — water utility dispatch, outages and field operations">
+</p>
+
+<p align="center">
+  <a href="#about">About</a> &nbsp;·&nbsp;
+  <a href="#key-capabilities">Capabilities</a> &nbsp;·&nbsp;
+  <a href="#architecture-and-repository-layout">Architecture</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#demo-environments">Demo workspaces</a> &nbsp;·&nbsp;
+  <a href="#configuration">Configuration</a> &nbsp;·&nbsp;
+  <a href="#documentation">Documentation</a>
+</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Electron-245c70?style=flat-square&amp;logo=electron&amp;logoColor=white" alt="Electron desktop">
@@ -7,11 +19,17 @@
   <img src="https://img.shields.io/badge/React_Native-24667a?style=flat-square&amp;logo=react&amp;logoColor=white" alt="React Native mobile">
 </p>
 
-<p align="center"><a href="#operations">Operations</a> · <a href="#desktop-browser-and-mobile">Platforms</a> · <a href="#run-locally">Quick start</a> · <a href="docs/DEPLOYMENT.md">Deployment</a> · <a href="docs/API.md">API reference</a></p>
+<p align="center">
+  <img src="docs/assets/brand/aquaops-devices.jpg" width="100%" alt="AquaOps on desktop, resident mobile and field-crew mobile">
+</p>
 
-AquaOps is a dispatch and field-work system for water and wastewater utilities. Dispatchers check service addresses, coordinate incidents, assign crews and track restoration from the desktop or browser. Residents report issues and follow service updates; crews receive assignments and record work in the mobile app.
+## About
 
-## Operations
+AquaOps is dispatch and field-work software for water and wastewater utilities. Dispatchers check addresses, coordinate incidents, assign crews and track restoration. Residents report issues and follow service updates; field crews receive work and record results on site.
+
+The desktop and browser workspaces share an organization-scoped API with resident and field-crew apps for iOS and Android.
+
+## Key capabilities
 
 - **Address-first dispatch.** Look up service status, related reports and open work before creating an order. Record an enquiry against an existing outage to avoid duplicate crew tasks.
 - **Crew execution and review.** Assign work using duty, skills and workload; follow checklists, materials, field observations and completion evidence through supervisory approval or rework.
@@ -20,21 +38,22 @@ AquaOps is a dispatch and field-work system for water and wastewater utilities. 
 - **Assets and maintenance.** Track infrastructure history, recurring maintenance schedules and due work orders. Reporting supports drilldown to source records and CSV/JSON export.
 - **Organization configuration.** Set service areas, categories, SLA calendars, workflow templates, roles and communication providers. Import CSV/GeoJSON geographic data with source and license metadata.
 
-## Desktop, browser and mobile
-
-## Screenshots
-
-![AquaOps dispatch workspace with an open work queue, map and selected record](docs/assets/dispatch-web.png)
+## Architecture and repository layout
 
 <p align="center">
-  <img src="docs/assets/resident-mobile-ios-simulator.png" width="260" alt="Resident app showing service updates and issue reporting">
-  <img src="docs/assets/crew-mobile-ios-simulator.png" width="260" alt="Field-crew app showing assigned work">
+  <img src="docs/assets/brand/aquaops-overview.jpg" width="100%" alt="AquaOps desktop and mobile clients connected to the operations API">
 </p>
-<p align="center"><sub>Resident and field-crew apps in the iOS Simulator.</sub></p>
 
-## Run locally
+| Path | Contents |
+| --- | --- |
+| `src/` | Vite browser client and Electron desktop shell |
+| `server/` | Express API, SQLite storage, GIS and operational domains |
+| `mobile/` | Expo apps for residents and field crews |
+| `docs/` | Deployment, API, integration and product guides |
 
-Requirements: **Node.js 22.14+** and **npm 10+**. Python 3 is required for the optional address-import utility.
+## Quick start
+
+Requirements: **Node.js 22.14+** and **npm 10+**.
 
 ```bash
 git clone https://github.com/knspvd98/aquaops.git
@@ -45,11 +64,11 @@ cp .env.example .env
 npm run dispatch
 ```
 
-Open [http://127.0.0.1:8790](http://127.0.0.1:8790) and create an organization workspace. To run the API, Vite and Electron development client together, use `npm run dev`.
+Open [http://127.0.0.1:8790](http://127.0.0.1:8790) and create an organization workspace. Run `npm run dev` to start the API, Vite client and Electron desktop app together.
 
-## Reference organizations
+## Demo environments
 
-Rudny and Clearwater Basin are included as configurable organization examples. Seed both into a separate workspace directory with:
+The Rudny and Clearwater Basin organization examples can be loaded into a local workspace:
 
 ```bash
 mkdir -p .aquaops-demo
@@ -58,7 +77,11 @@ node server/scripts/seed-clearwater-demo.js .aquaops-demo/dispatch.sqlite
 AQUAOPS_WORKSPACE_DIR=.aquaops-demo npm run dispatch
 ```
 
-## Mobile development
+## Configuration
+
+Set organization language, timezone, currency, measurement units, working schedule, service categories and operational policies in Administration.
+
+For mobile development:
 
 ```bash
 cd mobile
@@ -67,7 +90,7 @@ cp .env.example .env
 npm start
 ```
 
-Set `EXPO_PUBLIC_API_URL` and the organization slug in `mobile/.env`. See the [client connection guide](docs/DEPLOYMENT.md#4-connecting-clients-to-a-shared-deployment) for setup details.
+Set `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_ORGANIZATION_SLUG` and `EXPO_PUBLIC_CITY_NAME` for the displayed service area in `mobile/.env`. See the [client connection guide](docs/DEPLOYMENT.md#4-connecting-clients-to-a-shared-deployment).
 
 ## Documentation
 
