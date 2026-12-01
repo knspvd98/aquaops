@@ -1,5 +1,7 @@
 # AquaOps
 
+![AquaOps — water utility dispatch, outages and field operations](docs/assets/brand/aquaops-header.jpg)
+
 <p align="center">
   <img src="https://img.shields.io/badge/Electron-245c70?style=flat-square&amp;logo=electron&amp;logoColor=white" alt="Electron desktop">
   <img src="https://img.shields.io/badge/Node.js-3c6748?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" alt="Node.js API">
@@ -9,7 +11,7 @@
 
 <p align="center"><a href="#operations">Operations</a> · <a href="#desktop-browser-and-mobile">Platforms</a> · <a href="#run-locally">Quick start</a> · <a href="docs/DEPLOYMENT.md">Deployment</a> · <a href="docs/API.md">API reference</a></p>
 
-AquaOps is a dispatch and field-work system for water and wastewater utilities. Dispatchers check service addresses, coordinate incidents, assign crews and track restoration from the desktop or browser. Residents report issues and follow service updates; crews receive assignments and record work in the mobile app.
+AquaOps is dispatch and field-work software for water and wastewater utilities. Dispatchers check addresses, coordinate incidents, assign crews and track restoration. Residents report issues and follow service updates; field crews receive work and record results on site.
 
 ## Operations
 
@@ -20,9 +22,15 @@ AquaOps is a dispatch and field-work system for water and wastewater utilities. 
 - **Assets and maintenance.** Track infrastructure history, recurring maintenance schedules and due work orders. Reporting supports drilldown to source records and CSV/JSON export.
 - **Organization configuration.** Set service areas, categories, SLA calendars, workflow templates, roles and communication providers. Import CSV/GeoJSON geographic data with source and license metadata.
 
+## System overview
+
+![AquaOps applications connected through the operations API](docs/assets/brand/aquaops-overview.jpg)
+
 ## Desktop, browser and mobile
 
 ## Screenshots
+
+![AquaOps running on desktop, resident mobile and field-crew mobile](docs/assets/brand/aquaops-devices.jpg)
 
 ![AquaOps dispatch workspace with an open work queue, map and selected record](docs/assets/dispatch-web.png)
 

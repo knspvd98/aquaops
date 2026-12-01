@@ -3,6 +3,7 @@
     "name": "AquaOps",
     "slug": "aquaops-mobile",
     "version": "2.0.0",
+    "icon": "./assets/aquaops-mobile-icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {
@@ -19,11 +20,13 @@
         "ACCESS_FINE_LOCATION"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#f3f5f6"
+        "foregroundImage": "./assets/aquaops-mobile-icon.png",
+        "backgroundColor": "#ffffff"
       }
     },
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "favicon": "./assets/aquaops-mobile-icon.png"
     },
     "plugins": [
       [
