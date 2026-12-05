@@ -237,7 +237,7 @@ a:hover { text-decoration: underline; }
 .topbar p { margin: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .topbar p:empty { display: none; }
 
-/* Global Command Search (21st-inspired crisp bar + keycap) */
+/* Global Command Search */
 .command-search {
   position: relative;
   flex: 0 1 320px;
@@ -318,7 +318,7 @@ a:hover { text-decoration: underline; }
 
 .topbar__actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
-/* Buttons (unified 8px control radius) */
+/* Buttons */
 .button {
   min-height: 36px;
   display: inline-flex;

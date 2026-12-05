@@ -1,8 +1,3 @@
-// Hairline isometric municipal valve junction figure for empty operational states.
-// Built on Hairline geometry principles: 2:1 isometric projection, rounded prism hulls,
-// single-stroke highlight hierarchy (sil / lo / hi), static rest-pose hit testing,
-// damped spring physics, and automatic sleep when settled or offscreen.
-
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function mk(tag, attrs, parent) {
