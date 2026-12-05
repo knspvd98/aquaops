@@ -3,6 +3,7 @@ import { clearFilters, filterMenu } from './filter-menu.js';
 import { formatQuantity } from '../../server/lib/regional.mjs';
 import { appConfig } from './config.js';
 import { mountReportLog, reportLogMarkup } from './report-log.js';
+import { mountHairlineEmpty } from './hairline-empty.js';
 import {
   PRIORITIES,
   WORK_ORDER_STATUSES,
@@ -208,7 +209,13 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
   let inspectorOrderId = '';
   let addressRequest = 0;
   let addressMarker = null;
+  let disposeQueueEmpty = () => {};
   const layerState = { workOrders: true, outages: true, crews: true, assets: false };
+
+  const inspectorEmptyEl = find('empty-inspector');
+  if (inspectorEmptyEl) {
+    mountHairlineEmpty(inspectorEmptyEl, inspectorEmptyEl.textContent.trim());
+  }
 
   // Resizable panels (Queue & Inspector)
   section.querySelectorAll('.desk-resizer').forEach((handle) => {
@@ -663,9 +670,13 @@ export function mountDispatchDesk(section, { assign, edit, thread, openIncidents
         return button;
       });
       list.replaceChildren(...rows);
+      disposeQueueEmpty();
+      disposeQueueEmpty = () => {};
       if (focusedId) rows.find((row) => row.dataset.order === focusedId)?.focus({ preventScroll: true });
       if (!queue.length) {
-        list.append(el('p', open.length ? t('desk.noMatching') : t('desk.noOpen'), 'desk-empty'));
+        const emptyWrap = el('div', '', 'desk-empty');
+        list.append(emptyWrap);
+        disposeQueueEmpty = mountHairlineEmpty(emptyWrap, open.length ? t('desk.noMatching') : t('desk.noOpen'));
       }
     }
 

@@ -15,45 +15,62 @@
   --nav-muted: #596A80;
   --nav-accent: #1355CC;
 
-  --text: #202D41;
-  --muted-strong: #445267;
-  --muted: #56647B;
-  --border: #E1E7EF;
-  --border-strong: #C7D2E1;
+  --text: #1B273A;
+  --ink-inverse: #FFFFFF;
+  --muted-strong: #435166;
+  --muted: #5A687E;
+  --border: #E0E6EE;
+  --border-strong: #C5D0DF;
 
   --accent: #1355CC;
-  --accent-hover: #1046AA;
-  --accent-soft: #E9F1FF;
-  --accent-border: #C2D6FF;
+  --accent-hover: #0F46AB;
+  --accent-soft: #EAF1FF;
+  --accent-border: #BDD3FF;
 
-  --danger: #B32734;
-  --danger-soft: #FFF2F3;
-  --danger-border: #F3C7CD;
+  --danger: #B4232E;
+  --danger-soft: #FFF1F2;
+  --danger-border: #F2C4CA;
 
-  --warning: #935319;
-  --warning-soft: #FFF6E7;
-  --warning-border: #EDD5AF;
+  --warning: #925216;
+  --warning-soft: #FFF6E6;
+  --warning-border: #EBD2AA;
 
-  --success: #1A7153;
+  --success: #166B4F;
   --success-soft: #EAF6F0;
-  --success-border: #BEDDCB;
+  --success-border: #BBDCCB;
 
-  --info: #2659A6;
+  --info: #2254A0;
   --info-soft: #EAF2FF;
-  --info-border: #C8D9F2;
+  --info-border: #C4D7F4;
 
-  --radius-xs: 5px;
-  --radius-sm: 9px;
-  --radius-md: 14px;
-  --radius-lg: 20px;
+  --map-canvas: #E6ECEF;
+  --map-asset-dot: #5B6B78;
+  --map-asset-marker: #4A5C68;
+  --map-key-primary: #176B87;
+  --map-key-incident: #B42318;
+  --channel-telegram-bg: #E6F4FC;
+  --channel-telegram-border: #93D1F4;
+  --channel-telegram-ink: #0A6AA6;
+  --restored-bg: #ECFDF5;
+  --restored-border: #A7F3D0;
+  --restored-ink: #065F46;
+
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
   --radius-pill: 999px;
 
   --shadow-sm: 0 1px 2px rgba(17, 27, 46, 0.05);
-  --shadow-md: 0 8px 24px rgba(17, 27, 46, 0.09);
-  --shadow-lg: 0 24px 64px rgba(17, 27, 46, 0.18);
+  --shadow-md: 0 8px 24px rgba(17, 27, 46, 0.08);
+  --shadow-lg: 0 20px 56px rgba(17, 27, 46, 0.16);
 
-  --rail-width: 214px;
-  --topbar-height: 62px;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-base: 180ms;
+
+  --rail-width: 224px;
+  --topbar-height: 60px;
 }
 
 .app-shell.is-rail-collapsed {
