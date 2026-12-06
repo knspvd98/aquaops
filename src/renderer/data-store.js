@@ -1,5 +1,15 @@
 import { getLang } from './i18n.js';
 import { appConfig } from './config.js';
+import {
+  computePipeRisk,
+  estimateStaticPressures,
+  exportEpanetInp,
+  exportGeoJson,
+  generateStarterCityNetwork,
+  traceComplaints,
+  traceIsolation,
+  validateTopology
+} from './topology-engine.js';
 import { apiFetch, apiFetchBlob, getSessionToken } from './auth-service.js';
 import {
   demoAssets,
@@ -1827,4 +1837,98 @@ export async function retryCommProviderDelivery(channel, messageId) {
 export async function updateUserPreferences(payload) {
   if (!getSessionToken()) return payload;
   return apiFetch('/api/auth/preferences', { method: 'PATCH', body: JSON.stringify(payload) });
+}
+
+let cachedDemoTopology = null;
+function ensureDemoTopology() {
+  if (!cachedDemoTopology) {
+    cachedDemoTopology = generateStarterCityNetwork({
+      centerLat: appConfig.city.center[0],
+      centerLng: appConfig.city.center[1],
+      cityName: appConfig.city.name || 'City'
+    });
+  }
+  const zones = cachedDemoTopology.zones || [];
+  const rawNodes = cachedDemoTopology.nodes || [];
+  const rawPipes = cachedDemoTopology.pipes || [];
+  const accounts = (demoState.serviceAccounts || []).map((acc, idx) => {
+    const taps = rawNodes.filter((n) => n.type === 'service_tap');
+    return acc.serviceNodeId || !taps.length ? acc : { ...acc, serviceNodeId: taps[idx % taps.length].id };
+  });
+  const openOrders = (demoState.workOrders || []).filter((item) => !['resolved', 'closed'].includes(item.status));
+  const counts = new Map();
+  accounts.forEach((a) => { if (a.serviceNodeId) counts.set(a.serviceNodeId, (counts.get(a.serviceNodeId) || 0) + 1); });
+  const pressures = estimateStaticPressures({ nodes: rawNodes, pipes: rawPipes, zones });
+  const nodes = rawNodes.map((n) => ({
+    ...n,
+    linkedAccounts: counts.get(n.id) || 0,
+    estimatedPressure: pressures[n.id] || { pressureBar: null, headM: null, status: 'unknown' }
+  }));
+  const pipes = rawPipes.map((p) => ({ ...p, risk: computePipeRisk(p, openOrders) }));
+  const validation = validateTopology({ nodes, pipes, accounts });
+  return { zones, nodes, pipes, accounts, summary: validation.summary, validation };
+}
+
+export async function getNetworkTopology() {
+  if (getSessionToken()) return apiFetch('/api/network/topology');
+  const snap = ensureDemoTopology();
+  return clone({ zones: snap.zones, nodes: snap.nodes, pipes: snap.pipes, summary: snap.summary, validation: snap.validation });
+}
+
+export async function traceNetworkIsolation({ pipeId = '', nodeId = '', inoperableValveIds = [] }) {
+  if (getSessionToken()) {
+    return apiFetch('/api/network/trace/isolation', {
+      method: 'POST',
+      body: JSON.stringify({ pipeId, nodeId, inoperableValveIds })
+    });
+  }
+  const snap = ensureDemoTopology();
+  return clone(traceIsolation({
+    nodes: snap.nodes,
+    pipes: snap.pipes,
+    accounts: snap.accounts,
+    targetPipeId: pipeId,
+    targetNodeId: nodeId,
+    inoperableValveIds
+  }));
+}
+
+export async function traceNetworkComplaints() {
+  if (getSessionToken()) return apiFetch('/api/network/trace/complaints', { method: 'POST' });
+  const snap = ensureDemoTopology();
+  return clone(traceComplaints({
+    nodes: snap.nodes,
+    pipes: snap.pipes,
+    accounts: snap.accounts,
+    workOrders: demoState.workOrders || []
+  }));
+}
+
+export async function updateNetworkValveState(nodeId, valveState) {
+  if (getSessionToken()) {
+    return apiFetch(`/api/network/nodes/${encodeURIComponent(nodeId)}/valve-state`, {
+      method: 'PATCH',
+      body: JSON.stringify({ valveState })
+    });
+  }
+  ensureDemoTopology();
+  const node = cachedDemoTopology.nodes.find((item) => item.id === nodeId);
+  if (!node) throw new Error('Network node not found.');
+  node.valveState = valveState;
+  node.status = valveState === 'closed' ? 'closed' : valveState === 'inoperable' ? 'faulty' : 'operational';
+  return clone(node);
+}
+
+export async function downloadTopologyExport(format = 'geojson') {
+  if (getSessionToken()) {
+    const endpoint = format === 'epanet' ? '/api/network/export/epanet' : '/api/network/export/geojson';
+    const blob = await apiFetchBlob(endpoint);
+    return { blob, filename: format === 'epanet' ? 'aquaops-network.inp' : 'aquaops-network.geojson' };
+  }
+  const snap = ensureDemoTopology();
+  if (format === 'epanet') {
+    const text = exportEpanetInp({ ...snap, title: `${appConfig.city.name} Water Network` });
+    return { blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), filename: 'aquaops-network.inp' };
+  }
+  return { blob: new Blob([JSON.stringify(exportGeoJson(snap), null, 2)], { type: 'application/geo+json' }), filename: 'aquaops-network.geojson' };
 }

@@ -57,6 +57,8 @@ function workOrder(row) {
     responsibleMasterId: row.responsible_master_id || '',
     assetId: row.asset_id || '',
     serviceAccountId: row.service_account_id || '',
+    pipeId: row.pipe_id || '',
+    nodeId: row.node_id || '',
     incidentId: row.incident_id || '',
     outageId: row.outage_id || '',
     source: row.source,
@@ -119,6 +121,7 @@ function serviceAccount(row) {
     meterReading: row.meter_reading === null || row.meter_reading === undefined ? null : Number(row.meter_reading),
     meterHistory: parseJsonArray(row.meter_history_json),
     lastReadAt: row.last_read_at || '',
+    serviceNodeId: row.service_node_id || '',
     notes: row.notes || '',
     location: locationFrom(row),
     openReports: Number(row.open_reports || 0),
@@ -211,6 +214,9 @@ function outage(row, addresses = null, notifications = null, enquiries = null) {
     revisedRestoreAt: row.revised_restore_at || '',
     actualRestoreAt: row.actual_restore_at || '',
     affectedDistricts: parseJsonArray(row.affected_districts),
+    affectedPipeIds: parseJsonArray(row.affected_pipe_ids_json),
+    closedValveIds: parseJsonArray(row.closed_valve_ids_json),
+    affectedAccountIds: parseJsonArray(row.affected_account_ids_json),
     cancelledAt: row.cancelled_at || '',
     cancellationReason: row.cancellation_reason || '',
     restorationProgress: {
@@ -357,18 +363,89 @@ function checklistItem(row) {
   };
 }
 
+function pressureZone(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    zoneType: row.zone_type,
+    nominalPressureBar: row.nominal_pressure_bar === null || row.nominal_pressure_bar === undefined ? null : Number(row.nominal_pressure_bar),
+    minPressureBar: row.min_pressure_bar === null || row.min_pressure_bar === undefined ? null : Number(row.min_pressure_bar),
+    maxPressureBar: row.max_pressure_bar === null || row.max_pressure_bar === undefined ? null : Number(row.max_pressure_bar),
+    sourceHeadM: row.source_head_m === null || row.source_head_m === undefined ? null : Number(row.source_head_m),
+    color: row.color || '#087e72',
+    polygon: parseJsonArray(row.polygon_json),
+    notes: row.notes || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function networkNode(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    type: row.type,
+    name: row.name,
+    status: row.status,
+    valveState: row.valve_state || null,
+    elevationM: row.elevation_m === null || row.elevation_m === undefined ? null : Number(row.elevation_m),
+    depthM: row.depth_m === null || row.depth_m === undefined ? null : Number(row.depth_m),
+    pressureZoneId: row.pressure_zone_id || '',
+    address: row.address || '',
+    location: locationFrom(row),
+    installedAt: row.installed_at || '',
+    verifiedAt: row.verified_at || '',
+    verifiedBy: row.verified_by || '',
+    notes: row.notes || '',
+    assetId: row.asset_id || '',
+    linkedAccounts: Number(row.linked_accounts || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function networkPipe(row) {
+  return {
+    id: row.id,
+    code: row.code,
+    name: row.name || '',
+    startNodeId: row.start_node_id,
+    endNodeId: row.end_node_id,
+    diameterMm: Number(row.diameter_mm || 150),
+    material: row.material || 'unknown',
+    pipeClass: row.pipe_class || 'distribution',
+    status: row.status || 'operational',
+    condition: row.condition || 'unknown',
+    lengthM: Number(row.length_m || 0),
+    roughness: row.roughness === null || row.roughness === undefined ? null : Number(row.roughness),
+    depthM: row.depth_m === null || row.depth_m === undefined ? null : Number(row.depth_m),
+    installedYear: row.installed_year === null || row.installed_year === undefined ? null : Number(row.installed_year),
+    pressureZoneId: row.pressure_zone_id || '',
+    coordinates: parseJsonArray(row.coordinates_json),
+    breakCount: Number(row.break_count || 0),
+    notes: row.notes || '',
+    assetId: row.asset_id || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
 module.exports = {
   asset,
   checklistItem,
   crew,
   locationFrom,
   message,
+  networkNode,
+  networkPipe,
   operationalLocation,
   outage,
   parseJsonArray,
   parseJsonNullable,
   parseJsonObject,
   pmSchedule,
+  pressureZone,
   serviceAccount,
   supportMessage,
   supportThread,

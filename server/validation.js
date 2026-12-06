@@ -1,3 +1,15 @@
+const {
+  MATERIAL_ROUGHNESS,
+  NODE_STATUSES,
+  NODE_TYPES,
+  PIPE_CLASSES,
+  PIPE_CONDITIONS,
+  PIPE_MATERIALS,
+  PIPE_STATUSES,
+  VALVE_STATES,
+  ZONE_TYPES
+} = require('./gis/topology');
+
 const WORK_ORDER_STATUSES = new Set(['new', 'triaged', 'assigned', 'en_route', 'on_site', 'resolved', 'closed']);
 const PRIORITIES = new Set(['low', 'normal', 'high', 'critical']);
 const OUTAGE_STATUSES = new Set(['scheduled', 'active', 'resolved', 'cancelled']);
@@ -111,6 +123,8 @@ function workOrder(input = {}) {
     responsibleMasterId: optionalText(safe.responsibleMasterId, 80) || null,
     assetId: optionalText(safe.assetId, 80) || null,
     serviceAccountId: optionalText(safe.serviceAccountId, 80) || null,
+    pipeId: optionalText(safe.pipeId, 80) || null,
+    nodeId: optionalText(safe.nodeId, 80) || null,
     outageId: optionalText(safe.outageId, 80) || null,
     sourceChannelId: optionalText(safe.sourceChannelId, 120),
     resolutionNotes: optionalText(safe.resolutionNotes, 2000),
@@ -185,6 +199,7 @@ function serviceAccount(input = {}) {
     meterReading,
     meterHistory,
     lastReadAt: optionalText(input.lastReadAt, 40),
+    serviceNodeId: optionalText(input.serviceNodeId, 80) || null,
     notes: optionalText(input.notes, 2000),
     ...location(input.location)
   };
@@ -285,10 +300,120 @@ function outage(input = {}) {
     revisedRestoreAt: optionalText(input.revisedRestoreAt, 40),
     actualRestoreAt: optionalText(input.actualRestoreAt, 40),
     affectedDistricts,
+    affectedPipeIds: idArray(input.affectedPipeIds),
+    closedValveIds: idArray(input.closedValveIds),
+    affectedAccountIds: idArray(input.affectedAccountIds),
     incidentId: optionalText(input.incidentId, 80) || null,
     linkedWorkOrderId: optionalText(input.linkedWorkOrderId, 80) || null,
     cancellationReason: optionalText(input.cancellationReason, 500),
     ...location(input.location)
+  };
+}
+
+function idArray(value, max = 5000) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((item) => optionalText(item, 80)).filter(Boolean))].slice(0, max);
+}
+
+function optionalNumber(value, min, max, label) {
+  if (value === '' || value === null || value === undefined) return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${label} must be between ${min} and ${max}.`);
+  }
+  return parsed;
+}
+
+function pressureZone(input = {}) {
+  const zoneType = ZONE_TYPES.includes(input.zoneType) ? input.zoneType : 'pressure_zone';
+  const color = /^#[0-9a-fA-F]{6}$/.test(String(input.color || '').trim())
+    ? String(input.color).trim()
+    : (zoneType === 'dma' ? '#2c6e91' : '#087e72');
+  const polygon = Array.isArray(input.polygon)
+    ? input.polygon
+      .map((pair) => [Number(pair?.[0]), Number(pair?.[1])])
+      .filter(([lng, lat]) => Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180)
+      .slice(0, 500)
+    : [];
+  return {
+    code: text(input.code, 'Zone code', 2, 60),
+    name: text(input.name, 'Zone name', 2, 160),
+    zoneType,
+    nominalPressureBar: optionalNumber(input.nominalPressureBar, 0, 40, 'Nominal pressure'),
+    minPressureBar: optionalNumber(input.minPressureBar, 0, 40, 'Minimum pressure'),
+    maxPressureBar: optionalNumber(input.maxPressureBar, 0, 40, 'Maximum pressure'),
+    sourceHeadM: optionalNumber(input.sourceHeadM, -500, 10000, 'Source hydraulic head'),
+    color,
+    polygon,
+    notes: optionalText(input.notes, 2000)
+  };
+}
+
+function networkNode(input = {}) {
+  const coordinates = location(input.location || { lat: input.latitude, lng: input.longitude });
+  if (coordinates.latitude === null) throw new Error('Node latitude and longitude are required.');
+  const type = NODE_TYPES.includes(input.type) ? input.type : 'junction';
+  const status = NODE_STATUSES.includes(input.status) ? input.status : 'operational';
+  const valveState = type === 'valve'
+    ? (VALVE_STATES.includes(input.valveState) ? input.valveState : 'open')
+    : null;
+  return {
+    code: text(input.code, 'Node code', 2, 80),
+    type,
+    name: text(input.name, 'Node name', 2, 160),
+    status,
+    valveState,
+    elevationM: optionalNumber(input.elevationM, -500, 9000, 'Elevation'),
+    depthM: optionalNumber(input.depthM, 0, 200, 'Depth'),
+    pressureZoneId: optionalText(input.pressureZoneId, 80) || null,
+    address: optionalText(input.address, 240),
+    installedAt: optionalText(input.installedAt, 40),
+    notes: optionalText(input.notes, 2000),
+    assetId: optionalText(input.assetId, 80) || null,
+    ...coordinates
+  };
+}
+
+function networkPipe(input = {}) {
+  const startNodeId = text(input.startNodeId, 'Start node', 2, 80);
+  const endNodeId = text(input.endNodeId, 'End node', 2, 80);
+  if (startNodeId === endNodeId) throw new Error('Pipe start node and end node must be different.');
+  const diameterMm = Math.round(optionalNumber(input.diameterMm ?? 150, 10, 5000, 'Diameter (mm)'));
+  const material = PIPE_MATERIALS.includes(input.material) ? input.material : 'unknown';
+  const pipeClass = PIPE_CLASSES.includes(input.pipeClass) ? input.pipeClass : 'distribution';
+  const status = PIPE_STATUSES.includes(input.status) ? input.status : 'operational';
+  const condition = PIPE_CONDITIONS.includes(input.condition) ? input.condition : 'unknown';
+  const installedYear = input.installedYear === '' || input.installedYear === null || input.installedYear === undefined
+    ? null
+    : Math.round(optionalNumber(input.installedYear, 1880, 2100, 'Installation year'));
+  const coordinates = Array.isArray(input.coordinates)
+    ? input.coordinates
+      .map((pair) => [Number(pair?.[0]), Number(pair?.[1])])
+      .filter(([lng, lat]) => Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180)
+      .slice(0, 1000)
+    : [];
+  const lengthM = optionalNumber(input.lengthM ?? 0, 0, 1_000_000, 'Pipe length') ?? 0;
+  const roughness = optionalNumber(input.roughness, 10, 200, 'Roughness') ?? (MATERIAL_ROUGHNESS[material] ?? 110);
+  const breakCount = Math.max(0, Math.round(optionalNumber(input.breakCount ?? 0, 0, 10000, 'Break count') ?? 0));
+  return {
+    code: text(input.code, 'Pipe code', 2, 80),
+    name: optionalText(input.name, 160),
+    startNodeId,
+    endNodeId,
+    diameterMm,
+    material,
+    pipeClass,
+    status,
+    condition,
+    lengthM,
+    roughness,
+    depthM: optionalNumber(input.depthM, 0, 200, 'Depth'),
+    installedYear,
+    pressureZoneId: optionalText(input.pressureZoneId, 80) || null,
+    coordinates,
+    breakCount,
+    notes: optionalText(input.notes, 2000),
+    assetId: optionalText(input.assetId, 80) || null
   };
 }
 
@@ -324,9 +449,12 @@ module.exports = {
   assetEvent,
   location,
   message,
+  networkNode,
+  networkPipe,
   operationalLocation,
   optionalText,
   outage,
+  pressureZone,
   requireRevision,
   serviceAccount,
   text,

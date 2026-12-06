@@ -643,7 +643,7 @@ test('forward-only migrations v11 to v14 preserve existing incidents, outages, a
     const upgraded = openDatabase(databasePath);
     try {
       const maxVer = upgraded.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-      assert.equal(maxVer, 20);
+      assert.equal(maxVer, 21);
       const fkViolations = upgraded.prepare('PRAGMA foreign_key_check').all();
       assert.equal(fkViolations.length, 0);
 

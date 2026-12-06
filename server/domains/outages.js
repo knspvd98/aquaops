@@ -64,10 +64,27 @@ function registerOutageRoutes(app, ctx) {
     return serialize.outage(row, addresses, notifications, enquiries);
   }
 
-  function notifyResidentsForOutage(outageId, title, address, kind, detailText, actor) {
-    const residents = db.prepare(`
-      SELECT id FROM users WHERE organization_id = ? AND role = 'resident' AND account_status = 'active'
-    `).all(actor.organization_id);
+  function notifyResidentsForOutage(outageId, title, address, kind, detailText, actor, affectedAccountIds = []) {
+    let residents;
+    let targeted = false;
+    if (Array.isArray(affectedAccountIds) && affectedAccountIds.length > 0) {
+      targeted = true;
+      const placeholders = affectedAccountIds.map(() => '?').join(', ');
+      residents = db.prepare(`
+        SELECT DISTINCT users.id
+        FROM service_accounts
+        JOIN users ON users.id = service_accounts.contact_user_id
+        WHERE service_accounts.organization_id = ?
+          AND service_accounts.id IN (${placeholders})
+          AND users.organization_id = ?
+          AND users.role = 'resident'
+          AND users.account_status = 'active'
+      `).all(actor.organization_id, ...affectedAccountIds, actor.organization_id);
+    } else {
+      residents = db.prepare(`
+        SELECT id FROM users WHERE organization_id = ? AND role = 'resident' AND account_status = 'active'
+      `).all(actor.organization_id);
+    }
     let sentCount = 0;
     const body = `${address}${detailText ? ` · ${detailText}` : ''}`;
     residents.forEach((resident) => {
@@ -80,7 +97,7 @@ function registerOutageRoutes(app, ctx) {
       INSERT INTO outage_notifications (
         id, outage_id, organization_id, channel, kind, recipient_count, summary, sent_by, sent_at
       ) VALUES (?, ?, ?, 'in_app', ?, ?, ?, ?, ?)
-    `).run(randomUUID(), outageId, actor.organization_id, kind, sentCount, `${title} — ${body}`.slice(0, 400), actor.id, now);
+    `).run(randomUUID(), outageId, actor.organization_id, kind, sentCount, `${targeted ? '[Targeted] ' : ''}${title} — ${body}`.slice(0, 400), actor.id, now);
     return sentCount;
   }
 
@@ -284,9 +301,10 @@ function registerOutageRoutes(app, ctx) {
             status, impacted_customers,
             start_at, scheduled_start_at, actual_start_at, estimated_restore_at,
             revised_restore_at, actual_restore_at, affected_districts,
+            affected_pipe_ids_json, closed_valve_ids_json, affected_account_ids_json,
             incident_id, linked_work_order_id, latitude, longitude,
             created_by, created_at, updated_at, organization_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, item.title, item.address, canonicalAddressKey(item.address), item.reason, item.outageType, item.affectedService, item.causeCategory,
           item.responsibleMasterId, item.waterTankerRequired ? 1 : 0, item.waterTankerSchedule, item.publicNotice,
@@ -294,21 +312,28 @@ function registerOutageRoutes(app, ctx) {
           item.status, item.impactedCustomers,
           item.startAt, scheduledStartAt, actualStartAt, item.estimatedRestoreAt,
           item.revisedRestoreAt, actualRestoreAt, JSON.stringify(item.affectedDistricts),
+          JSON.stringify(item.affectedPipeIds), JSON.stringify(item.closedValveIds), JSON.stringify(item.affectedAccountIds),
           item.incidentId, item.linkedWorkOrderId, item.latitude, item.longitude,
           req.user.id, now, now, req.user.organization_id
         );
         insertOutageAddresses(id, req.user.organization_id, body.addresses, item.affectedDistricts);
         writeAudit('outage', id, req.user.id, 'created', {
-          outageType: item.outageType, status: item.status, affectedService: item.affectedService
+          outageType: item.outageType, status: item.status, affectedService: item.affectedService,
+          targetedAccounts: item.affectedAccountIds.length
         });
       }).immediate();
 
-      notifyResidentsForOutage(
+      const notifiedCount = notifyResidentsForOutage(
         id, item.title, item.address, 'created',
         item.estimatedRestoreAt ? `Estimated restoration ${item.estimatedRestoreAt}` : '',
-        req.user
+        req.user,
+        item.affectedAccountIds
       );
-      res.status(201).json(fetchOutageWithDetails(id, req.user.organization_id));
+      const created = fetchOutageWithDetails(id, req.user.organization_id);
+      if (item.affectedAccountIds.length > 0) {
+        created.notificationDelivery = { targeted: true, recipientsCount: notifiedCount };
+      }
+      res.status(201).json(created);
     } catch (error) {
       next(error);
     }

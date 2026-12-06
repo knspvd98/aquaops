@@ -1,0 +1,313 @@
+@import '../renderer/app.css';
+
+body.admin-portal {
+  --admin-nav-bg: #121d22;
+  --admin-nav-border: #22333b;
+  --admin-nav-text: #c2d1d6;
+  --admin-nav-muted: #7c939b;
+  --admin-accent: #14a393;
+}
+
+.admin-portal .sidebar {
+  width: 218px;
+  background: var(--admin-nav-bg);
+  border-right-color: var(--admin-nav-border);
+  color: var(--admin-nav-text);
+}
+
+.admin-portal .app-shell {
+  grid-template-columns: 218px minmax(0, 1fr);
+}
+
+.admin-portal .brand {
+  border-bottom-color: var(--admin-nav-border);
+}
+.admin-portal .brand strong { color: #f3f7f6; }
+.admin-portal .brand small { color: var(--admin-accent); font-weight: 600; }
+
+.admin-portal .nav-group { color: var(--admin-nav-muted); }
+.admin-portal .nav-item { color: var(--admin-nav-text); }
+.admin-portal .nav-item:hover { background: rgba(255, 255, 255, .07); color: #fff; }
+.admin-portal .nav-item.is-active {
+  background: rgba(20, 163, 147, .18);
+  color: #88efe3;
+  box-shadow: inset 2px 0 0 var(--admin-accent);
+}
+.admin-portal .nav-icon { color: var(--admin-nav-muted); }
+.admin-portal .nav-item.is-active .nav-icon { color: #88efe3; }
+
+.admin-portal .sidebar__footer {
+  border-top-color: var(--admin-nav-border);
+  padding: 10px;
+  margin-top: auto;
+}
+.admin-portal .sync-card {
+  background: rgba(255, 255, 255, .05);
+  border-color: var(--admin-nav-border);
+  color: #e6f0ee;
+}
+.admin-portal .sync-card small { color: var(--admin-nav-muted); }
+
+.dispatcher-switch-btn {
+  width: 100%;
+  min-height: 32px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #304751;
+  border-radius: 5px;
+  background: #1b2c33;
+  color: #e2eeed;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dispatcher-switch-btn:hover { background: #243942; }
+
+.admin-badge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: #121d22;
+  color: #88efe3;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+}
+
+.admin-sandbox-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 13px;
+  margin-bottom: 12px;
+  border: 1px solid #d9c896;
+  border-radius: 6px;
+  background: #fff9e8;
+  color: #6f4b0c;
+  font-size: 12px;
+}
+
+.admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.admin-kpi-card {
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.admin-kpi-card span { display: block; color: var(--muted); font-size: 11px; }
+.admin-kpi-card strong { display: block; margin-top: 4px; font-size: 19px; font-variant-numeric: tabular-nums; }
+.admin-kpi-card small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+
+.admin-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.admin-panel {
+  padding: 14px 15px;
+  margin-bottom: 12px;
+}
+.admin-panel__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 11px;
+}
+.admin-panel__header h3 { margin: 0; font-size: 14px; }
+.admin-panel__header p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+
+.count-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(110px, 1fr));
+  gap: 8px;
+}
+.count-pill {
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-subtle);
+}
+.count-pill span { display: block; color: var(--muted); font-size: 10px; }
+.count-pill strong { display: block; margin-top: 2px; font-size: 15px; font-variant-numeric: tabular-nums; }
+
+.gis-studio-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 375px;
+  gap: 12px;
+  align-items: start;
+}
+
+.gis-map-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.gis-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.gis-mode-group { display: flex; flex-wrap: wrap; gap: 5px; }
+.gis-mode-btn {
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--muted-strong);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gis-mode-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.gis-map-canvas {
+  height: 540px;
+  background: #dfe5e7;
+}
+.gis-map-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.gis-side-stack {
+  display: grid;
+  gap: 10px;
+}
+
+.gis-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+.gis-tab {
+  flex: 1;
+  min-height: 35px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-strong);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.gis-tab.is-active {
+  border-bottom-color: var(--accent);
+  background: #fff;
+  color: var(--accent);
+}
+.gis-tab-body { padding: 12px 13px; }
+
+.compact-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.compact-form .field--wide { grid-column: 1 / -1; }
+.compact-form label { display: grid; gap: 3px; }
+.compact-form label > span { color: var(--muted-strong); font-size: 10px; font-weight: 650; }
+.compact-form input, .compact-form select, .compact-form textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: #fff;
+  font-size: 11px;
+}
+.compact-form textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; }
+
+.validation-list { display: grid; gap: 6px; margin-top: 8px; }
+.validation-item {
+  padding: 7px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.validation-item--error { border-color: #e3b8b8; background: var(--danger-soft); color: var(--danger); }
+.validation-item--warning { border-color: #ead39d; background: var(--warning-soft); color: var(--warning); }
+.validation-item--info { border-color: #c8d7e5; background: var(--info-soft); color: var(--info); }
+
+.env-preview {
+  margin: 10px 0 0;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #141f24;
+  color: #cde6e2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 260px;
+  white-space: pre;
+}
+
+.zone-list { display: grid; gap: 6px; margin-top: 8px; }
+.zone-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-subtle);
+}
+.zone-row strong { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.zone-swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+.code-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+@media (max-width: 1150px) {
+  .gis-studio-layout, .admin-two-col { grid-template-columns: 1fr; }
+  .admin-kpi-grid { grid-template-columns: repeat(2, 1fr); }
+}

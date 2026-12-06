@@ -244,6 +244,8 @@ function registerWorkOrderRoutes(app, ctx) {
         item.dueAt = '';
         item.source = 'mobile';
         item.sourceChannelId = '';
+        item.pipeId = null;
+        item.nodeId = null;
         item.reporterName = req.user.display_name;
         item.reporterPhone = req.user.phone;
       }
@@ -291,6 +293,16 @@ function registerWorkOrderRoutes(app, ctx) {
       `).get(item.outageId, req.user.organization_id)) {
         return res.status(400).json({ error: 'Linked outage does not belong to this organization.' });
       }
+      if (item.pipeId && !db.prepare(`
+        SELECT id FROM network_pipes WHERE id = ? AND organization_id = ?
+      `).get(item.pipeId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Linked network pipe does not belong to this organization.' });
+      }
+      if (item.nodeId && !db.prepare(`
+        SELECT id FROM network_nodes WHERE id = ? AND organization_id = ?
+      `).get(item.nodeId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Linked network node does not belong to this organization.' });
+      }
       if (item.serviceAccountId) {
         const serviceAccount = db.prepare(`
           SELECT id, contact_user_id FROM service_accounts WHERE id = ? AND organization_id = ?
@@ -328,9 +340,9 @@ function registerWorkOrderRoutes(app, ctx) {
             supervisor_review_status, supervisor_review_notes, planned_start_at, planned_end_at,
             actual_start_at, due_at, resolved_at, closed_at, workflow_template_id, workflow_template_name,
             required_skills_json, required_materials_json, workflow_approval_required, template_approval_required,
-            workflow_sla_managed, escalation_minutes_override, escalation_due_at
+            workflow_sla_managed, escalation_minutes_override, escalation_due_at, pipe_id, node_id
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           id, item.reference, item.serviceDomain, item.category, item.subcategory, item.workType,
           item.description, item.address, canonicalAddressKey(item.address), district, item.reporterName, item.reporterPhone,
@@ -344,7 +356,7 @@ function registerWorkOrderRoutes(app, ctx) {
           item.plannedStartAt, item.plannedEndAt, actualStartAt, workflow.dueAt, resolvedAt, closedAt,
           workflow.templateId, workflow.templateName, JSON.stringify(workflow.requiredSkills),
           JSON.stringify(workflow.requiredMaterials), workflow.approvalRequired, workflow.templateApproval,
-          workflow.managed, workflow.escalationOverride, workflow.escalationDueAt
+          workflow.managed, workflow.escalationOverride, workflow.escalationDueAt, item.pipeId, item.nodeId
         );
         appendChecklist(db, req.user.organization_id, id, workflow.checklist, now);
         writeAudit('work_order', id, req.user.id, 'created', {

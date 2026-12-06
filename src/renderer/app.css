@@ -2215,6 +2215,94 @@ td small { display: block; color: var(--muted); font-size: 11px; }
   color: var(--muted-strong);
 }
 
+.gis-shell--topology {
+  grid-template-columns: 230px minmax(0, 1fr) 320px;
+}
+.topology-inspector {
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 130px);
+}
+.topo-panel__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 12px 13px; border-bottom: 1px solid var(--border); background: var(--surface-subtle); }
+.topo-panel__header h3 { margin: 2px 0 0; font-size: 13px; line-height: 1.3; }
+.topo-kpis { display: grid; grid-template-columns: repeat(2, 1fr); border-bottom: 1px solid var(--border); }
+.topo-kpi { padding: 9px 12px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.topo-kpi:nth-child(2n) { border-right: 0; }
+.topo-kpi:nth-last-child(-n + 2) { border-bottom: 0; }
+.topo-kpi span, .topo-kpi strong { display: block; }
+.topo-kpi span { color: var(--muted); font-size: 9px; }
+.topo-kpi strong { margin-top: 2px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.topo-section { padding: 11px 13px; border-bottom: 1px solid var(--border); }
+.topo-section h4 { margin: 0 0 7px; font-size: 10px; font-weight: 650; color: var(--muted-strong); text-transform: uppercase; letter-spacing: .04em; }
+.topo-muted { margin: 0 0 8px; color: var(--muted); font-size: 10px; line-height: 1.45; }
+.topo-hint { margin: 0; padding: 11px 13px; color: var(--muted); font-size: 10px; line-height: 1.45; }
+.topo-empty { padding: 24px 16px; text-align: center; }
+.topo-empty strong { display: block; font-size: 12px; }
+.topo-empty p { margin: 6px 0 0; color: var(--muted); font-size: 10px; }
+.topo-tool-buttons { display: grid; gap: 7px; margin-bottom: 9px; }
+.topo-legend { display: grid; gap: 5px; }
+.topo-legend-item { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--text); }
+.topo-swatch { width: 16px; height: 4px; border-radius: 2px; background: var(--swatch-color, var(--accent)); flex: 0 0 16px; }
+.topo-swatch--dashed { height: 0; border-top: 2.5px dashed var(--swatch-color, var(--danger)); background: transparent; border-radius: 0; }
+.topo-list { display: grid; gap: 6px; }
+.topo-list-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-subtle); }
+.topo-list-row--stacked { flex-direction: column; align-items: stretch; gap: 4px; }
+.topo-list-row strong, .topo-list-row small { display: block; }
+.topo-list-row strong { font-size: 10px; }
+.topo-list-row small { color: var(--muted); font-size: 9px; }
+.topo-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.topo-row-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.topo-list-button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); text-align: left; cursor: pointer; }
+.topo-list-button:hover { background: var(--surface-subtle); border-color: var(--border-strong); }
+.topo-list-button strong, .topo-list-button small { display: block; }
+.topo-list-button strong { font-size: 10px; color: var(--text); }
+.topo-list-button small { color: var(--muted); font-size: 9px; margin-top: 1px; }
+.topo-badge { padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.topo-badge--danger { background: var(--danger-soft); color: var(--danger); border: 1px solid #e3b8b8; }
+.topo-badge--warning { background: var(--warning-soft); color: var(--warning); border: 1px solid #ead39d; }
+.topo-alert { padding: 8px 12px; font-size: 10px; line-height: 1.4; border-bottom: 1px solid var(--border); }
+.topo-alert--danger { background: var(--danger-soft); color: var(--danger); }
+.topo-alert--warning { background: var(--warning-soft); color: var(--warning); }
+.topo-sim-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); color: var(--warning); }
+.topo-state-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.topo-state-btn { min-height: 29px; font-size: 10px; padding: 0 8px; }
+.topo-state-btn.is-selected { border-color: var(--accent); background: var(--accent-soft); color: #06574f; font-weight: 650; }
+.topo-cta { padding: 12px 13px; margin-top: auto; border-top: 1px solid var(--border); background: var(--surface-subtle); }
+.topo-cta .button { width: 100%; }
+.topo-node { background: transparent; border: 0; display: grid; place-items: center; }
+.topo-node__dot {
+  width: 100%; height: 100%; display: grid; place-items: center;
+  border: 2px solid #fff; border-radius: 50%; background: var(--node-color, #087e72);
+  color: #fff; font-size: 8px; font-weight: 750; box-shadow: 0 1px 3px rgba(15, 23, 42, .35);
+}
+.topo-node--valve .topo-node__dot { border-radius: 3px; }
+.topo-node--pump_station .topo-node__dot, .topo-node--source .topo-node__dot { border-radius: 4px; font-size: 9px; }
+.topo-node--selected .topo-node__dot { box-shadow: 0 0 0 3px #087e72, 0 2px 6px rgba(0, 0, 0, .35); }
+.topo-node--trace-close .topo-node__dot { border-color: #fef3c7; box-shadow: 0 0 0 4px rgba(217, 119, 6, .45); font-size: 10px; }
+.topo-node--trace-bypass .topo-node__dot { border-style: dashed; border-color: #fed7aa; }
+.topo-node--trace-suspect .topo-node__dot { box-shadow: 0 0 0 4px rgba(220, 38, 38, .45); }
+.topo-pressure-badge {
+  position: absolute; top: -15px; left: 50%; transform: translateX(-50%);
+  padding: 1px 4px; border-radius: 3px; background: rgba(255, 255, 255, .94);
+  border: 1px solid var(--border-strong); color: var(--text);
+  font-style: normal; font-size: 8px; font-weight: 650; white-space: nowrap; pointer-events: none;
+}
+.topo-pressure-badge--low { border-color: #e3b8b8; background: var(--danger-soft); color: var(--danger); }
+.topo-pressure-badge--high { border-color: #ead39d; background: var(--warning-soft); color: var(--warning); }
+.admin-portal-link {
+  width: 100%; min-height: 32px; margin-bottom: 7px;
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 8px;
+  border: 1px solid #2b3c44; border-radius: 5px; background: #1b282e; color: #f0f6f5;
+  font-size: 10px; font-weight: 600; cursor: pointer;
+}
+.admin-portal-link:hover { background: #263840; }
+
+@media (max-width: 1200px) {
+  .gis-shell--topology { grid-template-columns: 210px minmax(0, 1fr); }
+  .topology-inspector { grid-column: 1 / -1; max-height: 420px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

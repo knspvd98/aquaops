@@ -15,5 +15,7 @@ contextBridge.exposeInMainWorld('desktop', {
     set: (scope, key, value) => ipcRenderer.invoke('aquaops:drafts:set', scope, key, value),
     delete: (scope, key) => ipcRenderer.invoke('aquaops:drafts:delete', scope, key),
     clearScope: (scope) => ipcRenderer.invoke('aquaops:drafts:clearScope', scope)
-  })
+  }),
+  openAdminConsole: () => ipcRenderer.invoke('aquaops:open-admin'),
+  openDispatcherWorkspace: () => ipcRenderer.invoke('aquaops:open-dispatcher')
 });

@@ -9,6 +9,7 @@
   "private": true,
   "scripts": {
     "dev": "concurrently -k -n api,web,desktop \"npm --prefix server start\" \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:8787/health http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "dev:admin": "concurrently -k -n api,web,admin \"npm --prefix server start\" \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:8787/health http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron . --admin\"",
     "start": "npm run build && concurrently -k -n api,desktop \"npm --prefix server start\" \"wait-on http://127.0.0.1:8787/health && electron .\"",
     "server": "npm --prefix server start",
     "user:create": "npm --prefix server run user:create --",

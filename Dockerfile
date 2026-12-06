@@ -29,9 +29,11 @@ FROM node:22-bookworm-slim AS client
 WORKDIR /opt/aquaops
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY index.html vite.config.mjs ./
+COPY index.html admin.html vite.config.mjs ./
 COPY src/renderer ./src/renderer
+COPY src/admin ./src/admin
 COPY server/lib/regional.mjs ./server/lib/regional.mjs
+COPY server/gis/topology.js ./server/gis/topology.js
 RUN npm run build:dispatch
 
 FROM runtime AS workspace

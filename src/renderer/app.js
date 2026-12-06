@@ -212,6 +212,7 @@ function mountShell() {
           <button class="nav-item nav-item--admin" id="admin-nav" data-view="admin" title="Administration" hidden><span class="nav-icon">${iconSvg('admin')}</span><span class="nav-label" data-i18n="nav.admin">Administration</span></button>
         </nav>
         <div class="sidebar__footer">
+          <button class="admin-portal-link" id="open-admin-console" type="button" hidden><span aria-hidden="true">⚙</span><span>Admin &amp; GIS Console ↗</span></button>
           <button class="profile-button" id="profile-button">
             <span class="avatar" id="profile-avatar">АС</span>
             <span><strong id="profile-name">Айгуль Смагулова</strong><small id="profile-role">Dispatcher</small></span>
@@ -3442,8 +3443,10 @@ async function submitOutage(event, overrideRevision = null) {
   try {
     const addresses = String(data.addresses || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const affectedDistricts = String(data.affectedDistricts || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const topoPayload = !data.id && state.pendingOutageTopology ? state.pendingOutageTopology : {};
     await saveOutage({
       ...data,
+      ...topoPayload,
       addresses,
       affectedDistricts,
       expectedRevision: overrideRevision ?? (Number(form.dataset.expectedRevision) || undefined),
@@ -3452,6 +3455,7 @@ async function submitOutage(event, overrideRevision = null) {
       revisedRestoreAt: outageTime('revisedRestoreAt'),
       location: data.latitude && data.longitude ? { lat: data.latitude, lng: data.longitude } : null
     }, data.id);
+    state.pendingOutageTopology = null;
     state.pendingOutageConflict = null;
     document.querySelector('#outage-conflict').hidden = true;
     document.querySelector('#outage-dialog').close();
@@ -4149,6 +4153,7 @@ function applySession(session) {
 
   const isAdmin = connected && session.profile?.role === 'admin';
   document.querySelector('#admin-nav').hidden = !isAdmin;
+  document.querySelector('#open-admin-console').hidden = !(isAdmin || session.mode === 'demo');
   document.querySelector('#admin-users-card').hidden = !isAdmin;
   document.querySelector('#new-crew').hidden = !isAdmin;
   document.querySelectorAll('[data-workflow-queue]').forEach((button) => { button.hidden = !connected; });
@@ -4249,23 +4254,35 @@ async function start() {
       }
     }
   });
+  document.querySelector('#open-admin-console')?.addEventListener('click', () => {
+    if (window.desktop?.openAdminConsole) window.desktop.openAdminConsole();
+    else window.open('./admin.html', 'aquaops-admin-console');
+  });
   gisController = mountGisWorkstation(document.querySelector('[data-section="network"]'), {
     onToast: (msg, isErr) => toast(msg, isErr ? 'error' : 'success'),
     onOpenWorkOrder: (woId) => {
       const item = state.workOrders.find((w) => w.id === woId);
       if (item) openWorkOrderDialog(item);
     },
-    onCreateOutageFromSelection: ({ addresses, districts, center }) => {
+    onCreateOutageFromSelection: ({ title, reason, impactedCustomers, addresses = [], districts = [], center, affectedPipeIds, closedValveIds, affectedAccountIds }) => {
+      state.pendingOutageTopology = affectedAccountIds?.length || affectedPipeIds?.length
+        ? { affectedPipeIds: affectedPipeIds || [], closedValveIds: closedValveIds || [], affectedAccountIds: affectedAccountIds || [] }
+        : null;
       openOutageDialog();
       const form = document.querySelector('#outage-form');
-      form.elements.address.value = addresses[0]?.address || districts[0] || 'GIS polygon area';
+      if (title && form.elements.title) form.elements.title.value = title;
+      if (reason && form.elements.reason) form.elements.reason.value = reason;
+      if (Number.isFinite(impactedCustomers) && form.elements.impactedCustomers) form.elements.impactedCustomers.value = impactedCustomers;
+      form.elements.address.value = addresses[0]?.address || districts[0] || 'GIS isolated area';
       form.elements.affectedDistricts.value = districts.join(', ');
       form.elements.addresses.value = addresses.map((a) => a.address).join('\n');
       if (center) {
         form.elements.latitude.value = center.lat.toFixed(6);
         form.elements.longitude.value = center.lng.toFixed(6);
       }
-      toast(`Selected ${addresses.length} buildings from the GIS polygon.`);
+      toast(affectedAccountIds?.length
+        ? `Prefilled targeted outage for ${affectedAccountIds.length} impacted account(s).`
+        : `Selected ${addresses.length} buildings from the GIS polygon.`);
     }
   });
   pmController = mountPmPanel(document.querySelector('[data-section="assets"]'), {

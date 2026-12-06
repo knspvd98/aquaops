@@ -26,6 +26,7 @@ const { registerCategoryAndAuditRoutes } = require('./domains/categories');
 const { registerTerritoryAndWorkflowRoutes } = require('./domains/territories');
 const { registerCommProviderRoutes } = require('./domains/comm-providers');
 const { registerWorkflowQueue } = require('./domains/workflow-queue');
+const { registerTopologyRoutes } = require('./domains/topology');
 
 function createApp(options = {}) {
   const db = options.db || openDatabase(options.databasePath);
@@ -95,7 +96,7 @@ function createApp(options = {}) {
 
   const standardJsonParser = express.json({ limit: '256kb', strict: true });
   app.use((req, res, next) => {
-    if (req.path === '/api/gis/import' || req.path === '/api/gis/import/preview') return next();
+    if (req.path === '/api/gis/import' || req.path === '/api/gis/import/preview' || req.path === '/api/admin/network/import') return next();
     return standardJsonParser(req, res, next);
   });
 
@@ -110,6 +111,7 @@ function createApp(options = {}) {
   registerTerritoryAndWorkflowRoutes(app, ctx);
   registerCommProviderRoutes(app, ctx);
   registerAddressRoutes(app, db, ctx.authenticate, ctx.requireStaff, ctx.requireAdmin);
+  registerTopologyRoutes(app, ctx, { backupDirectory: options.backupDirectory });
   const { notifyResidentsForOutage } = registerOutageRoutes(app, ctx);
   registerIncidents(app, db, ctx.authenticate, ctx.requireStaff, ctx.writeAudit, notifyResidentsForOutage);
   registerReportLog(app, db, ctx.authenticate, ctx.requireStaff, ctx.writeAudit);

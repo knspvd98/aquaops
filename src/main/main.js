@@ -6,7 +6,14 @@ const { createLocalWorkspace } = require('./local-workspace');
 
 const isDevelopment = Boolean(process.env.VITE_DEV_SERVER_URL);
 const distIndexPath = path.join(__dirname, '../../dist/index.html');
+const distAdminPath = path.join(__dirname, '../../dist/admin.html');
 const distIndexUrl = pathToFileURL(distIndexPath).href;
+const distAdminUrl = pathToFileURL(distAdminPath).href;
+const trustedDistUrls = new Set([distIndexUrl, distAdminUrl]);
+const startInAdminMode = process.argv.includes('--admin') || process.env.AQUAOPS_START_MODE === 'admin';
+
+let dispatcherWindow = null;
+let adminWindow = null;
 
 function isTrustedAppUrl(url) {
   if (!url) return false;
@@ -16,7 +23,7 @@ function isTrustedAppUrl(url) {
       const devUrl = new URL(process.env.VITE_DEV_SERVER_URL);
       return parsed.origin === devUrl.origin;
     }
-    return parsed.protocol === 'file:' && parsed.href.split('#')[0].split('?')[0] === distIndexUrl;
+    return parsed.protocol === 'file:' && trustedDistUrls.has(parsed.href.split('#')[0].split('?')[0]);
   } catch {
     return false;
   }
@@ -36,14 +43,22 @@ function isSafeExternalHttpsUrl(url) {
  * The renderer does not need filesystem or process access, so those powerful
  * capabilities deliberately remain unavailable if UI content is compromised.
  */
-function createWindow() {
+function createWindow(mode = 'dispatcher') {
+  const isAdmin = mode === 'admin';
+  const existing = isAdmin ? adminWindow : dispatcherWindow;
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return existing;
+  }
+
   const window = new BrowserWindow({
-    width: 1440,
-    height: 920,
+    width: isAdmin ? 1480 : 1440,
+    height: isAdmin ? 940 : 920,
     minWidth: 1080,
     minHeight: 700,
-    backgroundColor: '#f3f5f6',
-    title: 'AquaOps',
+    backgroundColor: isAdmin ? '#0f172a' : '#f3f5f6',
+    title: isAdmin ? 'AquaOps Admin & GIS Console' : 'AquaOps',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -52,6 +67,14 @@ function createWindow() {
       sandbox: true,
       webSecurity: true
     }
+  });
+
+  if (isAdmin) adminWindow = window;
+  else dispatcherWindow = window;
+
+  window.on('closed', () => {
+    if (isAdmin && adminWindow === window) adminWindow = null;
+    if (!isAdmin && dispatcherWindow === window) dispatcherWindow = null;
   });
 
   window.once('ready-to-show', () => window.show());
@@ -71,10 +94,12 @@ function createWindow() {
   });
 
   if (isDevelopment) {
-    window.loadURL(process.env.VITE_DEV_SERVER_URL);
+    const base = process.env.VITE_DEV_SERVER_URL.replace(/\/$/, '');
+    window.loadURL(isAdmin ? `${base}/admin.html` : base);
   } else {
-    window.loadFile(distIndexPath);
+    window.loadFile(isAdmin ? distAdminPath : distIndexPath);
   }
+  return window;
 }
 
 const hasInstanceLock = !app.isPackaged || app.requestSingleInstanceLock();
@@ -115,6 +140,16 @@ app.whenReady().then(() => {
     requireTrustedSender(event);
     return draftStore.clearScope(scope);
   });
+  ipcMain.handle('aquaops:open-admin', (event) => {
+    requireTrustedSender(event);
+    createWindow('admin');
+    return true;
+  });
+  ipcMain.handle('aquaops:open-dispatcher', (event) => {
+    requireTrustedSender(event);
+    createWindow('dispatcher');
+    return true;
+  });
 
   if (app.isPackaged) {
     const workspace = createLocalWorkspace({
@@ -151,9 +186,11 @@ app.whenReady().then(() => {
     permission === 'geolocation' && trustedRenderer(webContents));
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) =>
     callback(permission === 'geolocation' && trustedRenderer(webContents)));
-  createWindow();
+  createWindow(startInAdminMode ? 'admin' : 'dispatcher');
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow(startInAdminMode ? 'admin' : 'dispatcher');
+    }
   });
 });
 

@@ -1253,6 +1253,134 @@ function applyVersionedMigrations(db) {
         .run('work order workflow execution, crew acceptance and escalation history', now);
     });
     migrateWorkflow.immediate();
+    version = 20;
+  }
+  if (version < 21) {
+    const migrateTopology = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS pressure_zones (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          code TEXT NOT NULL COLLATE NOCASE,
+          name TEXT NOT NULL,
+          zone_type TEXT NOT NULL DEFAULT 'pressure_zone'
+            CHECK (zone_type IN ('pressure_zone', 'dma')),
+          nominal_pressure_bar REAL,
+          min_pressure_bar REAL,
+          max_pressure_bar REAL,
+          source_head_m REAL,
+          color TEXT NOT NULL DEFAULT '#087e72',
+          polygon_json TEXT NOT NULL DEFAULT '[]',
+          notes TEXT NOT NULL DEFAULT '',
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, code)
+        );
+
+        CREATE TABLE IF NOT EXISTS network_nodes (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          code TEXT NOT NULL COLLATE NOCASE,
+          type TEXT NOT NULL CHECK (type IN (
+            'source', 'reservoir', 'pump_station', 'valve', 'hydrant',
+            'junction', 'chamber', 'service_tap', 'meter_pit', 'pressure_regulator'
+          )),
+          name TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'operational'
+            CHECK (status IN ('operational', 'closed', 'faulty', 'maintenance', 'retired')),
+          valve_state TEXT CHECK (valve_state IS NULL OR valve_state IN ('open', 'closed', 'throttled', 'inoperable')),
+          elevation_m REAL,
+          depth_m REAL,
+          pressure_zone_id TEXT REFERENCES pressure_zones(id) ON DELETE SET NULL,
+          address TEXT NOT NULL DEFAULT '',
+          latitude REAL NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+          longitude REAL NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+          installed_at TEXT NOT NULL DEFAULT '',
+          verified_at TEXT NOT NULL DEFAULT '',
+          verified_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          notes TEXT NOT NULL DEFAULT '',
+          asset_id TEXT REFERENCES network_assets(id) ON DELETE SET NULL,
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, code)
+        );
+
+        CREATE TABLE IF NOT EXISTS network_pipes (
+          id TEXT PRIMARY KEY,
+          organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          code TEXT NOT NULL COLLATE NOCASE,
+          name TEXT NOT NULL DEFAULT '',
+          start_node_id TEXT NOT NULL REFERENCES network_nodes(id) ON DELETE CASCADE,
+          end_node_id TEXT NOT NULL REFERENCES network_nodes(id) ON DELETE CASCADE,
+          diameter_mm INTEGER NOT NULL DEFAULT 150 CHECK (diameter_mm > 0 AND diameter_mm <= 5000),
+          material TEXT NOT NULL DEFAULT 'unknown' CHECK (material IN (
+            'cast_iron', 'ductile_iron', 'steel', 'hdpe', 'pvc',
+            'asbestos_cement', 'concrete', 'copper', 'unknown'
+          )),
+          pipe_class TEXT NOT NULL DEFAULT 'distribution'
+            CHECK (pipe_class IN ('transmission', 'distribution', 'service_line')),
+          status TEXT NOT NULL DEFAULT 'operational'
+            CHECK (status IN ('operational', 'isolated', 'leaking', 'maintenance', 'abandoned')),
+          condition TEXT NOT NULL DEFAULT 'unknown'
+            CHECK (condition IN ('unknown', 'good', 'fair', 'poor', 'critical')),
+          length_m REAL NOT NULL DEFAULT 0 CHECK (length_m >= 0),
+          roughness REAL,
+          depth_m REAL,
+          installed_year INTEGER,
+          pressure_zone_id TEXT REFERENCES pressure_zones(id) ON DELETE SET NULL,
+          coordinates_json TEXT NOT NULL DEFAULT '[]',
+          break_count INTEGER NOT NULL DEFAULT 0 CHECK (break_count >= 0),
+          notes TEXT NOT NULL DEFAULT '',
+          asset_id TEXT REFERENCES network_assets(id) ON DELETE SET NULL,
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (organization_id, code)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_pressure_zones_org ON pressure_zones(organization_id, zone_type);
+        CREATE INDEX IF NOT EXISTS idx_network_nodes_org ON network_nodes(organization_id, type, status);
+        CREATE INDEX IF NOT EXISTS idx_network_nodes_zone ON network_nodes(organization_id, pressure_zone_id);
+        CREATE INDEX IF NOT EXISTS idx_network_pipes_org ON network_pipes(organization_id, status, pipe_class);
+        CREATE INDEX IF NOT EXISTS idx_network_pipes_nodes ON network_pipes(organization_id, start_node_id, end_node_id);
+        CREATE INDEX IF NOT EXISTS idx_network_pipes_zone ON network_pipes(organization_id, pressure_zone_id);
+      `);
+      const hasTable = (name) => Boolean(
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
+      );
+      if (hasTable('service_accounts') && !hasColumn(db, 'service_accounts', 'service_node_id')) {
+        db.exec('ALTER TABLE service_accounts ADD COLUMN service_node_id TEXT REFERENCES network_nodes(id) ON DELETE SET NULL');
+      }
+      if (hasTable('work_orders') && !hasColumn(db, 'work_orders', 'pipe_id')) {
+        db.exec('ALTER TABLE work_orders ADD COLUMN pipe_id TEXT');
+      }
+      if (hasTable('work_orders') && !hasColumn(db, 'work_orders', 'node_id')) {
+        db.exec('ALTER TABLE work_orders ADD COLUMN node_id TEXT');
+      }
+      if (hasTable('outages') && !hasColumn(db, 'outages', 'affected_pipe_ids_json')) {
+        db.exec("ALTER TABLE outages ADD COLUMN affected_pipe_ids_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (hasTable('outages') && !hasColumn(db, 'outages', 'closed_valve_ids_json')) {
+        db.exec("ALTER TABLE outages ADD COLUMN closed_valve_ids_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (hasTable('outages') && !hasColumn(db, 'outages', 'affected_account_ids_json')) {
+        db.exec("ALTER TABLE outages ADD COLUMN affected_account_ids_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (hasTable('service_accounts')) {
+        db.exec('CREATE INDEX IF NOT EXISTS idx_service_accounts_node ON service_accounts(organization_id, service_node_id)');
+      }
+      if (hasTable('work_orders')) {
+        db.exec(`
+          CREATE INDEX IF NOT EXISTS idx_work_orders_pipe ON work_orders(organization_id, pipe_id);
+          CREATE INDEX IF NOT EXISTS idx_work_orders_node ON work_orders(organization_id, node_id);
+        `);
+      }
+      db.prepare('INSERT INTO schema_migrations VALUES (21, ?, ?)')
+        .run('water network topology, pressure zones, and targeted outage tracing', now);
+    });
+    migrateTopology.immediate();
   }
 }
 
@@ -1457,7 +1585,7 @@ function openDatabase(customPath) {
   try {
     const hasSchema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
     const version = hasSchema ? db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version : 0;
-    if (version > 20) {
+    if (version > 21) {
       throw Object.assign(new Error('This database was opened by a newer version of AquaOps.'), { code: 'DATABASE_VERSION_NEWER' });
     }
     db.pragma('journal_mode = WAL');

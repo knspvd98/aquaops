@@ -227,6 +227,11 @@ function registerServiceAccountRoutes(app, ctx) {
       `).get(item.contactUserId, req.user.organization_id)) {
         return res.status(400).json({ error: 'Linked customer login does not belong to this organization.' });
       }
+      if (item.serviceNodeId && !db.prepare(`
+        SELECT id FROM network_nodes WHERE id = ? AND organization_id = ?
+      `).get(item.serviceNodeId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Linked network node does not belong to this organization.' });
+      }
       const id = randomUUID();
       const now = new Date().toISOString();
       db.prepare(`
@@ -234,16 +239,16 @@ function registerServiceAccountRoutes(app, ctx) {
           id, organization_id, account_number, customer_name, customer_type, status,
           billing_source, service_types_json, comm_preferences_json, meter_history_json, notes,
           service_address, canonical_address_key, district, phone, email, contact_user_id, balance_cents,
-          meter_serial, meter_reading, last_read_at, latitude, longitude,
+          meter_serial, meter_reading, last_read_at, service_node_id, latitude, longitude,
           created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, req.user.organization_id, item.accountNumber, item.customerName,
         item.customerType, item.status, item.billingSource, JSON.stringify(item.serviceTypes),
         JSON.stringify(item.commPreferences), JSON.stringify(item.meterHistory), item.notes,
         item.serviceAddress, canonicalAddressKey(item.serviceAddress), item.district, item.phone,
         item.email, item.contactUserId, item.balanceCents, item.meterSerial,
-        item.meterReading, item.lastReadAt, item.latitude, item.longitude,
+        item.meterReading, item.lastReadAt, item.serviceNodeId, item.latitude, item.longitude,
         req.user.id, now, now
       );
       writeAudit('service_account', id, req.user.id, 'created', { accountNumber: item.accountNumber, billingSource: item.billingSource });
@@ -268,6 +273,11 @@ function registerServiceAccountRoutes(app, ctx) {
       `).get(item.contactUserId, req.user.organization_id)) {
         return res.status(400).json({ error: 'Linked customer login does not belong to this organization.' });
       }
+      if (item.serviceNodeId && !db.prepare(`
+        SELECT id FROM network_nodes WHERE id = ? AND organization_id = ?
+      `).get(item.serviceNodeId, req.user.organization_id)) {
+        return res.status(400).json({ error: 'Linked network node does not belong to this organization.' });
+      }
       const now = new Date().toISOString();
       db.prepare(`
         UPDATE service_accounts SET account_number = ?, customer_name = ?, customer_type = ?,
@@ -275,14 +285,14 @@ function registerServiceAccountRoutes(app, ctx) {
           meter_history_json = ?, notes = ?,
           service_address = ?, canonical_address_key = ?, district = ?, phone = ?, email = ?,
           contact_user_id = ?, balance_cents = ?, meter_serial = ?, meter_reading = ?,
-          last_read_at = ?, latitude = ?, longitude = ?, updated_at = ?
+          last_read_at = ?, service_node_id = ?, latitude = ?, longitude = ?, updated_at = ?
         WHERE id = ? AND organization_id = ?
       `).run(
         item.accountNumber, item.customerName, item.customerType, item.status,
         item.billingSource, JSON.stringify(item.serviceTypes), JSON.stringify(item.commPreferences),
         JSON.stringify(item.meterHistory), item.notes,
         item.serviceAddress, canonicalAddressKey(item.serviceAddress), item.district, item.phone, item.email, item.contactUserId,
-        item.balanceCents, item.meterSerial, item.meterReading, item.lastReadAt,
+        item.balanceCents, item.meterSerial, item.meterReading, item.lastReadAt, item.serviceNodeId,
         item.latitude, item.longitude, now, existing.id, req.user.organization_id
       );
       writeAudit('service_account', existing.id, req.user.id, 'updated', { status: item.status });

@@ -30,8 +30,12 @@ Desktop user data contains `workspaces/local`, `workspaces/demo`, `connections.j
 
 The bundled Clearwater evaluation database is seeded on first use. The [README](../README.md#run-locally) describes how to start the Rudny reference and Clearwater datasets in a separate local or server evaluation deployment.
 
-### 2. Browser-Accessible Dispatcher Workspace (`npm run dispatch`)
-The existing Vite/Vanilla JS frontend builds into `dist-workspace` (`npm run build:dispatch`) and is served directly by `server/workspace.js` alongside the REST API (`/api/*`). Dispatchers, supervisors, and administrators can operate AquaOps from any modern desktop browser over HTTPS without installing the Electron binary, while retaining the main dispatcher and administration modules (Dispatch Desk, GIS Workstation, Communication Center, Shifts, Assets/PM, Analytics, and Admin Console).
+### 2. Browser-Accessible Dispatcher Workspace & Standalone Admin Console (`npm run dispatch`)
+The Vite frontend builds both entry points into `dist-workspace` (`npm run build:dispatch`) and is served directly by `server/workspace.js` alongside the REST API (`/api/*`):
+- **Dispatcher Operations Workspace (`/` or `/index.html`)** — used by dispatchers and supervisors for intake, GIS network tracing, incident management, omnichannel comms, shifts, and maintenance.
+- **Standalone Admin & GIS Console (`/admin.html`)** — restricted to `admin` accounts for SQLite health/integrity/online backups, city presets and `.env` generation, GIS Topology Studio (visual editing, GeoJSON / EPANET `.inp` / CSV import & export, customer-to-tap auto-linking), staff provisioning, and audit log inspection.
+
+In Electron desktop mode, `npm run dev` opens the Dispatcher window while `npm run dev:admin` (or the admin-only **Admin & GIS Console ↗** launcher in the sidebar) opens the dedicated Administrator Console window.
 
 ### 3. Single-organization server with Docker Compose
 

@@ -3,16 +3,23 @@ import { formatQuantity, formatStructuredAddress } from '../../server/lib/region
 import { appConfig } from './config.js';
 import { getLang } from './i18n.js';
 import {
+  downloadTopologyExport,
   getGisAddressesBbox,
   getGisDistricts,
   getGisFeatures,
   getGisStats,
+  getNetworkTopology,
   getTerritories,
-  queryPolygonAddresses
+  queryPolygonAddresses,
+  traceNetworkComplaints,
+  traceNetworkIsolation,
+  updateNetworkValveState
 } from './data-store.js';
+import { NODE_TYPE_LABELS, PIPE_MATERIAL_LABELS, VALVE_STATE_LABELS } from './topology-engine.js';
+import { renderTopologyInspector } from './topology-panel.js';
 
 export const gisWorkstationMarkup = `
-  <div class="gis-shell" id="gis-shell">
+  <div class="gis-shell gis-shell--topology" id="gis-shell">
     <aside class="panel gis-sidebar">
       <div class="gis-sidebar__section">
         <div class="gis-sidebar__head">
@@ -20,6 +27,8 @@ export const gisWorkstationMarkup = `
           <span class="mono" id="gis-catalog-badge">GIS</span>
         </div>
         <div class="gis-layer-tree">
+          <label><input type="checkbox" data-gis-layer="topology" checked /><i class="line-key"></i><span>Water mains &amp; nodes (topology)</span></label>
+          <label><input type="checkbox" data-gis-layer="pressureZones" checked /><i class="dot-key" style="background:#087E72"></i><span>Pressure zones &amp; DMAs</span></label>
           <label><input type="checkbox" data-gis-layer="buildings" checked /><i class="dot-key" style="background:#3B82F6"></i><span data-i18n="gis.layer.buildings">Address points / buildings</span></label>
           <label><input type="checkbox" data-gis-layer="boundaries" checked /><i class="dot-key" style="background:#6366F1"></i><span data-i18n="gis.layer.boundaries">Territory boundaries</span></label>
           <label><input type="checkbox" data-gis-layer="features" checked /><i class="dot-key" style="background:#0EA5E9"></i><span data-i18n="gis.layer.features">Imported network geometries</span></label>
@@ -29,6 +38,17 @@ export const gisWorkstationMarkup = `
           <label><input type="checkbox" data-gis-layer="assets" checked /><i class="dot-key dot-key--asset"></i><span data-i18n="gis.layer.assets">Infrastructure assets</span></label>
           <label><input type="checkbox" data-gis-layer="crews" checked /><i class="dot-key dot-key--staff"></i><span data-i18n="gis.layer.crews">Field crews (opt-in GPS)</span></label>
         </div>
+      </div>
+
+      <div class="gis-sidebar__section">
+        <label for="gis-topology-style">Network style</label>
+        <select id="gis-topology-style" style="width:100%">
+          <option value="class">Pipe class (trunk / distribution)</option>
+          <option value="diameter">Diameter (DN mm)</option>
+          <option value="material">Pipe material</option>
+          <option value="risk">Break risk score (0–100)</option>
+          <option value="zone">Pressure zones &amp; static bar</option>
+        </select>
       </div>
 
       <details class="gis-sidebar__section">
@@ -55,11 +75,12 @@ export const gisWorkstationMarkup = `
       </div>
       <div class="gis-toolstrip">
         <div class="gis-tools" role="group" aria-label="Map tools" data-i18n-aria-label="staff.spatialTools">
+          <button type="button" class="button button--secondary button--sm" id="gis-tool-complaints">Analyze complaints</button>
           <button type="button" class="button button--secondary button--sm" id="gis-tool-polygon" data-i18n="gis.tool.polygon">Draw shutoff polygon</button>
           <button type="button" class="button button--secondary button--sm" id="gis-tool-measure" data-i18n="gis.tool.measure">Measure distance</button>
           <button type="button" class="button button--ghost button--sm" id="gis-tool-clear" data-i18n="gis.tool.clear">Clear sketch</button>
         </div>
-        <div class="gis-tool-output" id="gis-tool-output">Click "Draw shutoff polygon" and tap 3+ points on the map to select affected addresses.</div>
+        <div class="gis-tool-output" id="gis-tool-output">Click any pipe or valve for isolation tracing, or draw a shutoff polygon.</div>
         <div class="gis-selection-actions" id="gis-selection-actions" hidden>
           <button type="button" class="button button--primary button--sm" id="gis-create-outage-from-poly" data-i18n="gis.tool.createOutage">Create outage from selection</button>
         </div>
@@ -67,8 +88,42 @@ export const gisWorkstationMarkup = `
 
       <div class="gis-map" id="gis-workstation-map"></div>
     </div>
+
+    <aside class="panel topology-inspector" id="gis-topology-inspector" aria-live="polite"></aside>
   </div>
 `;
+
+const MATERIAL_COLORS = {
+  cast_iron: '#9f3a38',
+  asbestos_cement: '#b95f18',
+  steel: '#3e5c76',
+  concrete: '#6e7681',
+  ductile_iron: '#087e72',
+  hdpe: '#1e78c8',
+  pvc: '#2d8a4e',
+  copper: '#b46f2c',
+  unknown: '#7d8a85'
+};
+
+const RISK_COLORS = {
+  low: '#2e7d4b',
+  moderate: '#c28518',
+  high: '#d45a1e',
+  critical: '#b32828'
+};
+
+const NODE_SYMBOL = {
+  source: { label: 'W', color: '#0c4a6e', radius: 9 },
+  reservoir: { label: 'R', color: '#1d4ed8', radius: 8 },
+  pump_station: { label: 'P', color: '#6d28d9', radius: 8 },
+  valve: { label: 'V', color: '#087e72', radius: 7 },
+  hydrant: { label: 'H', color: '#b91c1c', radius: 6 },
+  chamber: { label: 'C', color: '#475569', radius: 6 },
+  meter_pit: { label: 'M', color: '#0f766e', radius: 6 },
+  pressure_regulator: { label: 'PR', color: '#9a3412', radius: 7 },
+  service_tap: { label: 'T', color: '#334155', radius: 5 },
+  junction: { label: '', color: '#64748b', radius: 4 }
+};
 
 function haversineMeters(a, b) {
   const rad = Math.PI / 180;
@@ -88,6 +143,65 @@ function esc(str) {
   return s.innerHTML;
 }
 
+function pipeStyle(pipe, styleMode, zonesMap, isSelected) {
+  let color = '#087e72';
+  let weight = pipe.pipeClass === 'transmission' ? 5 : pipe.pipeClass === 'service_line' ? 2 : 3.2;
+  let dashArray = null;
+
+  if (styleMode === 'diameter') {
+    if (pipe.diameterMm >= 350) { color = '#0f3d5e'; weight = 6; }
+    else if (pipe.diameterMm >= 250) { color = '#0e6380'; weight = 4.6; }
+    else if (pipe.diameterMm >= 150) { color = '#1a8b8c'; weight = 3.4; }
+    else { color = '#61a5b8'; weight = 2.2; }
+  } else if (styleMode === 'material') {
+    color = MATERIAL_COLORS[pipe.material] || MATERIAL_COLORS.unknown;
+  } else if (styleMode === 'risk') {
+    const level = pipe.risk?.level || 'low';
+    color = RISK_COLORS[level] || RISK_COLORS.low;
+    if (level === 'critical') weight = Math.max(weight, 4.8);
+  } else if (styleMode === 'zone') {
+    color = zonesMap.get(pipe.pressureZoneId)?.color || '#5e6d68';
+  } else {
+    if (pipe.pipeClass === 'transmission') color = '#0c4a6e';
+    else if (pipe.pipeClass === 'service_line') color = '#64748b';
+    else color = '#087e72';
+  }
+
+  if (pipe.status === 'leaking') { color = '#c53030'; dashArray = '6 4'; }
+  else if (pipe.status === 'isolated') { color = '#8a5a19'; dashArray = '4 5'; }
+  else if (pipe.status === 'abandoned') { color = '#9ca3af'; dashArray = '2 6'; }
+  if (isSelected) weight += 2.5;
+  return { color, weight, opacity: pipe.status === 'abandoned' ? 0.5 : 0.9, dashArray, lineCap: 'round', lineJoin: 'round' };
+}
+
+function topologyNodeIcon(node, { highlighted = '', showPressure = false } = {}) {
+  const base = NODE_SYMBOL[node.type] || NODE_SYMBOL.junction;
+  let color = base.color;
+  let stateClass = `topo-node--${node.type}`;
+  if (node.type === 'valve') {
+    if (node.valveState === 'closed' || node.status === 'closed') { color = '#b91c1c'; stateClass += ' topo-node--closed'; }
+    else if (node.valveState === 'inoperable' || node.status === 'faulty') { color = '#9a3412'; stateClass += ' topo-node--faulty'; }
+    else if (node.valveState === 'throttled') { color = '#b45309'; }
+  }
+  if (highlighted === 'close') { color = '#d97706'; stateClass += ' topo-node--trace-close'; }
+  else if (highlighted === 'bypass') { color = '#7c2d12'; stateClass += ' topo-node--trace-bypass'; }
+  else if (highlighted === 'suspect') { color = '#dc2626'; stateClass += ' topo-node--trace-suspect'; }
+  else if (highlighted === 'selected') { stateClass += ' topo-node--selected'; }
+
+  let badge = '';
+  if (showPressure && node.estimatedPressure && Number.isFinite(node.estimatedPressure.pressureBar)) {
+    const pStatus = node.estimatedPressure.status || 'normal';
+    badge = `<em class="topo-pressure-badge topo-pressure-badge--${pStatus}">${node.estimatedPressure.pressureBar.toFixed(1)} bar</em>`;
+  }
+  const size = highlighted === 'close' || highlighted === 'suspect' ? 24 : (base.radius * 2 + 4);
+  return L.divIcon({
+    className: `topo-node ${stateClass}`,
+    html: `<span class="topo-node__dot" style="--node-color:${color}">${base.label}</span>${badge}`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2]
+  });
+}
+
 export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelection, onOpenWorkOrder }) {
   const mapEl = section.querySelector('#gis-workstation-map');
   const statusLine = section.querySelector('#gis-status-line');
@@ -95,11 +209,14 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
   const catalogBadge = section.querySelector('#gis-catalog-badge');
   const toolOutput = section.querySelector('#gis-tool-output');
   const selActions = section.querySelector('#gis-selection-actions');
+  const complaintsBtn = section.querySelector('#gis-tool-complaints');
   const polyBtn = section.querySelector('#gis-tool-polygon');
   const measureBtn = section.querySelector('#gis-tool-measure');
   const clearBtn = section.querySelector('#gis-tool-clear');
   const createOutageBtn = section.querySelector('#gis-create-outage-from-poly');
   const districtSelect = section.querySelector('#gis-district-select');
+  const styleSelect = section.querySelector('#gis-topology-style');
+  const inspectorEl = section.querySelector('#gis-topology-inspector');
   const savedViewsEl = section.querySelector('#gis-saved-views');
   const attributionEl = section.querySelector('#gis-attribution');
 
@@ -112,7 +229,17 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
   let sketchLayer = null;
   let selectedBuildings = [];
   let latestWorkspace = { workOrders: [], incidents: [], outages: [], assets: [], locations: [] };
-  const visible = { buildings: true, boundaries: true, features: true, workOrders: true, incidents: true, outages: true, assets: true, crews: true };
+  let topologyData = { zones: [], nodes: [], pipes: [], summary: {}, validation: { valid: true, issues: [] } };
+  let topologyStyleMode = 'class';
+  let selectedFeature = null;
+  let isolationTrace = null;
+  let simulatedStuckValveIds = [];
+  let complaintTrace = null;
+
+  const visible = {
+    topology: true, pressureZones: true, buildings: true, boundaries: true,
+    features: true, workOrders: true, incidents: true, outages: true, assets: true, crews: true
+  };
 
   function renderSavedViewChips(territories = []) {
     const chips = [];
@@ -143,6 +270,249 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
     });
   }
 
+  function renderTopology() {
+    if (!map || !layers.topologyPipes) return;
+    layers.pressureZones.clearLayers();
+    layers.topologyPipes.clearLayers();
+    layers.topologyNodes.clearLayers();
+    layers.traceOverlay.clearLayers();
+
+    const zones = topologyData.zones || [];
+    const nodes = topologyData.nodes || [];
+    const pipes = topologyData.pipes || [];
+    const zonesMap = new Map(zones.map((z) => [z.id, z]));
+    const nodesMap = new Map(nodes.map((n) => [n.id, n]));
+
+    if (visible.pressureZones) {
+      zones.forEach((zone) => {
+        if (!Array.isArray(zone.polygon) || zone.polygon.length < 3) return;
+        const color = zone.color || '#087e72';
+        L.polygon(zone.polygon.map(([lng, lat]) => [lat, lng]), {
+          color, weight: 1.5, dashArray: zone.zoneType === 'dma' ? '6 4' : null,
+          fillColor: color, fillOpacity: topologyStyleMode === 'zone' ? 0.16 : 0.06
+        })
+          .bindTooltip(`<strong>${esc(zone.code)}</strong> · ${esc(zone.name)}${Number.isFinite(zone.nominalPressureBar) ? ` (${zone.nominalPressureBar} bar)` : ''}`, { sticky: true })
+          .addTo(layers.pressureZones);
+      });
+    }
+
+    if (visible.topology) {
+      pipes.forEach((pipe) => {
+        const rawCoords = Array.isArray(pipe.coordinates) && pipe.coordinates.length >= 2
+          ? pipe.coordinates
+          : (() => {
+              const s = nodesMap.get(pipe.startNodeId)?.location;
+              const e = nodesMap.get(pipe.endNodeId)?.location;
+              return s && e ? [[s.lng, s.lat], [e.lng, e.lat]] : [];
+            })();
+        if (rawCoords.length < 2) return;
+        const isSelected = selectedFeature?.kind === 'pipe' && selectedFeature.id === pipe.id;
+        const line = L.polyline(rawCoords.map(([lng, lat]) => [lat, lng]), pipeStyle(pipe, topologyStyleMode, zonesMap, isSelected));
+        line.bindTooltip(
+          `<strong>${esc(pipe.code)}</strong> · DN${pipe.diameterMm} ${esc(PIPE_MATERIAL_LABELS[pipe.material] || pipe.material)}` +
+          `${pipe.risk ? `<br>Risk: ${pipe.risk.score}/100 (${pipe.risk.level})` : ''}`,
+          { sticky: true }
+        );
+        line.on('click', (event) => {
+          if (mode !== 'browse') return;
+          L.DomEvent.stopPropagation(event);
+          selectedFeature = { kind: 'pipe', id: pipe.id, item: pipe };
+          isolationTrace = null;
+          complaintTrace = null;
+          simulatedStuckValveIds = [];
+          renderTopologyAndInspector();
+        });
+        line.addTo(layers.topologyPipes);
+      });
+
+      const closeValveSet = new Set((isolationTrace?.valvesToClose || []).map((v) => v.id));
+      const bypassValveSet = new Set((isolationTrace?.bypassedValves || []).map((v) => v.id));
+      const suspectNodeSet = new Set((complaintTrace?.suspects || []).filter((s) => s.kind === 'node').slice(0, 2).map((s) => s.id));
+      const suspectPipeSet = new Set((complaintTrace?.suspects || []).filter((s) => s.kind === 'pipe').slice(0, 2).map((s) => s.id));
+
+      if (isolationTrace) {
+        const isolatedSet = new Set(isolationTrace.isolatedPipeIds || []);
+        const drySet = new Set(isolationTrace.downstreamDryPipeIds || []);
+        pipes.forEach((pipe) => {
+          if (!isolatedSet.has(pipe.id) && !drySet.has(pipe.id)) return;
+          const latLngs = (pipe.coordinates || []).map(([lng, lat]) => [lat, lng]);
+          if (latLngs.length < 2) return;
+          const isTarget = pipe.id === isolationTrace.targetPipeId;
+          const isIsolated = isolatedSet.has(pipe.id);
+          L.polyline(latLngs, {
+            color: isTarget ? '#dc2626' : isIsolated ? '#ea580c' : '#b91c1c',
+            weight: isTarget ? 7.5 : 5.5,
+            opacity: 0.95,
+            dashArray: isTarget ? null : (isIsolated ? '8 5' : '3 6')
+          }).addTo(layers.traceOverlay);
+        });
+      } else if (complaintTrace?.suspects?.length) {
+        pipes.forEach((pipe) => {
+          if (!suspectPipeSet.has(pipe.id)) return;
+          const latLngs = (pipe.coordinates || []).map(([lng, lat]) => [lat, lng]);
+          if (latLngs.length < 2) return;
+          L.polyline(latLngs, { color: '#dc2626', weight: 7, opacity: 0.92, dashArray: '10 5' }).addTo(layers.traceOverlay);
+        });
+      }
+
+      const showPressure = topologyStyleMode === 'zone';
+      nodes.forEach((node) => {
+        if (!node.location) return;
+        let highlighted = '';
+        if (closeValveSet.has(node.id)) highlighted = 'close';
+        else if (bypassValveSet.has(node.id)) highlighted = 'bypass';
+        else if (suspectNodeSet.has(node.id)) highlighted = 'suspect';
+        else if (selectedFeature?.kind === 'node' && selectedFeature.id === node.id) highlighted = 'selected';
+
+        const marker = L.marker([node.location.lat, node.location.lng], {
+          icon: topologyNodeIcon(node, { highlighted, showPressure }),
+          zIndexOffset: highlighted ? 600 : (node.type === 'valve' || node.type === 'source' ? 200 : 50)
+        });
+        const extra = [
+          node.valveState ? `State: ${VALVE_STATE_LABELS[node.valveState] || node.valveState}` : '',
+          Number.isFinite(node.elevationM) ? `Elev: ${node.elevationM} m` : '',
+          node.estimatedPressure && Number.isFinite(node.estimatedPressure.pressureBar) ? `${node.estimatedPressure.pressureBar} bar` : ''
+        ].filter(Boolean).join(' · ');
+        marker.bindTooltip(`<strong>${esc(node.code)}</strong> · ${esc(node.name)}<br>${esc(NODE_TYPE_LABELS[node.type] || node.type)}${extra ? `<br>${esc(extra)}` : ''}`, { direction: 'top', offset: [0, -8] });
+        marker.on('click', (event) => {
+          if (mode !== 'browse') return;
+          L.DomEvent.stopPropagation(event);
+          selectedFeature = { kind: 'node', id: node.id, item: node };
+          isolationTrace = null;
+          complaintTrace = null;
+          simulatedStuckValveIds = [];
+          renderTopologyAndInspector();
+        });
+        marker.addTo(layers.topologyNodes);
+      });
+    }
+  }
+
+  async function runIsolationTrace({ pipeId = '', nodeId = '' }) {
+    try {
+      complaintTrace = null;
+      isolationTrace = await traceNetworkIsolation({ pipeId, nodeId, inoperableValveIds: simulatedStuckValveIds });
+      renderTopologyAndInspector();
+      onToast?.(`Isolation traced: ${isolationTrace.valvesToClose.length} valve(s), ${isolationTrace.accountBreakdown?.total || 0} account(s).`);
+    } catch (err) {
+      onToast?.(err.message, true);
+    }
+  }
+
+  async function runComplaintTrace() {
+    try {
+      isolationTrace = null;
+      simulatedStuckValveIds = [];
+      complaintTrace = await traceNetworkComplaints();
+      renderTopologyAndInspector();
+      if (complaintTrace.suspects?.length) {
+        const top = complaintTrace.suspects[0];
+        if (top.location && map) map.setView([top.location.lat, top.location.lng], Math.max(map.getZoom(), 15));
+        onToast?.(`Top suspect: ${top.code} (${top.confidence}% match).`);
+      } else {
+        onToast?.('No open supply complaints matched the current topology.');
+      }
+    } catch (err) {
+      onToast?.(err.message, true);
+    }
+  }
+
+  function renderTopologyAndInspector() {
+    renderTopology();
+    renderTopologyInspector(inspectorEl, {
+      topology: topologyData,
+      styleMode: topologyStyleMode,
+      selection: selectedFeature,
+      isolationTrace,
+      simulatedStuckValveIds,
+      complaintTrace,
+      onSelectFeature: (selection) => {
+        selectedFeature = selection ? { kind: selection.kind, id: selection.item.id, item: selection.item } : null;
+        if (selection) {
+          isolationTrace = null;
+          complaintTrace = null;
+          simulatedStuckValveIds = [];
+        }
+        renderTopologyAndInspector();
+      },
+      onTraceIsolation: runIsolationTrace,
+      onToggleStuckValve: async (valveId) => {
+        if (!isolationTrace) return;
+        if (valveId === null) simulatedStuckValveIds = [];
+        else if (simulatedStuckValveIds.includes(valveId)) simulatedStuckValveIds = simulatedStuckValveIds.filter((id) => id !== valveId);
+        else simulatedStuckValveIds = [...simulatedStuckValveIds, valveId];
+        await runIsolationTrace({ pipeId: isolationTrace.targetPipeId, nodeId: isolationTrace.targetNodeId });
+      },
+      onCreateOutageFromTrace: (trace) => {
+        const addresses = (trace.affectedAccounts || []).map((a) => ({ address: a.serviceAddress, district: a.district || '' }));
+        const districts = [...new Set(addresses.map((a) => a.district).filter(Boolean))];
+        const targetPipe = (topologyData.pipes || []).find((p) => p.id === trace.targetPipeId);
+        const center = targetPipe?.coordinates?.length
+          ? {
+              lat: targetPipe.coordinates[Math.floor(targetPipe.coordinates.length / 2)][1],
+              lng: targetPipe.coordinates[Math.floor(targetPipe.coordinates.length / 2)][0]
+            }
+          : trace.valvesToClose?.[0]?.location || null;
+        const valveCodes = (trace.valvesToClose || []).map((v) => v.code).join(', ');
+        onCreateOutageFromSelection?.({
+          title: targetPipe ? `Emergency isolation · ${targetPipe.code} (DN${targetPipe.diameterMm})` : 'Emergency valve isolation',
+          reason: valveCodes ? `Shutoff valves: ${valveCodes}. Dry mains: ${Math.round((trace.totalAffectedLengthMeters || 0) / 100) / 10} km.` : '',
+          impactedCustomers: trace.accountBreakdown?.total || addresses.length,
+          addresses,
+          districts,
+          center,
+          affectedPipeIds: trace.affectedPipeIds || [],
+          closedValveIds: (trace.valvesToClose || []).map((v) => v.id),
+          affectedAccountIds: (trace.affectedAccounts || []).map((a) => a.id)
+        });
+      },
+      onClearTrace: () => {
+        isolationTrace = null;
+        complaintTrace = null;
+        simulatedStuckValveIds = [];
+        renderTopologyAndInspector();
+      },
+      onValveStateChange: async (nodeId, valveState) => {
+        try {
+          await updateNetworkValveState(nodeId, valveState);
+          await loadTopology();
+          onToast?.(`Valve state updated to ${valveState}.`);
+        } catch (err) {
+          onToast?.(err.message, true);
+        }
+      },
+      onFocusLocation: (lat, lng, zoom = 15) => {
+        if (map && Number.isFinite(lat) && Number.isFinite(lng)) {
+          map.setView([lat, lng], Math.max(map.getZoom(), zoom));
+        }
+      },
+      onAnalyzeComplaints: runComplaintTrace,
+      onExport: async (format) => {
+        try {
+          const { blob, filename } = await downloadTopologyExport(format);
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10_000);
+          onToast?.(`Exported ${filename}.`);
+        } catch (err) {
+          onToast?.(err.message, true);
+        }
+      }
+    });
+  }
+
+  async function loadTopology() {
+    try {
+      topologyData = await getNetworkTopology();
+      renderTopologyAndInspector();
+    } catch {
+      renderTopologyAndInspector();
+    }
+  }
+
   function ensureMap() {
     const tileUrl = appConfig.map.tileUrl || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
     const tileAttr = appConfig.map.tileAttribution || '© OpenStreetMap contributors';
@@ -159,14 +529,18 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
       return;
     }
 
-    map = L.map(mapEl, { zoomControl: true }).setView(appConfig.city.center, appConfig.city.zoom);
+    map = L.map(mapEl, { zoomControl: true, preferCanvas: true }).setView(appConfig.city.center, appConfig.city.zoom);
     tileLayer = L.tileLayer(tileUrl, { attribution: tileAttr, maxZoom: 19 }).addTo(map);
     currentTileUrl = tileUrl;
 
     layers = {
+      pressureZones: L.layerGroup().addTo(map),
       boundaries: L.layerGroup().addTo(map),
       features: L.layerGroup().addTo(map),
+      topologyPipes: L.layerGroup().addTo(map),
+      traceOverlay: L.layerGroup().addTo(map),
       buildings: L.layerGroup().addTo(map),
+      topologyNodes: L.layerGroup().addTo(map),
       workOrders: L.layerGroup().addTo(map),
       incidents: L.layerGroup().addTo(map),
       outages: L.layerGroup().addTo(map),
@@ -202,6 +576,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
     loadStatsAndDistricts();
     loadBuildingsInViewport();
     loadImportedFeaturesInViewport();
+    loadTopology();
     renderOperationalLayers();
   }
 
@@ -279,9 +654,10 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
         `).addTo(layers.buildings);
       }
       const ru = getLang() === 'ru';
+      const pipeInfo = topologyData.pipes?.length ? ` · ${topologyData.pipes.length} pipes` : '';
       statusLine.textContent = ru
-        ? `${appConfig.city.name || 'ГИС'} · Отображено адресов в окне: ${rows.length}`
-        : `${appConfig.city.name || 'Operational GIS'} · Showing ${rows.length} addresses in viewport`;
+        ? `${appConfig.city.name || 'ГИС'} · Адресов: ${rows.length}${pipeInfo}`
+        : `${appConfig.city.name || 'Operational GIS'} · ${rows.length} addresses in view${pipeInfo}`;
     } catch { /* ignore */ }
   }
 
@@ -393,7 +769,9 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
   section.querySelectorAll('[data-gis-layer]').forEach((cb) => {
     cb.addEventListener('change', () => {
       visible[cb.dataset.gisLayer] = cb.checked;
-      if (cb.dataset.gisLayer === 'buildings') {
+      if (cb.dataset.gisLayer === 'topology' || cb.dataset.gisLayer === 'pressureZones') {
+        renderTopology();
+      } else if (cb.dataset.gisLayer === 'buildings') {
         if (cb.checked) loadBuildingsInViewport();
         else layers.buildings?.clearLayers();
       } else if (cb.dataset.gisLayer === 'boundaries' || cb.dataset.gisLayer === 'features') {
@@ -403,6 +781,13 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
       }
     });
   });
+
+  styleSelect.addEventListener('change', () => {
+    topologyStyleMode = styleSelect.value;
+    renderTopologyAndInspector();
+  });
+
+  complaintsBtn.addEventListener('click', runComplaintTrace);
 
   polyBtn.addEventListener('click', () => {
     mode = mode === 'polygon' ? 'browse' : 'polygon';
@@ -429,11 +814,15 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
     mode = 'browse';
     sketchPoints = [];
     selectedBuildings = [];
+    isolationTrace = null;
+    complaintTrace = null;
+    simulatedStuckValveIds = [];
     sketchLayer?.clearLayers();
     selActions.hidden = true;
     polyBtn.classList.remove('is-active');
     measureBtn.classList.remove('is-active');
-    toolOutput.textContent = 'Sketch cleared.';
+    toolOutput.textContent = 'Sketch & traces cleared.';
+    renderTopologyAndInspector();
   });
 
   createOutageBtn.addEventListener('click', () => {
@@ -459,6 +848,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
       ensureMap();
       loadStatsAndDistricts();
       loadImportedFeaturesInViewport();
+      loadTopology();
       setTimeout(() => map?.invalidateSize(), 80);
     },
     focusOutage(item) {
@@ -479,6 +869,7 @@ export function mountGisWorkstation(section, { onToast, onCreateOutageFromSelect
         loadStatsAndDistricts();
         loadBuildingsInViewport();
         loadImportedFeaturesInViewport();
+        loadTopology();
       }
     },
     update(workspace) {

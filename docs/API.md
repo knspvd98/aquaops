@@ -38,6 +38,29 @@ All endpoints accept and return JSON unless noted (`multipart/form-data` for att
 - `POST /api/admin/categories`, `PATCH /api/admin/categories/:id`, `DELETE /api/admin/categories/:id` — manage bilingual RU/EN categories, service domains (`water_supply` | `sewer` | `general`), default priority, and SLA targets.
 - `GET /api/admin/audit-logs?q=&entityType=&limit=` — searchable organization audit log explorer.
 - `GET /api/admin/backup` — stream an online SQLite backup on an opted-in, single-organization deployment. Returns `403 HOST_BACKUP_REQUIRED` for shared deployments or when the feature is disabled. Host operators can back up the whole deployment with the CLI.
+- `GET /api/admin/system/overview` — administrator-only infrastructure snapshot: SQLite engine & WAL sizes, schema version (`21`), runtime uptime, and tenant record counts (users, active sessions, crews, service accounts + linked taps, pressure zones, nodes, pipes, work orders, outages, audit events).
+- `POST /api/admin/system/integrity-check` — execute SQLite `PRAGMA quick_check` and log the result to the audit trail.
+- `POST /api/admin/system/purge-sessions` — remove expired user sessions from SQLite.
+- `GET /api/admin/system/backups`, `POST /api/admin/system/backups`, `GET /api/admin/system/backups/:filename` — create, list, and download consistent online SQLite backups (single-organization safety enforced).
+- `POST /api/admin/users/:id/revoke-sessions` — immediately revoke all active bearer sessions for a user.
+- `PATCH /api/admin/organization` — rename the current utility organization.
+
+## Water Network Topology & Engineering GIS
+
+Operational endpoints below require an authenticated operational role (`dispatcher`, `supervisor`, `admin`, or `crew`; residents receive `403`). Mutating topology endpoints require `admin`.
+
+- `GET /api/network/topology` — full tenant water network graph: `zones[]`, `nodes[]` (with `linkedAccounts` count and elevation-based `estimatedPressure`), `pipes[]` (with computed break `risk`), `summary`, and `validation`.
+- `POST /api/network/trace/isolation` — compute shutoff boundary for `{ pipeId | nodeId, inoperableValveIds[] }`. Returns `valvesToClose[]`, `bypassedValves[]`, `affectedPipeIds[]`, `isolatedNodeIds[]`, `downstreamDryNodeIds[]`, `outOfServiceHydrants[]`, `affectedAccounts[]`, and `accountBreakdown`.
+- `POST /api/network/trace/complaints` — correlate open water-supply work orders (no water / low pressure / leak) against the network graph and return ranked upstream suspect pipes/valves covering the complaint cluster.
+- `PATCH /api/network/nodes/:id/valve-state` — update operational valve state (`open` | `closed` | `partially_open` | `inoperable`) with optional `notes`.
+- `POST /api/network/nodes/:id/verify` — field-crew GPS & technical verification of a node (`location`, `elevationM`, `depthM`, `valveState`, `notes`), stamping `verifiedAt` and `verifiedBy`.
+- `GET /api/network/export/geojson` — download the current organization topology as a GeoJSON `FeatureCollection` (zones, pipes, nodes).
+- `GET /api/network/export/epanet` — download the current organization topology as a standard EPANET 2.2 `.inp` hydraulic model file.
+- `POST/PATCH/DELETE /api/admin/network/zones`, `/api/admin/network/nodes`, `/api/admin/network/pipes` — admin CRUD for pressure zones/DMAs, network nodes, and pipe segments.
+- `POST /api/admin/network/import` — multi-format topology & account importer (`format`: `geojson` | `epanet` | `csv_nodes` | `csv_pipes` | `csv_accounts`; supports up to 10 MB JSON payloads, EN/RU GIS attribute auto-mapping, endpoint snapping `snapToleranceMeters`, and optional `replaceExisting`).
+- `POST /api/admin/network/generate-starter` — generate a validated starter municipal water network (3 pressure zones, looped mains, valves, hydrants, pumps, service taps) centered on any `{ centerLat, centerLng, cityName }`.
+- `POST /api/admin/network/auto-link-accounts` — match service accounts to their nearest `service_tap` node within `maxDistanceMeters` so isolation traces identify affected customers automatically.
+- `GET /api/admin/network/validate` — run topology QA checks (missing water sources, disconnected nodes, missing elevations, inoperable valves, unlinked customer accounts).
 
 ## Work Orders (CMMS), Checklists & Drafts
 
@@ -66,7 +89,7 @@ All endpoints accept and return JSON unless noted (`multipart/form-data` for att
 ## Outages & Resident Enquiries
 
 - `GET /api/outages` — list organization outages with `addresses[]`, `restoredAddresses`, `totalAddresses`, `partialRestoration`, `affectedService`, `waterTankerInfo`, `enquiryCount`, and `notifications[]`.
-- `POST /api/outages` — publish emergency or planned outage (`outageType`: `emergency` | `planned`, `affectedService`: `cold_water` | `hot_water` | `sewer` | `pressure`, `status`: `scheduled` | `active`, `addresses[]`, `affectedDistricts[]`, `scheduledStartAt`, `estimatedRestoreAt`, `waterTankerInfo`, `linkedWorkOrderId`).
+- `POST /api/outages` — publish emergency or planned outage (`outageType`: `emergency` | `planned`, `affectedService`: `cold_water` | `hot_water` | `sewer` | `pressure`, `status`: `scheduled` | `active`, `addresses[]`, `affectedDistricts[]`, `scheduledStartAt`, `estimatedRestoreAt`, `waterTankerInfo`, `linkedWorkOrderId`, plus optional topology fields `affectedPipeIds[]`, `closedValveIds[]`, `affectedAccountIds[]`). When `affectedAccountIds[]` is supplied from a valve isolation trace, resident notifications are targeted strictly to users linked to those service accounts (`notificationDelivery.targeted: true`).
 - `PATCH /api/outages/:id` — update outage (**requires `expectedRevision`**); blocks resolving while unrestored addresses exist (`409`).
 - `POST /api/outages/:id/addresses` — add affected addresses or districts (**requires `expectedRevision`**).
 - `POST /api/outages/:id/addresses/:addressId/restore` — restore service to a specific address point (**requires `expectedRevision`**).
