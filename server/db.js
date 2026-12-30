@@ -1,6 +1,7 @@
 const Database = require('better-sqlite3');
 const fs = require('node:fs');
 const path = require('node:path');
+const { SCHEMA_VERSION } = require('./lib/schema-version');
 const { canonicalAddressKey, classifyDistrictGroup } = require('./gis/address-match');
 
 function databasePath() {
@@ -1585,7 +1586,7 @@ function openDatabase(customPath) {
   try {
     const hasSchema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
     const version = hasSchema ? db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version : 0;
-    if (version > 21) {
+    if (version > SCHEMA_VERSION) {
       throw Object.assign(new Error('This database was opened by a newer version of AquaOps.'), { code: 'DATABASE_VERSION_NEWER' });
     }
     db.pragma('journal_mode = WAL');
