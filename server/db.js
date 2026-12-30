@@ -7,6 +7,7 @@ function databasePath() {
   return process.env.AQUAOPS_DB_PATH || path.join(__dirname, 'data', 'aquaops.db');
 }
 
+const SCHEMA_VERSION = 21;
 const DEFAULT_ORGANIZATION = Object.freeze({
   id: 'org-default',
   name: 'Demo Water Utility',
@@ -1585,7 +1586,7 @@ function openDatabase(customPath) {
   try {
     const hasSchema = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
     const version = hasSchema ? db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version : 0;
-    if (version > 21) {
+    if (version > SCHEMA_VERSION) {
       throw Object.assign(new Error('This database was opened by a newer version of AquaOps.'), { code: 'DATABASE_VERSION_NEWER' });
     }
     db.pragma('journal_mode = WAL');
@@ -1613,4 +1614,4 @@ function openDatabase(customPath) {
   }
 }
 
-module.exports = { DEFAULT_ORGANIZATION, openDatabase };
+module.exports = { DEFAULT_ORGANIZATION, SCHEMA_VERSION, openDatabase };

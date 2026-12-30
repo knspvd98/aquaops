@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { SCHEMA_VERSION } = require('../../server/db');
 
 const host = 'http://127.0.0.1:8790';
 const password = 'Local-CI-only-provisioning-10!';
@@ -18,10 +19,15 @@ async function json(route, method = 'GET', body) {
 async function run() {
   const index = await fetch(host, { signal: AbortSignal.timeout(5000) });
   assert.equal(index.status, 200);
-  assert.match(await index.text(), /src="\.\/assets\/index-[^"]+\.js"/);
+  const entry = (await index.text()).match(/<script\b[^>]*\bsrc="(\.\/assets\/main-[^"]+\.js)"/);
+  assert.ok(entry, 'Expected the dispatch entry bundle in index.html');
+  const bundle = await fetch(new URL(entry[1], index.url), { signal: AbortSignal.timeout(5000) });
+  assert.equal(bundle.status, 200);
+  assert.match(bundle.headers.get('content-type'), /javascript/);
+  assert.ok((await bundle.arrayBuffer()).byteLength > 0);
   const health = await (await json('/health')).json();
   assert.equal(health.status, 'ok');
-  assert.equal(health.schemaVersion, 20);
+  assert.equal(health.schemaVersion, SCHEMA_VERSION);
   const status = () => json('/api/onboarding/status').then((response) => response.json());
   if (!process.argv.includes('--restarted')) {
     assert.equal((await status()).allowed, true);
