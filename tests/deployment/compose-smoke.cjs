@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { SCHEMA_VERSION } = require('../../server/db');
+const { SCHEMA_VERSION } = require('../../server/lib/schema-version');
 
 const host = 'http://127.0.0.1:8790';
 const password = 'Local-CI-only-provisioning-10!';

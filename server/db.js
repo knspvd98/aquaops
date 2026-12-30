@@ -1,13 +1,13 @@
 const Database = require('better-sqlite3');
 const fs = require('node:fs');
 const path = require('node:path');
+const { SCHEMA_VERSION } = require('./lib/schema-version');
 const { canonicalAddressKey, classifyDistrictGroup } = require('./gis/address-match');
 
 function databasePath() {
   return process.env.AQUAOPS_DB_PATH || path.join(__dirname, 'data', 'aquaops.db');
 }
 
-const SCHEMA_VERSION = 21;
 const DEFAULT_ORGANIZATION = Object.freeze({
   id: 'org-default',
   name: 'Demo Water Utility',
@@ -1614,4 +1614,4 @@ function openDatabase(customPath) {
   }
 }
 
-module.exports = { DEFAULT_ORGANIZATION, SCHEMA_VERSION, openDatabase };
+module.exports = { DEFAULT_ORGANIZATION, openDatabase };
